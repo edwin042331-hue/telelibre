@@ -3,7 +3,7 @@ import { h, clear } from './dom.js';
 import { icon } from './icons.js';
 import { isTV } from '../platform.js';
 import { pushRecent, saveProgress, toggleFavorite, isFavorite } from '../store.js';
-import { formatTime, formatClock, itemTags } from './format.js';
+import { formatTime, formatClock, formatDuration, formatAudioLabel, itemTags } from './format.js';
 import { recordPlayback, isDead, learnFrom } from '../smart.js';
 import { nowNext } from '../epg.js';
 import { refreshPoseidonUrls, isResolvableServer } from '../resolvers.js';
@@ -113,9 +113,19 @@ export function createPlayer(app) {
     if (art) { logo.src = art; logo.style.display = ''; } else logo.style.display = 'none';
     title.textContent = (isFavorite(item.key) ? '★ ' : '') + item.name;
     const np = !isMovie && nowNext(item);
-    sub.textContent = np
-      ? 'Ahora: ' + np.now.title + ' (hasta las ' + formatClock(new Date(np.now.stop)) + ')' + (np.next ? ' · Después: ' + np.next.title : '')
-      : itemTags(item).join(' · ');
+    if (np) {
+      sub.textContent = 'Ahora: ' + np.now.title + ' (hasta las ' + formatClock(new Date(np.now.stop)) + ')' + (np.next ? ' · Después: ' + np.next.title : '');
+    } else if (isMovie && item.type === 'episode') {
+      const epAudio = item.src === 'poseidon' ? formatAudioLabel(item._actualLang || item._preferredLang, false) : '';
+      sub.textContent = [item.title, item.quality ? item.quality.toUpperCase() : '', formatDuration(item.runtime), epAudio].filter(Boolean).join(' · ');
+    } else if (isMovie && item.src === 'poseidon') {
+      const actualAudio = item._actualLang ? formatAudioLabel(item._actualLang, false) : '';
+      const baseTags = itemTags(item).filter(t => !actualAudio || (t !== 'Latino' && t !== 'Castellano' && t !== 'Subtitulado (Inglés)' && t.indexOf('Latino ·') < 0));
+      if (actualAudio) baseTags.push(actualAudio);
+      sub.textContent = baseTags.join(' · ');
+    } else {
+      sub.textContent = itemTags(item).join(' · ');
+    }
     liveBar.textContent = isMovie ? '' : '● EN VIVO · ' + (index + 1) + ' de ' + list.length;
     // "Mantén OK" sirve con cualquier control (el de la TCL no tiene botones de colores).
     hints.textContent = isMovie
@@ -144,8 +154,11 @@ export function createPlayer(app) {
     if (mode === 'live') recordPlayback(item.key, false);
     teardown();
     setState('error');
+    const isEp = mode === 'movie' && item && item.type === 'episode';
     errorBox.textContent = mode === 'movie'
-      ? 'No se pudo reproducir esta película ahora. Prueba más tarde o elige otra.'
+      ? (isEp
+        ? 'No se pudo reproducir este episodio ahora. Prueba otro episodio o intenta más tarde.'
+        : 'No se pudo reproducir esta película ahora. Prueba más tarde o elige otra.')
       : 'Este canal no está disponible ahora (la emisora lo cambió o lo limita por país). Usa ▲ ▼ para probar otro.';
     showOsd(true);
   }
@@ -173,6 +186,7 @@ export function createPlayer(app) {
         startAt = resumeAt;
         attempts = buildAttempts(urls);
         attempt = 0;
+        renderInfo();
         if (!attempts.length) { showTerminalError(); return; }
         startAttempt();
       }).catch(() => {
@@ -559,10 +573,10 @@ export function createPlayer(app) {
         ? Object.keys(item.servers).filter(k => Array.isArray(item.servers[k]) && item.servers[k].some(isResolvableServer))
         : (item && Array.isArray(item.languages) ? item.languages : []);
       const canSwitchLang = mode === 'movie' && availableLangs.length > 1;
-      const currentLang = (item && item._preferredLang) || 'latino';
+      const currentLang = (item && (item._actualLang || item._preferredLang)) || 'latino';
       const nextLangIndex = (availableLangs.indexOf(currentLang) + 1) % availableLangs.length;
       const nextLangName = availableLangs[nextLangIndex] || '';
-      const nextLangDisplay = nextLangName === 'latino' ? 'Latino' : (nextLangName === 'english' ? 'Inglés' : (nextLangName === 'castellano' || nextLangName === 'spanish' ? 'Castellano' : nextLangName));
+      const nextLangDisplay = formatAudioLabel(nextLangName, true);
 
       const items = mode === 'live' ? [
         { label: 'Lista de canales', icon: 'live', action: openList },
@@ -586,7 +600,7 @@ export function createPlayer(app) {
           }
         } : null,
         tracks ? { label: subtitlesOn ? 'Quitar subtítulos' : 'Poner subtítulos', icon: 'check', action: toggleSubtitles } : null,
-        { label: 'Volver al inicio de la película', icon: 'restart', action: () => { try { video.currentTime = 0; } catch (e) { /* sin seek */ } } },
+        { label: item.type === 'episode' ? 'Volver al inicio del episodio' : 'Volver al inicio de la película', icon: 'restart', action: () => { try { video.currentTime = 0; } catch (e) { /* sin seek */ } } },
         { label: fav ? 'Quitar de Mi lista' : 'Agregar a Mi lista', icon: fav ? 'check' : 'plus', action: () => this.onAction('red') },
         { label: 'Apagar en…', icon: 'clock', action: () => app.sleepMenu() },
         { label: 'Salir', icon: 'home', action: close }

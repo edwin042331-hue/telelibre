@@ -1,7 +1,7 @@
 // Catálogo y filas para la sección Poseidon (Estrenos de Cine HD y CAM)
 import { getText } from './net.js';
 import { state, continueWatching } from './store.js';
-import { findSlugLive } from './resolvers.js';
+import { findSlugLive, probePoseidonLanguages, fetchLiveServers, isVidHideHost } from './resolvers.js';
 
 function smallImage(url, size) {
   if (typeof url !== 'string' || !/^https:\/\/image\.tmdb\.org\/t\/p\/(original|w[0-9]+)\/[A-Za-z0-9._-]+$/.test(url)) return '';
@@ -17,6 +17,9 @@ export function formatPoseidonMovie(m) {
   const overview = m.overview || m.summary || '';
   const runtime = m.runtime || m.duration || 7200;
   const isSeries = m.type === 'series';
+  const serverLangs = m.servers && typeof m.servers === 'object'
+    ? Object.keys(m.servers).filter(k => Array.isArray(m.servers[k]) && m.servers[k].length > 0)
+    : [];
   return Object.assign({}, m, {
     key: m.key,
     type: isSeries ? 'series' : 'movie',
@@ -28,7 +31,7 @@ export function formatPoseidonMovie(m) {
     genres: Array.isArray(m.genres) ? m.genres : [],
     regions: Array.isArray(m.regions) ? m.regions : [],
     subs: !!m.subs,
-    languages: Array.isArray(m.languages) ? m.languages : ['latino'],
+    languages: Array.isArray(m.languages) ? m.languages : serverLangs,
     servers: m.servers || {},
     poster,
     art,
@@ -1644,7 +1647,9 @@ export function refreshPoseidonRemote(onUpdate) {
 
 const LIVE_SECTIONS = {
   peliculas: true,
+  'peliculas/estrenos': true,
   series: true,
+  episodios: true,
   'genero/animacion': true,
   'peliculas/tendencias/semana': true,
   'series/tendencias/semana': true
@@ -1722,6 +1727,332 @@ export function searchPoseidonLive(q) {
 }
 
 // Carga bajo demanda todas las temporadas y episodios de una serie de PoseidonHD
+function buildSeasonsFromNextData(html, series, cleanSlug) {
+  if (!html) return null;
+  const match = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+  if (!match) return null;
+  try {
+    const data = JSON.parse(match[1]);
+    const ts = (data.props && data.props.pageProps && data.props.pageProps.thisSerie) || {};
+    const seasonsRaw = (ts.seasons || []).filter(s => s.number > 0 && s.episodes && s.episodes.length > 0);
+    const seriesTitle = (ts.titles && ts.titles.name) || series.name || '';
+    const tmdb = ts.TMDbId || String(series.key || '').replace('poseidon:serie:', '');
+    const rawPoster = (ts.images && ts.images.poster) || series.poster || '';
+    const poster = smallImage(rawPoster, 'w342') || rawPoster;
+    const rawArt = (ts.images && ts.images.backdrop) || series.art || poster;
+    const art = smallImage(rawArt, 'w780') || rawArt;
+    const score = Number(ts.rate && ts.rate.average);
+
+    const seasons = seasonsRaw.map(s => {
+      return {
+        number: s.number,
+        episodes: (s.episodes || []).map(ep => {
+          const epNum = ep.number || 1;
+          const szNum = s.number || 1;
+          const epSlug = (ep.url && ep.url.slug) ? ep.url.slug : ('series/' + cleanSlug + '/seasons/' + szNum + '/episodes/' + epNum);
+          const epPoster = smallImage(ep.image, 'w342') || ep.image || poster;
+          return {
+            type: 'episode',
+            key: 'poseidon:ep:' + (ep.TMDbId || (tmdb + '-' + szNum + '-' + epNum)),
+            seriesKey: 'poseidon:serie:' + tmdb,
+            seriesName: seriesTitle,
+            season: szNum,
+            number: epNum,
+            title: ep.title || ep.name || ('Episodio ' + epNum),
+            name: seriesTitle + ' · T' + szNum + ':E' + epNum,
+            description: ep.overview || ep.description || '',
+            runtime: (ep.runtime || 50) * 60,
+            poster: epPoster,
+            art: art || epPoster,
+            src: 'poseidon',
+            slug: epSlug
+          };
+        })
+      };
+    });
+    return {
+      seasons,
+      poster,
+      art,
+      overview: ts.overview || series.overview || '',
+      rating: isFinite(score) && score > 0 && score <= 10 ? Math.round(score * 10) / 10 : (series.rating || 0)
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+export function liveEpisodeItem(ep) {
+  const slug = ep && ep.url && ep.url.slug || '';
+  const m = /^series\/([0-9]+)\/([a-z0-9-]+)\/seasons\/([0-9]+)\/episodes\/([0-9]+)$/i.exec(slug);
+  if (!m) return null;
+  const seriesId = m[1];
+  const seriesSlug = 'series/' + m[1] + '/' + m[2];
+  const seasonNum = parseInt(m[3], 10) || 1;
+  const epNum = parseInt(m[4], 10) || (ep.number || 1);
+  const rawTitle = String(ep.title || '').trim();
+  const cleanSeries = rawTitle.replace(/\s+\d+x\d+\s*$/i, '').trim() || m[2].replace(/-/g, ' ');
+  const poster = smallImage(ep.image, 'w342') || '';
+  const art = smallImage(ep.image, 'w780') || poster;
+  return {
+    type: 'episode',
+    key: 'poseidon:ep:' + (ep.TMDbId || (seriesId + '-' + seasonNum + '-' + epNum)),
+    seriesKey: 'poseidon:serie:' + seriesId,
+    seriesName: cleanSeries,
+    seriesSlug,
+    season: seasonNum,
+    number: epNum,
+    title: rawTitle || ('Episodio ' + epNum),
+    name: cleanSeries + ' · T' + seasonNum + ':E' + epNum,
+    description: String(ep.overview || ep.description || '').slice(0, 400),
+    runtime: (ep.runtime || 45) * 60,
+    year: parseInt(String(ep.releaseDate || '').slice(0, 4), 10) || 0,
+    poster,
+    art,
+    src: 'poseidon',
+    slug
+  };
+}
+
+export function loadPoseidonLatestEpisodes(page) {
+  const n = Number(page || 1);
+  if (Math.floor(n) !== n || n < 1 || n > 10000) return Promise.reject(new Error('Página no válida'));
+  const path = 'episodios' + (n > 1 ? '/page/' + n : '');
+  return getText('https://www.poseidonhd2.co/' + path, 7000).then(html => {
+    const match = html && html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+    if (!match) throw new Error('La página no contiene episodios');
+    const data = JSON.parse(match[1]);
+    const props = data.props && data.props.pageProps;
+    if (!props || !Array.isArray(props.episodes)) throw new Error('El listado de episodios cambió de formato');
+    const pages = Math.max(1, parseInt(props.pages, 10) || 1);
+    return {
+      page: n,
+      totalPages: pages,
+      items: props.episodes.map(liveEpisodeItem).filter(Boolean).slice(0, 24)
+    };
+  });
+}
+
+let liveFeedCache = null;
+let liveFeedAt = 0;
+let liveFeedPending = null;
+const LIVE_FEED_TTL = 30 * 60 * 1000;
+
+function enrichLiveItem(raw) {
+  const item = liveListingItem(raw);
+  if (!item) return null;
+  const local = Array.isArray(cachedMovies) ? cachedMovies.filter(m => m.key === item.key)[0] : null;
+  if (!local) return item;
+  return Object.assign({}, item, {
+    quality: local.quality,
+    languages: Array.isArray(local.languages) ? local.languages.slice() : [],
+    servers: local.servers || {},
+    stream: local.stream || '',
+    url: local.url || local.stream || '',
+    subs: !!local.subs,
+    seasons: local.seasons,
+    slug: item.slug || local.slug || '',
+    poster: item.poster || local.poster || '',
+    art: item.art || local.art || '',
+    rating: item.rating || local.rating || 0,
+    overview: item.overview || local.overview || ''
+  });
+}
+
+export function parsePoseidonHomeMovies(html) {
+  const empty = { latestMovies: [], trendingMovies: [], premierMovies: [] };
+  if (!html || typeof html !== 'string') return empty;
+  const match = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+  if (!match) return empty;
+  try {
+    const data = JSON.parse(match[1]);
+    const pp = (data.props && data.props.pageProps) || {};
+    return {
+      latestMovies: (Array.isArray(pp.tabLastMovies) ? pp.tabLastMovies : []).map(enrichLiveItem).filter(Boolean).slice(0, 24),
+      trendingMovies: (Array.isArray(pp.tabTopMovies) ? pp.tabTopMovies : []).map(enrichLiveItem).filter(Boolean).slice(0, 20),
+      premierMovies: (Array.isArray(pp.tabLastReleasedMovies) ? pp.tabLastReleasedMovies : []).map(enrichLiveItem).filter(Boolean).slice(0, 20)
+    };
+  } catch (e) {
+    return empty;
+  }
+}
+
+function serverSortPriority(s) {
+  const t = typeof s === 'object'
+    ? ((s.type || '') + ' ' + (s.cyberlocker || '') + ' ' + (s.url || '')).toLowerCase()
+    : String(s || '').toLowerCase();
+  if (isVidHideHost(t)) return 0;
+  if (t.indexOf('vidara') >= 0) return 1;
+  if (t.indexOf('streamwish') >= 0) return 2;
+  if (t.indexOf('voe') >= 0) return 3;
+  if (t.indexOf('dood') >= 0) return 4;
+  return 5;
+}
+
+function isHdQualityValue(q) {
+  const up = String(q || '').toUpperCase();
+  return !!up && up.indexOf('CAM') < 0 && /(?:HD|1080|720|4K)/.test(up);
+}
+
+function firstStreamTarget(servers) {
+  const order = ['latino', 'castellano', 'english'];
+  for (let i = 0; i < order.length; i++) {
+    const list = servers[order[i]];
+    if (Array.isArray(list) && list.length > 0) {
+      const s = list[0];
+      if (s && s.type && s.code) return s.type + ':' + s.code;
+      if (s && s.url) return s.url;
+    }
+  }
+  return '';
+}
+
+function propagateUpdatedFields(target, source) {
+  if (!target || target === source) return;
+  target.quality = source.quality;
+  target.languages = Array.isArray(source.languages) ? source.languages.slice() : [];
+  target.servers = source.servers;
+  target.subs = !!source.subs;
+  if (source.slug) target.slug = source.slug;
+  if (source.stream) target.stream = source.stream;
+  if (source.url) target.url = source.url;
+}
+
+export function syncPoseidonCatalogItem(updated) {
+  if (!updated || !updated.key) return { upgradedToHd: false, changed: false };
+  const prevQuality = String(updated.quality || '').toUpperCase();
+  const prevLangsKey = (Array.isArray(updated.languages) ? updated.languages : []).join(',');
+  const rawServers = updated.servers && typeof updated.servers === 'object' ? updated.servers : {};
+  const cleanServers = {};
+  let hasHd = prevQuality === 'HD';
+
+  Object.keys(rawServers).forEach(rawLang => {
+    const normLang = rawLang === 'spanish' ? 'castellano' : (rawLang === 'subtitulado' ? 'english' : String(rawLang || '').toLowerCase());
+    const list = Array.isArray(rawServers[rawLang]) ? rawServers[rawLang] : [];
+    if (!list.length) return;
+    const prevList = Array.isArray(cleanServers[normLang]) ? cleanServers[normLang] : [];
+    const combined = prevList.concat(list);
+    const langHasHd = combined.some(s => isHdQualityValue(s && s.quality));
+    if (langHasHd) hasHd = true;
+    const filtered = langHasHd
+      ? combined.filter(s => String((s && s.quality) || '').toUpperCase() !== 'CAM')
+      : combined.slice();
+    filtered.sort((a, b) => serverSortPriority(a) - serverSortPriority(b));
+    cleanServers[normLang] = filtered;
+  });
+
+  const order = ['latino', 'castellano', 'english'];
+  const langs = [];
+  order.forEach(k => { if (Array.isArray(cleanServers[k]) && cleanServers[k].length > 0) langs.push(k); });
+  Object.keys(cleanServers).forEach(k => { if (langs.indexOf(k) < 0 && Array.isArray(cleanServers[k]) && cleanServers[k].length > 0) langs.push(k); });
+
+  updated.servers = cleanServers;
+  if (langs.length) updated.languages = langs;
+  if (hasHd) updated.quality = 'HD';
+  updated.subs = langs.indexOf('english') >= 0;
+  const primaryTarget = firstStreamTarget(cleanServers);
+  if (primaryTarget) {
+    updated.stream = primaryTarget;
+    updated.url = primaryTarget;
+  }
+
+  if (Array.isArray(cachedMovies)) {
+    for (let i = 0; i < cachedMovies.length; i++) {
+      if (cachedMovies[i] && cachedMovies[i].key === updated.key) {
+        propagateUpdatedFields(cachedMovies[i], updated);
+      }
+    }
+  }
+  if (liveFeedCache) {
+    ['latestMovies', 'trendingMovies', 'premierMovies'].forEach(listName => {
+      const arr = liveFeedCache[listName];
+      if (!Array.isArray(arr)) return;
+      for (let i = 0; i < arr.length; i++) {
+        if (arr[i] && arr[i].key === updated.key) propagateUpdatedFields(arr[i], updated);
+      }
+    });
+  }
+
+  const nextQuality = String(updated.quality || '').toUpperCase();
+  const upgradedToHd = prevQuality === 'CAM' && nextQuality === 'HD';
+  const changed = upgradedToHd || (langs.join(',') !== prevLangsKey) || Object.keys(cleanServers).length > 0;
+  return { upgradedToHd, changed };
+}
+
+export function autoUpgradeCamFromLiveFeed(liveFeed) {
+  if (!liveFeed) return Promise.resolve(0);
+  const liveByKey = {};
+  ['latestMovies', 'trendingMovies', 'premierMovies'].forEach(listName => {
+    const arr = liveFeed[listName];
+    if (!Array.isArray(arr)) return;
+    arr.forEach(it => { if (it && it.key && !liveByKey[it.key]) liveByKey[it.key] = it; });
+  });
+  const now = Date.now();
+  const candidates = getPoseidonMoviesSync().filter(m =>
+    m && m.type === 'movie' && String(m.quality || '').toUpperCase() === 'CAM' &&
+    liveByKey[m.key] && (!m._camAutoCheckedAt || now - m._camAutoCheckedAt > 30 * 60 * 1000)
+  ).slice(0, 4);
+  if (!candidates.length) return Promise.resolve(0);
+
+  let upgraded = 0;
+  let chain = Promise.resolve();
+  candidates.forEach(m => {
+    chain = chain.then(() => {
+      m._camAutoCheckedAt = Date.now();
+      const slug = m.slug || (liveByKey[m.key] && liveByKey[m.key].slug) || '';
+      if (!slug) return null;
+      return probePoseidonLanguages(slug, 4500).then(probe => {
+        if (!probe || !probe.hasHd) return null;
+        return fetchLiveServers(slug, 5500).then(fresh => {
+          if (!fresh || typeof fresh !== 'object') return null;
+          const keys = Object.keys(fresh).filter(k => Array.isArray(fresh[k]) && fresh[k].length > 0);
+          if (!keys.length) return null;
+          const merged = Object.assign({}, m.servers || {});
+          keys.forEach(k => { merged[k] = fresh[k]; });
+          m.servers = merged;
+          if (!m.slug) m.slug = slug;
+          const syncRes = syncPoseidonCatalogItem(m);
+          if (syncRes.upgradedToHd) upgraded++;
+        });
+      }).catch(() => null);
+    });
+  });
+  return chain.then(() => upgraded);
+}
+
+export function resetLiveUpdatesCache() {
+  liveFeedCache = null;
+  liveFeedAt = 0;
+  liveFeedPending = null;
+}
+
+export function loadPoseidonLiveUpdates(force) {
+  const now = Date.now();
+  if (!force && liveFeedCache && now - liveFeedAt < LIVE_FEED_TTL) {
+    return Promise.resolve(liveFeedCache);
+  }
+  if (!force && liveFeedPending) return liveFeedPending;
+  liveFeedPending = Promise.all([
+    getText('https://www.poseidonhd2.co/', 7000).then(parsePoseidonHomeMovies).catch(() => ({ latestMovies: [], trendingMovies: [], premierMovies: [] })),
+    loadPoseidonLatestEpisodes(1).then(r => r.items).catch(() => []),
+    loadPoseidonBrowsePage('series/tendencias/semana', 1).then(r => r.items).catch(() => [])
+  ]).then(([homeMovies, episodes, trendingSeries]) => {
+    liveFeedPending = null;
+    const latestMovies = (homeMovies && homeMovies.latestMovies) || [];
+    const trendingMovies = (homeMovies && homeMovies.trendingMovies) || [];
+    const premierMovies = (homeMovies && homeMovies.premierMovies) || [];
+    if (latestMovies.length || trendingMovies.length || premierMovies.length || episodes.length || trendingSeries.length) {
+      liveFeedCache = { latestMovies, trendingMovies, premierMovies, episodes, trendingSeries };
+      liveFeedAt = Date.now();
+    }
+    return liveFeedCache || { latestMovies: [], trendingMovies: [], premierMovies: [], episodes: [], trendingSeries: [] };
+  }).catch(() => {
+    liveFeedPending = null;
+    return liveFeedCache || { latestMovies: [], trendingMovies: [], premierMovies: [], episodes: [], trendingSeries: [] };
+  });
+  return liveFeedPending;
+}
+
 export function loadPoseidonSeasons(series) {
   if (!series) return Promise.resolve([]);
   if (series.seasons && series.seasons.length) return Promise.resolve(series.seasons);
@@ -1743,58 +2074,68 @@ export function loadPoseidonSeasons(series) {
 
     const url = 'https://www.poseidonhd2.co/serie/' + cleanSlug;
     return getText(url, 7000).then(html => {
-      if (!html) return [];
-      const match = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
-      if (!match) return [];
-      try {
-        const data = JSON.parse(match[1]);
-        const ts = (data.props && data.props.pageProps && data.props.pageProps.thisSerie) || {};
-        const seasonsRaw = (ts.seasons || []).filter(s => s.number > 0 && s.episodes && s.episodes.length > 0);
-        const seriesTitle = (ts.titles && ts.titles.name) || series.name || '';
-        const tmdb = ts.TMDbId || series.key.replace('poseidon:serie:', '');
-        const rawPoster = (ts.images && ts.images.poster) || series.poster || '';
-        const poster = smallImage(rawPoster, 'w342') || rawPoster;
-        const rawArt = (ts.images && ts.images.backdrop) || series.art || poster;
-        const art = smallImage(rawArt, 'w780') || rawArt;
-
-        const seasons = seasonsRaw.map(s => {
-          return {
-            number: s.number,
-            episodes: (s.episodes || []).map(ep => {
-              const epNum = ep.number || 1;
-              const szNum = s.number || 1;
-              const epSlug = (ep.url && ep.url.slug) ? ep.url.slug : ('series/' + cleanSlug + '/seasons/' + szNum + '/episodes/' + epNum);
-              const epPoster = smallImage(ep.image, 'w342') || ep.image || poster;
-              return {
-                type: 'episode',
-                key: 'poseidon:ep:' + (ep.TMDbId || (tmdb + '-' + szNum + '-' + epNum)),
-                seriesKey: 'poseidon:serie:' + tmdb,
-                seriesName: seriesTitle,
-                season: szNum,
-                number: epNum,
-                title: ep.title || ep.name || ('Episodio ' + epNum),
-                name: seriesTitle + ' · T' + szNum + ':E' + epNum,
-                description: ep.overview || ep.description || '',
-                runtime: (ep.runtime || 50) * 60,
-                poster: epPoster,
-                art: art || epPoster,
-                src: 'poseidon',
-                slug: epSlug
-              };
-            })
-          };
-        });
-        series.slug = 'series/' + cleanSlug;
-        series.poster = poster;
-        series.art = art;
-        series.seasons = seasons;
-        series.seasonsCount = seasons.length;
-        return seasons;
-      } catch (e) {
-        return [];
-      }
+      const parsed = buildSeasonsFromNextData(html, series, cleanSlug);
+      if (!parsed) return [];
+      series.slug = 'series/' + cleanSlug;
+      series.poster = parsed.poster;
+      series.art = parsed.art;
+      if (parsed.overview && !series.overview) series.overview = parsed.overview;
+      if (parsed.rating && !series.rating) series.rating = parsed.rating;
+      series.seasons = parsed.seasons;
+      series.seasonsCount = parsed.seasons.length;
+      series._seasonsCheckedAt = Date.now();
+      return parsed.seasons;
     }).catch(() => []);
   });
+}
+
+// Sincroniza en segundo plano nuevas temporadas o episodios sin borrar servidores cacheados.
+export function refreshPoseidonSeriesSeasons(series) {
+  if (!series) return Promise.resolve({ seasons: [], addedCount: 0 });
+  const slugPromise = series.slug ? Promise.resolve(series.slug) : findSlugLive(series, 4500);
+  return slugPromise.then(rawSlug => {
+    const cleanSlug = String(rawSlug || '').replace(/^series\//, '').replace(/^serie\//, '');
+    if (!cleanSlug) return { seasons: series.seasons || [], addedCount: 0 };
+    return getText('https://www.poseidonhd2.co/serie/' + cleanSlug, 7000).then(html => {
+      const parsed = buildSeasonsFromNextData(html, series, cleanSlug);
+      if (!parsed || !parsed.seasons.length) return { seasons: series.seasons || [], addedCount: 0 };
+      const existing = Array.isArray(series.seasons) ? series.seasons : [];
+      const bySeason = {};
+      existing.forEach(sz => { if (sz && sz.number > 0) bySeason[sz.number] = sz; });
+      let addedCount = 0;
+      const merged = parsed.seasons.map(freshSz => {
+        const oldSz = bySeason[freshSz.number];
+        if (!oldSz) {
+          addedCount += freshSz.episodes.length;
+          return freshSz;
+        }
+        const byEpNum = {};
+        (oldSz.episodes || []).forEach(ep => { if (ep) byEpNum[ep.number] = ep; });
+        const eps = freshSz.episodes.map(freshEp => {
+          const oldEp = byEpNum[freshEp.number];
+          if (!oldEp) {
+            addedCount++;
+            return freshEp;
+          }
+          return Object.assign({}, freshEp, oldEp, {
+            slug: oldEp.slug || freshEp.slug,
+            poster: oldEp.poster || freshEp.poster,
+            art: oldEp.art || freshEp.art,
+            description: oldEp.description || freshEp.description
+          });
+        });
+        return { number: freshSz.number, episodes: eps };
+      });
+      series.slug = 'series/' + cleanSlug;
+      if (parsed.poster && !series.poster) series.poster = parsed.poster;
+      if (parsed.art && !series.art) series.art = parsed.art;
+      if (parsed.rating && !series.rating) series.rating = parsed.rating;
+      series.seasons = merged;
+      series.seasonsCount = merged.length;
+      series._seasonsCheckedAt = Date.now();
+      return { seasons: merged, addedCount };
+    });
+  }).catch(() => ({ seasons: series.seasons || [], addedCount: 0 }));
 }
 
 export const EDWIN_GENRES = [
@@ -1821,7 +2162,7 @@ function searchText(value) {
 }
 
 // Organiza las películas en filas temáticas por AÑO y por GÉNERO
-export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveItems) {
+export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveItems, liveFeed) {
   if (state.settings && state.settings.sources && state.settings.sources['poseidon'] === false) {
     return [];
   }
@@ -1964,6 +2305,12 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     }
 
     if (genre === 'series') {
+      if (liveFeed && Array.isArray(liveFeed.episodes) && liveFeed.episodes.length >= 2) {
+        rows.push({ id: 'ps:latest_eps', title: '🆕 Últimos episodios estrenados (' + liveFeed.episodes.length + ')', items: liveFeed.episodes, browseSection: 'episodios' });
+      }
+      if (liveFeed && Array.isArray(liveFeed.trendingSeries) && liveFeed.trendingSeries.length >= 2) {
+        rows.push({ id: 'ps:trending_series', title: '🔥 Series en tendencia hoy (' + liveFeed.trendingSeries.length + ')', items: liveFeed.trendingSeries, browseSection: 'series/tendencias/semana' });
+      }
       const sList = list.filter(m => m.type === 'series');
       rows.push({ id: 'ps:series', title: '📺 Series y Miniseries Completas (' + sList.length + ')', items: sList });
       return rows;
@@ -1995,6 +2342,33 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
       id: 'ps:continue',
       title: '▶️ Continuar Viendo (' + cw.length + ')',
       items: cw
+    });
+  }
+
+  if (liveFeed && Array.isArray(liveFeed.latestMovies) && liveFeed.latestMovies.length >= 3) {
+    rows.push({
+      id: 'ps:live_latest',
+      title: '🆕 Últimas películas subidas',
+      items: liveFeed.latestMovies,
+      browseSection: 'peliculas'
+    });
+  }
+
+  if (liveFeed && Array.isArray(liveFeed.trendingMovies) && liveFeed.trendingMovies.length >= 3) {
+    rows.push({
+      id: 'ps:live_trending',
+      title: '🔥 Películas en tendencia hoy',
+      items: liveFeed.trendingMovies,
+      browseSection: 'peliculas/tendencias/semana'
+    });
+  }
+
+  if (liveFeed && Array.isArray(liveFeed.premierMovies) && liveFeed.premierMovies.length >= 3) {
+    rows.push({
+      id: 'ps:live_estrenos',
+      title: '🎬 Estrenos recientes',
+      items: liveFeed.premierMovies,
+      browseSection: 'peliculas/estrenos'
     });
   }
 
@@ -2039,6 +2413,24 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
       id: 'ps:tendencias',
       title: '🔥 Cartelera Estelar Edwin (' + tendencias.length + ')',
       items: tendencias
+    });
+  }
+
+  if (liveFeed && Array.isArray(liveFeed.episodes) && liveFeed.episodes.length >= 3) {
+    rows.push({
+      id: 'ps:latest_eps',
+      title: '🆕 Últimos episodios estrenados (' + liveFeed.episodes.length + ')',
+      items: liveFeed.episodes,
+      browseSection: 'episodios'
+    });
+  }
+
+  if (liveFeed && Array.isArray(liveFeed.trendingSeries) && liveFeed.trendingSeries.length >= 3) {
+    rows.push({
+      id: 'ps:trending_series',
+      title: '🔥 Series en tendencia hoy (' + liveFeed.trendingSeries.length + ')',
+      items: liveFeed.trendingSeries,
+      browseSection: 'series/tendencias/semana'
     });
   }
 

@@ -19,7 +19,7 @@ import { keyAction, registerKeys, exitApp, platform } from './platform.js';
 import { state, toggleFavorite, continueWatching, isFavorite, profiles, activeProfile, useProfile, getProgress } from './store.js';
 import { activeSources, loadSources } from './sources.js';
 import { loadMovies, buildMovieRows, buildAnimeMovieRows, resolveMovie, VOD_SOURCES, isVodSourceOn } from './vod.js';
-import { loadPoseidonCatalog, loadPoseidonBrowsePage, buildPoseidonRows, getPoseidonMoviesSync, refreshPoseidonRemote, hasPoseidonSource } from './poseidon.js';
+import { loadPoseidonCatalog, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, loadPoseidonLiveUpdates, resetLiveUpdatesCache, buildPoseidonRows, getPoseidonMoviesSync, refreshPoseidonRemote, hasPoseidonSource, autoUpgradeCamFromLiveFeed } from './poseidon.js';
 import { loadTmdbBrowsePage, resetTmdbManifestCache } from './tmdb.js';
 import { resolvePoseidon, resolvePoseidonUrls } from './resolvers.js';
 import { applyFilters, buildRows, buildEnglishRows, buildWorldRows, sortChannels, indexByKey, resolveSaved, mergeChannels } from './catalog.js';
@@ -33,12 +33,12 @@ import { installErrorCapture } from './diag.js';
 installErrorCapture();
 import { buildDominicanRows } from './dominican.js';
 import { loadEpg, loadPlutoEpg } from './epg.js';
-import { formatClock } from './ui/format.js';
+import { formatClock, formatAudioLabel } from './ui/format.js';
 
 const HTTPS_ONLY = location.protocol === 'https:';
 
 const app = {
-  data: { channels: [], movies: [], byKey: {}, moviesByKey: {}, liveRows: [], movieRows: [], poseidonRows: [], animeRows: [], animeTrending: [], animeFilms: [], rdRows: [], seriesRows: [], seriesAll: [], stats: {}, httpsHidden: 0 },
+  data: { channels: [], movies: [], byKey: {}, moviesByKey: {}, liveRows: [], movieRows: [], poseidonRows: [], animeRows: [], animeTrending: [], animeFilms: [], liveLatestMovies: [], liveTrendingMovies: [], livePremierMovies: [], liveEpisodes: [], liveTrendingSeries: [], rdRows: [], seriesRows: [], seriesAll: [], stats: {}, httpsHidden: 0 },
   raw: []
 };
 
@@ -256,7 +256,8 @@ app.pop = function () {
 
 function navigate(id) {
   if (id === 'surprise') { app.surprise(); return; }
-  if (id === 'series') app.loadSeries();
+  if (id === 'series') { app.loadSeries(); syncPoseidonLiveFeed(false); }
+  if (id === 'poseidon') syncPoseidonLiveFeed(false);
   if (id === 'mylist') {
     show('grid', {
       title: 'Mi lista',
@@ -302,6 +303,7 @@ app.open = function (item, list, index) {
   if (item.type === 'movie') {
     // Desde favoritos/progreso llega una copia guardada: usar la del catálogo actual (URLs de Pluto con token vigente).
     const fresh = app.data.moviesByKey[item.key] || item;
+    if (fresh !== item && item.slug && !fresh.slug) fresh.slug = item.slug;
     app.push('detail', { item: fresh, list, index });
     return;
   }
@@ -314,8 +316,29 @@ app.openGrid = function (title, items) {
 };
 
 app.openPoseidonBrowse = function (section, title) {
-  app.push('grid', { title, loadPage: page => loadPoseidonBrowsePage(section, page) });
+  const loader = section === 'episodios'
+    ? page => loadPoseidonLatestEpisodes(page)
+    : page => loadPoseidonBrowsePage(section, page);
+  app.push('grid', { title, loadPage: loader });
 };
+
+function notifyAudioFallback(item, preferredLang) {
+  let asked = String(preferredLang || 'latino').toLowerCase();
+  if (asked === 'spanish') asked = 'castellano';
+  if (asked === 'subtitulado') asked = 'english';
+  let actual = String((item && item._actualLang) || '').toLowerCase();
+  if (actual === 'spanish') actual = 'castellano';
+  if (actual === 'subtitulado') actual = 'english';
+  if (actual && actual !== asked) {
+    app.toast('Audio ' + formatAudioLabel(asked, true) + ' no disponible · Reproduciendo en ' + formatAudioLabel(actual, true), 4500);
+    return;
+  }
+  const s = (item && item.servers) || {};
+  const hasSpanish = (s.latino && s.latino.length) || (s.castellano && s.castellano.length) || (s.spanish && s.spanish.length);
+  if ((asked === 'latino' || asked === 'castellano') && !hasSpanish && ((s.english && s.english.length) || (s.subtitulado && s.subtitulado.length))) {
+    app.toast('Reproduciendo en Subtitulado (Inglés) · Latino no disponible aún', 4500);
+  }
+}
 
 app.openTmdbBrowse = function (section, title) {
   app.push('grid', { title, loadPage: page => loadTmdbBrowsePage(section, page) });
@@ -337,6 +360,7 @@ app.playMovie = function (movie, list, index, resolved, startAt, preferredLang) 
     app.toast('Obteniendo video en HD…');
     resolvePoseidonUrls(movie, preferredLang).then(urls => {
       if (preferredLang) movie._preferredLang = preferredLang;
+      notifyAudioFallback(movie, preferredLang);
       player.playMovie(movie, { urls: urls, subtitles: [], duration: movie.runtime || movie.duration || 7200 }, startAt);
     }).catch(() => {
       app.toast('El servidor de video no respondió. Intenta de nuevo.');
@@ -361,6 +385,7 @@ app.playEpisode = function (ep, list, index, startAt, preferredLang) {
     resolvePoseidonUrls(ep, preferredLang).then(urls => {
       if (preferredLang) ep._preferredLang = preferredLang;
       else if (!ep._preferredLang) ep._preferredLang = 'latino';
+      notifyAudioFallback(ep, ep._preferredLang);
       player.playMovie(ep, { urls: urls, subtitles: [], duration: ep.runtime || 2700 }, startAt || 0, {
         next: next ? () => app.playEpisode(next, list, index + 1, 0, preferredLang) : null,
         nextLabel: next ? ('T' + next.season + ':E' + next.number + '  ·  ' + next.title) : '',
@@ -386,12 +411,30 @@ let seriesRaw = [];
 function publishSeries() {
   const poseidonSeries = (getPoseidonMoviesSync() || []).filter(m => m.type === 'series');
   let rows = kidsOn() ? seriesRaw.map(r => Object.assign({}, r, { items: r.items.filter(s => s.kids) })).filter(r => r.items.length >= 3) : seriesRaw.slice();
-  if (poseidonSeries.length) {
-    rows = [{
-      id: 'series:poseidon_top',
-      title: '🔥 Series de Estreno · Películas Edwin (' + poseidonSeries.length + ')',
-      items: poseidonSeries
-    }].concat(rows);
+  if (!kidsOn()) {
+    if (poseidonSeries.length) {
+      rows = [{
+        id: 'series:poseidon_top',
+        title: '📺 Series Películas Edwin (' + poseidonSeries.length + ')',
+        items: poseidonSeries
+      }].concat(rows);
+    }
+    if (app.data.liveTrendingSeries && app.data.liveTrendingSeries.length >= 3) {
+      rows = [{
+        id: 'series:trending_live',
+        title: '🔥 Series en tendencia · En vivo (' + app.data.liveTrendingSeries.length + ')',
+        items: app.data.liveTrendingSeries,
+        browseSection: 'series/tendencias/semana'
+      }].concat(rows);
+    }
+    if (app.data.liveEpisodes && app.data.liveEpisodes.length >= 3) {
+      rows = [{
+        id: 'series:latest_eps',
+        title: '🆕 Últimos episodios estrenados hoy (' + app.data.liveEpisodes.length + ')',
+        items: app.data.liveEpisodes,
+        browseSection: 'episodios'
+      }].concat(rows);
+    }
   }
   app.data.seriesRows = rows;
   const byKey = {};
@@ -443,9 +486,11 @@ app.onPlayerOpened = function () {
 
 // autoplay: desde "Seguir viendo" de Google TV, el episodio arranca solo donde quedó.
 function openEpisode(item, autoplay) {
+  const cleanName = String(item.seriesName || '').replace(/\s+\d+x\d+\s*$/i, '').trim() || item.seriesName;
+  const fallbackSlug = item.seriesSlug || (item.slug || '').replace(/\/(?:seasons|temporada)\/.*$/, '');
   const series = app.data.seriesByKey && app.data.seriesByKey[item.seriesKey] ||
     (item.src === 'poseidon' && getPoseidonMoviesSync().filter(s => s.key === item.seriesKey)[0]) ||
-    { type: 'series', key: item.seriesKey, src: item.src, slug: (item.slug || '').replace(/\/(?:seasons|temporada)\/.*$/, ''), plutoId: item.seriesId, name: item.seriesName, poster: item.poster, art: item.art, genre: '', summary: '', seasons: 0 };
+    { type: 'series', key: item.seriesKey, src: item.src, slug: fallbackSlug, plutoId: item.seriesId, name: cleanName, poster: item.poster, art: item.art, genre: '', summary: '', seasons: 0 };
   app.push('show', { series, resumeKey: item.key, autoplay });
 }
 
@@ -646,7 +691,13 @@ app.rebuild = function (quiet) {
   const movies = kidsOn() ? app.data.movies.filter(m => (m.genres || []).indexOf('animacion') >= 0 || (m.genres || []).indexOf('familia') >= 0) : app.data.movies;
   app.data.visibleMovies = movies;
   app.data.movieRows = buildMovieRows(movies);
-  app.data.poseidonRows = buildPoseidonRows(getPoseidonMoviesSync());
+  app.data.poseidonRows = buildPoseidonRows(getPoseidonMoviesSync(), 'all', '', [], {
+    latestMovies: app.data.liveLatestMovies,
+    trendingMovies: app.data.liveTrendingMovies,
+    premierMovies: app.data.livePremierMovies,
+    episodes: app.data.liveEpisodes,
+    trendingSeries: app.data.liveTrendingSeries
+  });
   app.data.animeRows = kidsOn() ? [] : buildAnimeRows(spanish, english, movies, app.data.animeTrending, app.data.animeFilms);
   app.data.moviesByKey = indexByKey(app.data.movies);
   app.markDirty();
@@ -687,7 +738,10 @@ app.reload = function (force) {
   const tipTimer = setInterval(rotateTip, 3500);
   // La guía de RD se pide en paralelo desde el principio: así el apartado RD ya trae "Ahora" al abrir.
   // Si llega después de abrir Inicio, se repintan las filas para que aparezca.
-  if (force) resetTmdbManifestCache();
+  if (force) {
+    resetTmdbManifestCache();
+    resetLiveUpdatesCache();
+  }
   loadEpg(force).then(ok => { if (ok && started) app.rebuild(player.isOpen()); });
 
   // Arranque progresivo: con lo que llegue en los primeros segundos ya se abre Inicio; las listas lentas
@@ -774,6 +828,34 @@ function autoSyncPoseidon() {
 }
 setTimeout(autoSyncPoseidon, 2500);
 setInterval(autoSyncPoseidon, 4 * 60 * 60 * 1000);
+
+function syncPoseidonLiveFeed(force) {
+  if (kidsOn() || state.settings.sources.poseidon === false) return;
+  loadPoseidonLiveUpdates(force).then(feed => {
+    if (!feed) return;
+    const hasNew = (feed.latestMovies && feed.latestMovies.length) ||
+      (feed.trendingMovies && feed.trendingMovies.length) ||
+      (feed.premierMovies && feed.premierMovies.length) ||
+      (feed.episodes && feed.episodes.length) ||
+      (feed.trendingSeries && feed.trendingSeries.length);
+    if (!hasNew) return;
+    app.data.liveLatestMovies = feed.latestMovies || [];
+    app.data.liveTrendingMovies = feed.trendingMovies || [];
+    app.data.livePremierMovies = feed.premierMovies || [];
+    app.data.liveEpisodes = feed.episodes || [];
+    app.data.liveTrendingSeries = feed.trendingSeries || [];
+    publishSeries();
+    if (started) app.rebuild(player.isOpen());
+    autoUpgradeCamFromLiveFeed(feed).then(upgraded => {
+      if (upgraded > 0 && started) {
+        mergeMovies();
+        app.rebuild(player.isOpen());
+      }
+    }).catch(() => {});
+  }).catch(() => {});
+}
+setTimeout(() => syncPoseidonLiveFeed(false), 3500);
+setInterval(() => syncPoseidonLiveFeed(false), 2 * 60 * 60 * 1000);
 
 // Consulta las tendencias solo cuando se visita Anime y vuelve a hacerlo a las 12 horas.
 let animeUpdatedAt = 0;

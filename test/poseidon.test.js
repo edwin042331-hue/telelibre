@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, loadPoseidonBrowsePage } from '../src/poseidon.js';
-import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidHide, resolveStreamWish, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer } from '../src/resolvers.js';
+import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, refreshPoseidonSeriesSeasons, parsePoseidonHomeMovies, syncPoseidonCatalogItem } from '../src/poseidon.js';
+import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidHide, resolveStreamWish, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer } from '../src/resolvers.js';
 import { attemptsFor } from '../src/player-attempts.js';
 import { normalizeGenres, parseStreamTarget, needsCatalogRefresh, mergeCatalogEntry } from '../scripts/upgrade-poseidon-catalog.mjs';
 import { buildMovieRows } from '../src/vod.js';
@@ -535,4 +535,193 @@ test('Catálogo: contiene Monarch (2T / 20 eps con slug) y Hope en HD con Latino
   assert.equal(hope.quality, 'HD');
   assert.equal(hope.languages[0], 'latino');
   assert.notEqual(hope.servers.english[0].quality, 'CAM');
+});
+
+test('Resolvers: hls4 se promueve cuando hls2 da 502 y se incluye como failover; subtitulado resuelve english', async () => {
+  const oldFetch = globalThis.fetch;
+  const hls2Dead = 'https://cdn-dead.example/hls2/master.m3u8';
+  const hls2Alive = 'https://cdn-ok.example/hls2/master.m3u8';
+  const hls4Path = '/stream/token123/master.m3u8';
+  const packedDead = "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\",\"2\":\"3\"}',4,4,'hls2|" + hls2Dead + "|hls4|" + hls4Path + "'.split('|')))";
+  const packedAlive = "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\",\"2\":\"3\"}',4,4,'hls2|" + hls2Alive + "|hls4|" + hls4Path + "'.split('|')))";
+
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('/v/vh502')) return { ok: true, text: async () => packedDead };
+    if (u.includes('cdnwish.com/e/swok200')) return { ok: true, text: async () => packedAlive };
+    if (u === hls2Dead) return { ok: false, status: 502, text: async () => 'Bad Gateway' };
+    if (u === hls2Alive) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
+    throw new Error('Unexpected fetch: ' + u);
+  };
+  try {
+    const promoted = await resolveVidHide('vh502');
+    assert.equal(promoted, 'https://vidhidepre.com' + hls4Path);
+
+    const urlsFailover = await resolvePoseidonUrls({
+      servers: {
+        english: [{ type: 'streamwish', code: 'swok200', quality: 'HD' }]
+      }
+    }, 'subtitulado');
+    assert.equal(urlsFailover[0], hls2Alive);
+    assert.equal(urlsFailover[1], 'https://cdnwish.com' + hls4Path);
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('Poseidon: loadPoseidonLatestEpisodes parsea episodios en vivo y refreshPoseidonSeriesSeasons fusiona sin borrar servidores', async () => {
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('/episodios')) {
+      return {
+        ok: true,
+        text: async () => '<script id="__NEXT_DATA__">' + JSON.stringify({
+          props: { pageProps: { pages: 5, episodes: [{
+            TMDbId: '7001',
+            title: 'The Rookie 8x3',
+            number: 3,
+            image: 'https://image.tmdb.org/t/p/original/ep3.jpg',
+            releaseDate: '2026-12-05T00:00:00.000Z',
+            url: { slug: 'series/79744/the-rookie/seasons/8/episodes/3' }
+          }] } }
+        }) + '</script>'
+      };
+    }
+    return {
+      ok: true,
+      text: async () => '<script id="__NEXT_DATA__">' + JSON.stringify({
+        props: { pageProps: { thisSerie: {
+          TMDbId: '79744',
+          titles: { name: 'The Rookie' },
+          images: { poster: 'https://image.tmdb.org/t/p/original/p.jpg' },
+          seasons: [
+            { number: 1, episodes: [
+              { number: 1, title: 'Ep 1', TMDbId: '101', url: { slug: 'series/79744/the-rookie/seasons/1/episodes/1' } },
+              { number: 2, title: 'Ep 2 Nuevo', TMDbId: '102', url: { slug: 'series/79744/the-rookie/seasons/1/episodes/2' } }
+            ] },
+            { number: 2, episodes: [
+              { number: 1, title: 'T2 Ep 1', TMDbId: '201', url: { slug: 'series/79744/the-rookie/seasons/2/episodes/1' } }
+            ] }
+          ]
+        } } }
+      }) + '</script>'
+    };
+  };
+  try {
+    const page = await loadPoseidonLatestEpisodes(1);
+    assert.equal(page.totalPages, 5);
+    assert.equal(page.items[0].type, 'episode');
+    assert.equal(page.items[0].seriesName, 'The Rookie');
+    assert.equal(page.items[0].season, 8);
+    assert.equal(page.items[0].number, 3);
+    assert.equal(page.items[0].poster, 'https://image.tmdb.org/t/p/w342/ep3.jpg');
+
+    const localSeries = {
+      key: 'poseidon:serie:79744',
+      name: 'The Rookie',
+      slug: 'series/79744/the-rookie',
+      seasons: [{
+        number: 1,
+        episodes: [{ number: 1, key: 'poseidon:ep:101', servers: { latino: [{ type: 'vidhide', code: 'keepme' }] }, stream: 'vidhide:keepme' }]
+      }]
+    };
+    const res = await refreshPoseidonSeriesSeasons(localSeries);
+    assert.equal(res.addedCount, 2);
+    assert.equal(res.seasons.length, 2);
+    assert.equal(res.seasons[0].episodes[0].servers.latino[0].code, 'keepme');
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('Audio fiel: probePoseidonLanguages detecta idiomas sin player.php y resolvePoseidonUrls registra _actualLang/_actualQuality', async () => {
+  const oldFetch = globalThis.fetch;
+  const requested = [];
+  globalThis.fetch = async url => {
+    requested.push(String(url));
+    return {
+      ok: true,
+      text: async () => '<script id="__NEXT_DATA__">' + JSON.stringify({
+        props: { pageProps: { thisEpisode: { videos: {
+          latino: [],
+          spanish: [],
+          english: [{ cyberlocker: 'vidhide', quality: 'HD', result: 'https://player.poseidonhd2.co/player.php?h=onlyeng' }]
+        } } } }
+      }) + '</script>'
+    };
+  };
+  try {
+    const probed = await probePoseidonLanguages('series/79744/the-rookie/seasons/7/episodes/1');
+    assert.deepEqual(probed, { languages: ['english'], quality: 'HD', hasHd: true });
+    assert.ok(!requested.some(u => u.includes('player.php')), 'La sonda no debe invocar player.php');
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+
+  const ep = {
+    key: 'poseidon:ep:rookie7x1',
+    type: 'episode',
+    servers: {
+      english: [{ type: 'direct', url: 'https://cdn.example/rookie-7x1-eng.m3u8', quality: 'HD' }]
+    }
+  };
+  const urls = await resolvePoseidonUrls(ep, 'latino');
+  assert.deepEqual(urls, ['https://cdn.example/rookie-7x1-eng.m3u8']);
+  assert.equal(ep._actualLang, 'english');
+  assert.equal(ep._actualQuality, 'HD');
+});
+
+test('Poseidon: parsePoseidonHomeMovies, filas en vivo (Últimas/Tendencias/Estrenos) y auto-upgrade CAM -> HD', () => {
+  const sampleMovie = (id, name) => ({
+    TMDbId: String(id),
+    titles: { name },
+    url: { slug: 'movies/' + id + '/film-' + id },
+    images: { poster: 'https://image.tmdb.org/t/p/original/p' + id + '.jpg', backdrop: 'https://image.tmdb.org/t/p/original/b' + id + '.jpg' },
+    releaseDate: '2026-12-01T00:00:00.000Z',
+    genres: [{ name: 'Acción' }]
+  });
+  const html = '<script id="__NEXT_DATA__">' + JSON.stringify({
+    props: { pageProps: {
+      tabLastMovies: [sampleMovie(101, 'Última 1'), sampleMovie(102, 'Última 2'), sampleMovie(103, 'Última 3')],
+      tabTopMovies: [sampleMovie(201, 'Trend 1'), sampleMovie(202, 'Trend 2'), sampleMovie(203, 'Trend 3')],
+      tabLastReleasedMovies: [sampleMovie(301, 'Estreno 1'), sampleMovie(302, 'Estreno 2'), sampleMovie(303, 'Estreno 3')]
+    } }
+  }) + '</script>';
+  const parsed = parsePoseidonHomeMovies(html);
+  assert.equal(parsed.latestMovies.length, 3);
+  assert.equal(parsed.trendingMovies.length, 3);
+  assert.equal(parsed.premierMovies.length, 3);
+  assert.equal(parsed.latestMovies[0].poster, 'https://image.tmdb.org/t/p/w342/p101.jpg');
+  assert.equal(parsed.latestMovies[0].art, 'https://image.tmdb.org/t/p/w780/b101.jpg');
+
+  const rowsLive = buildPoseidonRows(INITIAL_POSEIDON_MOVIES, 'all', '', [], parsed);
+  assert.equal(rowsLive[0].id, 'ps:live_latest');
+  assert.equal(rowsLive[1].id, 'ps:live_trending');
+  assert.equal(rowsLive[2].id, 'ps:live_estrenos');
+  assert.equal(rowsLive[0].browseSection, 'peliculas');
+  assert.equal(rowsLive[2].browseSection, 'peliculas/estrenos');
+
+  const camItem = {
+    key: 'poseidon:camtest',
+    type: 'movie',
+    quality: 'CAM',
+    languages: ['english'],
+    servers: {
+      latino: [
+        { type: 'dood', code: 'oldcam', quality: 'CAM' },
+        { type: 'vidhide', code: 'freshhd', quality: 'HD' }
+      ]
+    }
+  };
+  const syncRes = syncPoseidonCatalogItem(camItem);
+  assert.equal(syncRes.upgradedToHd, true);
+  assert.equal(camItem.quality, 'HD');
+  assert.equal(camItem.servers.latino.length, 1);
+  assert.equal(camItem.servers.latino[0].code, 'freshhd');
+
+  camItem.servers.english = [{ type: 'dood', code: 'engcam', quality: 'CAM' }];
+  const noDowngrade = syncPoseidonCatalogItem(camItem);
+  assert.equal(noDowngrade.upgradedToHd, false);
+  assert.equal(camItem.quality, 'HD', 'HD no debe degradarse nunca a CAM');
 });

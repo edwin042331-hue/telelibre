@@ -41,6 +41,10 @@ export function createRowsScreen(app, name, getRows, emptyText) {
     const np = !isMovie && nowNext(item);
     heroHint.textContent = np
       ? 'Ahora: ' + np.now.title + ' · hasta las ' + formatClock(new Date(np.now.stop)) + (np.next ? '   ·   Después: ' + np.next.title : '')
+      : item.type === 'series'
+      ? 'OK para elegir temporada y episodios'
+      : item.type === 'episode'
+      ? 'T' + item.season + ':E' + item.number + ' · OK para abrir y ver'
       : isMovie
       ? (p ? 'Te quedaste en ' + formatTime(p.t) + ' de ' + formatTime(p.d) + ' · OK para continuar' : 'OK para ver detalles')
       : 'OK para ver · ● Rojo para Mi lista';
@@ -51,8 +55,10 @@ export function createRowsScreen(app, name, getRows, emptyText) {
   function renderRow(row) {
     const kind = isPosterItem(row.items[0]) ? 'movie' : 'live';
     const track = h('div', { class: 'track pending ' + kind, 'data-scroll': 'x', 'data-scroll-pad': '60' });
+    const hasCount = /\(\d+\)\s*$/.test(row.title);
+    const titleChildren = hasCount ? [row.title] : [row.title, h('span', { class: 'row-count', text: String(row.items.length) })];
     const rowEl = h('div', { class: 'row', 'data-anchor': '', 'data-row': row.id }, [
-      h('h2', { class: 'row-title' }, [row.title, h('span', { class: 'row-count', text: String(row.items.length) })]),
+      h('h2', { class: 'row-title' }, titleChildren),
       track
     ]);
     rowEl._row = row;

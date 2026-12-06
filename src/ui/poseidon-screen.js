@@ -2,7 +2,7 @@
 import { h, clear, closest, toArray } from './dom.js';
 import { focus, getFocused } from './focus.js';
 import { itemCard, moreCard, loadVisibleImages, isPosterItem } from './card.js';
-import { itemTags, formatTime, formatClock } from './format.js';
+import { itemTags, formatTime, formatClock, formatLanguagesSummary } from './format.js';
 import { getProgress } from '../store.js';
 import { nowNext } from '../epg.js';
 import { EDWIN_GENRES, buildPoseidonRows, getPoseidonMoviesSync, searchPoseidonLive } from '../poseidon.js';
@@ -105,16 +105,28 @@ export function createPoseidonScreen(app) {
     clear(heroTags);
     itemTags(item).forEach(t => heroTags.appendChild(h('span', { class: 'tag', text: t })));
     const p = isMovie && getProgress(item.key);
-    heroHint.textContent = p
-      ? 'Te quedaste en ' + formatTime(p.t) + ' de ' + formatTime(p.d) + ' · OK para continuar'
-      : (item.quality ? 'Calidad: ' + item.quality + ' · OK para reproducir' : 'OK para ver detalles');
+    if (p) {
+      heroHint.textContent = 'Te quedaste en ' + formatTime(p.t) + ' de ' + formatTime(p.d) + ' · OK para continuar';
+    } else if (item.type === 'series') {
+      heroHint.textContent = 'OK para elegir temporada y episodios';
+    } else if (item.type === 'episode') {
+      heroHint.textContent = 'T' + item.season + ':E' + item.number + ' · OK para abrir serie y ver';
+    } else {
+      const audioSummary = formatLanguagesSummary(item.languages);
+      const bits = [];
+      if (item.quality) bits.push('Calidad: ' + item.quality);
+      if (audioSummary) bits.push('Audio: ' + audioSummary);
+      heroHint.textContent = bits.length ? bits.join(' · ') + ' · OK para ver detalles' : 'OK para ver detalles';
+    }
   }
 
   function renderRow(row) {
     const kind = isPosterItem(row.items[0]) ? 'movie' : 'live';
     const track = h('div', { class: 'track pending ' + kind, 'data-scroll': 'x', 'data-scroll-pad': '60' });
+    const hasCount = /\(\d+\)\s*$/.test(row.title);
+    const titleChildren = hasCount ? [row.title] : [row.title, h('span', { class: 'row-count', text: String(row.items.length) })];
     const rowEl = h('div', { class: 'row', 'data-anchor': '', 'data-row': row.id }, [
-      h('h2', { class: 'row-title' }, [row.title, h('span', { class: 'row-count', text: String(row.items.length) })]),
+      h('h2', { class: 'row-title' }, titleChildren),
       track
     ]);
     rowEl._row = row;
@@ -138,6 +150,11 @@ export function createPoseidonScreen(app) {
       const more = moreCard(row.items.length, isPosterItem(row.items[0]) ? 'movie' : 'live');
       more._onEnter = () => app.openGrid(row.title, row.items);
       track.appendChild(more);
+    }
+    if (row.browseSection) {
+      const browse = moreCard(0, 'movie', 'Explorar todo');
+      browse._onEnter = () => app.openPoseidonBrowse(row.browseSection, row.title);
+      track.appendChild(browse);
     }
   }
 
@@ -230,9 +247,11 @@ export function createPoseidonScreen(app) {
     genreBar.appendChild(searchPill);
 
     [
-      ['peliculas/tendencias/semana', '🔥 Películas en tendencia'],
+      ['peliculas', '🆕 Últimas películas'],
+      ['peliculas/tendencias/semana', '🔥 Tendencias'],
+      ['peliculas/estrenos', '🎬 Estrenos'],
+      ['episodios', '🆕 Últimos episodios'],
       ['series/tendencias/semana', '📈 Series en tendencia'],
-      ['peliculas', '🌐 Todas las películas'],
       ['series', '📺 Todas las series'],
       ['genero/animacion', '🎌 Anime y animación']
     ].forEach(entry => {
@@ -271,6 +290,8 @@ export function createPoseidonScreen(app) {
   }
 
   function render() {
+    const curFocus = getFocused();
+    const keepLiveFocus = !!(el.classList.contains('active') && curFocus && el.contains(curFocus) && !searchModal.contains(curFocus));
     const prev = screen.lastFocus;
     const prevInBar = !!(prev && genreBar.contains(prev));
     const prevGenre = prevInBar ? prev.getAttribute('data-genre') : null;
@@ -279,7 +300,13 @@ export function createPoseidonScreen(app) {
     const prevKey = !prevInBar && prev && prev._item ? prev._item.key : null;
 
     buildGenrePills();
-    const rows = buildPoseidonRows(getPoseidonMoviesSync(), activeGenre, searchQuery, liveResults);
+    const rows = buildPoseidonRows(getPoseidonMoviesSync(), activeGenre, searchQuery, liveResults, {
+      latestMovies: app.data.liveLatestMovies,
+      trendingMovies: app.data.liveTrendingMovies,
+      premierMovies: app.data.livePremierMovies,
+      episodes: app.data.liveEpisodes,
+      trendingSeries: app.data.liveTrendingSeries
+    });
     clear(rowsEl);
     rows.forEach(r => rowsEl.appendChild(renderRow(r)));
     el.classList.toggle('is-empty', !rows.length);
@@ -303,6 +330,10 @@ export function createPoseidonScreen(app) {
     const first = rows[0] && rows[0].items[0];
     const kept = screen.lastFocus && screen.lastFocus._item ? screen.lastFocus : null;
     setHero(kept ? kept._item : first, kept && kept._row ? kept._row : rows[0]);
+    if (keepLiveFocus) {
+      const restore = screen.lastFocus || screen.firstFocus();
+      if (restore) focus(restore);
+    }
   }
 
   const screen = {

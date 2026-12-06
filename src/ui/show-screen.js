@@ -1,11 +1,13 @@
-// Ficha de una serie de Pluto: información, "Continuar T1:E5", temporadas a la izquierda y episodios a la derecha.
-import { h, clear, closest } from './dom.js';
+// Ficha de serie estilo Netflix/Apple TV+: cabecera cinematográfica, píldoras horizontales de temporadas y tarjetas ricas con miniatura.
+import { h, clear, closest, toArray } from './dom.js';
 import { icon } from './icons.js';
-import { focus } from './focus.js';
-import { formatTime, formatDuration } from './format.js';
+import { focus, getFocused } from './focus.js';
+import { loadVisibleImages } from './card.js';
+import { formatTime, formatDuration, ratingLabel, formatLanguagesSummary } from './format.js';
 import { getProgress, isWatched, lastEpisodeOf, isFavorite, toggleFavorite } from '../store.js';
 import { loadSeasons } from '../pluto.js';
-import { loadPoseidonSeasons } from '../poseidon.js';
+import { loadPoseidonSeasons, refreshPoseidonSeriesSeasons } from '../poseidon.js';
+import { probePoseidonLanguages } from '../resolvers.js';
 
 export function createShowScreen(app) {
   const bg = h('div', { class: 'detail-bg' });
@@ -14,14 +16,16 @@ export function createShowScreen(app) {
   const tags = h('div', { class: 'tags' });
   const summary = h('p', { class: 'show-summary' });
   const actions = h('div', { class: 'actions' });
-  const seasonsEl = h('div', { class: 'show-seasons' });
+  const seasonsEl = h('div', { class: 'show-seasons-bar', 'data-scroll': 'x', 'data-scroll-pad': '60' });
   const episodesEl = h('div', { class: 'show-episodes' });
-  const episodesScroll = h('div', { class: 'show-episodes-scroll', 'data-scroll': 'y', 'data-scroll-pad': '10' }, episodesEl);
+  const episodesScroll = h('div', { class: 'show-episodes-scroll', 'data-scroll': 'y', 'data-scroll-pad': '16' }, episodesEl);
   const status = h('div', { class: 'show-status' });
   const el = h('section', { class: 'screen show-screen' }, [
     bg, h('div', { class: 'detail-shade' }),
     h('div', { class: 'show-top' }, [poster, h('div', { class: 'show-info' }, [title, tags, summary, actions])]),
-    h('div', { class: 'show-bottom' }, [seasonsEl, episodesScroll, status])
+    seasonsEl,
+    episodesScroll,
+    status
   ]);
 
   let series = null;
@@ -31,12 +35,16 @@ export function createShowScreen(app) {
   let resumeKey = null;
   let autoplay = false;
   let selectedLang = 'latino';
-  const POSEIDON_LANGS = ['latino', 'castellano', 'english'];
+  let seasonTimer = null;
+  let epProbeTimer = null;
+  let epProbeToken = 0;
+  let seasonLastEp = {};
+  const POSEIDON_LANGS = ['latino', 'castellano', 'subtitulado'];
 
   function formatLangLabel(lang) {
-    if (lang === 'latino') return 'Audio: Latino';
-    if (lang === 'castellano') return 'Audio: Castellano';
-    return 'Audio: Inglés';
+    if (lang === 'latino') return 'Audio pref.: Latino';
+    if (lang === 'castellano') return 'Audio pref.: Castellano';
+    return 'Audio pref.: Subtitulado';
   }
 
   function button(iconName, label, onEnter, primary) {
@@ -65,6 +73,21 @@ export function createShowScreen(app) {
     let lastDone = -1;
     list.forEach((e, i) => { if (isWatched(e.key)) lastDone = i; });
     return list[lastDone + 1] || list[0];
+  }
+
+  function renderHeaderTags() {
+    clear(tags);
+    const sCount = seasons.length || (Array.isArray(series.seasons) ? series.seasons.length : (series.seasons || series.seasonsCount || 0));
+    const totalEps = seasons.reduce((n, s) => n + (s.episodes ? s.episodes.length : 0), 0);
+    const srcTag = series.src === 'poseidon' ? 'Películas Edwin · Serie' : 'Pluto TV · gratis con anuncios';
+    [
+      series.year || '',
+      ratingLabel(series.rating),
+      sCount ? sCount + (sCount === 1 ? ' temporada' : ' temporadas') : '',
+      totalEps ? totalEps + ' episodios' : '',
+      series.genre,
+      srcTag
+    ].filter(Boolean).forEach(t => tags.appendChild(h('span', { class: 'tag', text: t })));
   }
 
   function renderActions() {
@@ -96,11 +119,93 @@ export function createShowScreen(app) {
     }));
   }
 
+  function buildEpMeta(ep, p, done) {
+    return [
+      formatDuration(ep.runtime),
+      ep.quality ? ep.quality.toUpperCase() : '',
+      formatLanguagesSummary(ep.languages),
+      done ? '✓ Visto' : p ? 'Vas en ' + formatTime(p.t) : ''
+    ].filter(Boolean).join('  ·  ');
+  }
+
+  function probeEpisodeMeta(row) {
+    const ep = row && row._item;
+    if (!series || series.src !== 'poseidon' || !ep || !ep.slug || ep._langsProbed) return;
+    clearTimeout(epProbeTimer);
+    const myLoad = token;
+    const myProbe = ++epProbeToken;
+    epProbeTimer = setTimeout(() => {
+      if (myProbe !== epProbeToken || myLoad !== token || !el.classList.contains('active')) return;
+      probePoseidonLanguages(ep.slug, 4500).then(res => {
+        if (myProbe !== epProbeToken || myLoad !== token || !el.classList.contains('active')) return;
+        ep._langsProbed = true;
+        if (!res) return;
+        if (Array.isArray(res.languages) && res.languages.length) ep.languages = res.languages;
+        if (res.quality) ep.quality = res.quality;
+        if (row._metaEl) row._metaEl.textContent = buildEpMeta(ep, getProgress(ep.key), isWatched(ep.key));
+      }).catch(() => {});
+    }, 450);
+  }
+
+  function epThumb(ep, p, done) {
+    const thumb = h('div', { class: 'ep-thumb' + (ep.poster ? ' has-img' : '') });
+    if (ep.poster) {
+      const img = h('img', { 'data-src': ep.poster, alt: '' });
+      img.onerror = () => thumb.classList.remove('has-img');
+      img.onload = () => thumb.classList.add('img-ready');
+      thumb.appendChild(img);
+    }
+    thumb.appendChild(h('span', { class: 'ep-badge', text: (done ? '✓ ' : '') + 'E' + ep.number }));
+    thumb.appendChild(h('span', { class: 'ep-play-dot', text: '▶' }));
+    if (p) thumb.appendChild(h('div', { class: 'progress' }, h('div', { class: 'progress-fill', style: 'width:' + Math.round(100 * p.t / p.d) + '%' })));
+    return thumb;
+  }
+
+  function targetEpisodeEl() {
+    const rows = toArray(episodesEl.querySelectorAll('.ep.focusable'));
+    if (!rows.length) return null;
+    const savedKey = seasonLastEp[current];
+    if (savedKey) {
+      const bySaved = rows.filter(r => r._item && r._item.key === savedKey)[0];
+      if (bySaved) return bySaved;
+    }
+    const last = lastEpisodeOf(series.key);
+    if (last) {
+      const byProgress = rows.filter(r => r._item && r._item.key === last.item.key)[0];
+      if (byProgress) return byProgress;
+    }
+    return rows[0];
+  }
+
+  function selectSeason(idx, moveToEpisode) {
+    if (idx < 0 || idx >= seasons.length) return;
+    clearTimeout(epProbeTimer);
+    epProbeToken++;
+    current = idx;
+    const pills = toArray(seasonsEl.childNodes);
+    for (let i = 0; i < pills.length; i++) {
+      pills[i].classList.toggle('current', i === current);
+    }
+    renderEpisodes();
+    episodesScroll.scrollTop = 0;
+    loadVisibleImages(el);
+    if (moveToEpisode) {
+      const t = targetEpisodeEl();
+      if (t) focus(t);
+    }
+  }
+
   function renderSeasons() {
     clear(seasonsEl);
     seasons.forEach((s, i) => {
-      const b = h('div', { class: 'season focusable' + (i === current ? ' current' : ''), text: 'Temporada ' + s.number });
-      b._onEnter = () => { current = i; renderSeasons(); renderEpisodes(); focus(seasonsEl.childNodes[i]); };
+      const allDone = s.episodes.length > 0 && s.episodes.every(ep => isWatched(ep.key));
+      const countTxt = s.episodes.length ? ' · ' + s.episodes.length : '';
+      const b = h('div', {
+        class: 'season focusable' + (i === current ? ' current' : '') + (allDone ? ' watched' : ''),
+        text: (allDone ? '✓ ' : '') + 'Temporada ' + s.number + countTxt
+      });
+      b._seasonIdx = i;
+      b._onEnter = () => selectSeason(i, true);
       seasonsEl.appendChild(b);
     });
   }
@@ -112,34 +217,55 @@ export function createShowScreen(app) {
     season.episodes.forEach(ep => {
       const p = getProgress(ep.key);
       const done = isWatched(ep.key);
+      const meta = buildEpMeta(ep, p, done);
+      const metaEl = h('div', { class: 'ep-meta', text: meta });
       const row = h('div', { class: 'ep focusable' + (done ? ' watched' : '') }, [
-        h('div', { class: 'ep-num', text: String(ep.number) }),
+        epThumb(ep, p, done),
         h('div', { class: 'ep-body' }, [
-          h('div', { class: 'ep-title', text: ep.title }),
-          h('div', { class: 'ep-meta', text: [formatDuration(ep.runtime), done ? '✓ Visto' : p ? 'Vas en ' + formatTime(p.t) : ''].filter(Boolean).join('  ·  ') }),
-          h('div', { class: 'ep-desc', text: ep.description }),
-          p ? h('div', { class: 'progress' }, h('div', { class: 'progress-fill', style: 'width:' + Math.round(100 * p.t / p.d) + '%' })) : null
+          h('div', { class: 'ep-title', text: ep.number + '. ' + (ep.title || ('Episodio ' + ep.number)) }),
+          metaEl,
+          ep.description ? h('div', { class: 'ep-desc', text: ep.description }) : null
         ])
       ]);
       row._item = ep;
+      row._metaEl = metaEl;
       row._onEnter = () => play(ep, p ? p.t : 0);
       episodesEl.appendChild(row);
     });
+    loadVisibleImages(el);
   }
 
-  function renderHeaderTags() {
-    clear(tags);
-    const sCount = seasons.length || (Array.isArray(series.seasons) ? series.seasons.length : (series.seasons || series.seasonsCount || 0));
-    const srcTag = series.src === 'poseidon' ? 'Películas Edwin · Serie' : 'Pluto TV · gratis con anuncios';
-    [series.genre, sCount ? sCount + (sCount === 1 ? ' temporada' : ' temporadas') : '', srcTag]
-      .filter(Boolean).forEach(t => tags.appendChild(h('span', { class: 'tag', text: t })));
+  function syncSeriesUpdatesInBackground(my) {
+    if (!series || series.src !== 'poseidon' || !series.slug) return;
+    if (series._seasonsCheckedAt && Date.now() - series._seasonsCheckedAt < 30 * 60 * 1000) return;
+    const selected = series;
+    refreshPoseidonSeriesSeasons(selected).then(res => {
+      if (my !== token || series !== selected || !res || !res.addedCount) return;
+      seasons = res.seasons;
+      const focused = getFocused();
+      const curEpKey = focused && focused._item ? focused._item.key : null;
+      const wasInSeason = focused && seasonsEl.contains(focused);
+      const seasonIdx = current;
+      renderHeaderTags();
+      renderActions();
+      renderSeasons();
+      renderEpisodes();
+      if (wasInSeason && seasonsEl.childNodes[seasonIdx]) {
+        focus(seasonsEl.childNodes[seasonIdx]);
+      } else if (curEpKey) {
+        const match = toArray(episodesEl.querySelectorAll('.ep.focusable')).filter(r => r._item && r._item.key === curEpKey)[0];
+        if (match) focus(match);
+      }
+      app.toast('Actualizado: +' + res.addedCount + (res.addedCount === 1 ? ' episodio nuevo' : ' episodios nuevos'));
+    }).catch(() => {});
   }
 
   function load() {
     const my = ++token;
-    status.textContent = 'Cargando episodios…';
+    const hadPreloaded = !!(series.src === 'poseidon' && series.seasons && series.seasons.length);
+    status.textContent = hadPreloaded ? '' : 'Cargando episodios…';
     const fetcher = (series.src === 'poseidon')
-      ? (series.seasons && series.seasons.length ? Promise.resolve(series.seasons) : loadPoseidonSeasons(series))
+      ? (hadPreloaded ? Promise.resolve(series.seasons) : loadPoseidonSeasons(series))
       : loadSeasons(series);
 
     fetcher.then(list => {
@@ -151,11 +277,17 @@ export function createShowScreen(app) {
       const target = resumeKey || (last && last.item.key);
       current = 0;
       seasons.forEach((s, i) => { if (s.episodes.some(e => e.key === target)) current = i; });
+      if (target) seasonLastEp[current] = target;
+      const artLoad = series.art || series.poster;
+      bg.style.backgroundImage = artLoad ? 'url("' + artLoad.replace(/"/g, '%22') + '")' : 'none';
+      if (series.poster) poster.src = series.poster;
+      if (series.overview && !summary.textContent) summary.textContent = series.overview;
       renderHeaderTags();
       renderActions();
       renderSeasons();
       renderEpisodes();
-      focus(actions.firstChild || seasonsEl.firstChild);
+      focus(target && targetEpisodeEl() || actions.firstChild || seasonsEl.firstChild);
+      if (hadPreloaded) syncSeriesUpdatesInBackground(my);
       // Abierto desde "Seguir viendo" de Google TV: arrancar ese episodio donde quedó.
       if (autoplay) {
         autoplay = false;
@@ -174,13 +306,18 @@ export function createShowScreen(app) {
     el,
     lastFocus: null,
     mount(params) {
+      clearTimeout(seasonTimer);
+      clearTimeout(epProbeTimer);
+      epProbeToken++;
       series = params.series;
       resumeKey = params.resumeKey || null;
       autoplay = !!params.autoplay;
       selectedLang = 'latino';
+      seasonLastEp = {};
       seasons = [];
-      bg.style.backgroundImage = 'url("' + (series.art || series.poster) + '")';
-      poster.src = series.poster;
+      const artMount = series.art || series.poster;
+      bg.style.backgroundImage = artMount ? 'url("' + artMount.replace(/"/g, '%22') + '")' : 'none';
+      poster.src = series.poster || '';
       title.textContent = series.name;
       renderHeaderTags();
       summary.textContent = series.summary || series.overview || '';
@@ -195,22 +332,83 @@ export function createShowScreen(app) {
       if (!seasons.length) return;
       const focused = screen.lastFocus;
       const epKey = focused && focused._item ? focused._item.key : null;
+      renderHeaderTags();
       renderActions();
+      renderSeasons();
       renderEpisodes();
       screen.lastFocus = null;
       if (epKey) {
         const rows = episodesEl.childNodes;
-        for (let i = 0; i < rows.length; i++) if (rows[i]._item.key === epKey) screen.lastFocus = rows[i];
+        for (let i = 0; i < rows.length; i++) if (rows[i]._item && rows[i]._item.key === epKey) screen.lastFocus = rows[i];
       }
     },
     firstFocus() {
       return actions.firstChild || seasonsEl.firstChild || null;
     },
-    // Desde temporadas, ▶ entra a los episodios aunque no estén alineados.
+    candidates(cur, dir) {
+      if (actions.contains(cur)) {
+        if (dir === 'left' || dir === 'right') return toArray(actions.querySelectorAll('.focusable'));
+        if (dir === 'down') {
+          const pill = seasonsEl.childNodes[current] || seasonsEl.firstChild;
+          return pill ? [pill] : toArray(episodesEl.querySelectorAll('.ep.focusable'));
+        }
+        return [];
+      }
+      if (seasonsEl.contains(cur)) {
+        if (dir === 'left' || dir === 'right') return toArray(seasonsEl.querySelectorAll('.season.focusable'));
+        if (dir === 'up') return actions.firstChild ? [actions.firstChild] : [];
+        if (dir === 'down') {
+          const ep = targetEpisodeEl();
+          return ep ? [ep] : [];
+        }
+        return [];
+      }
+      if (episodesEl.contains(cur)) {
+        if (dir === 'up' || dir === 'down') return toArray(episodesEl.querySelectorAll('.ep.focusable'));
+        return [];
+      }
+      return null;
+    },
+    onFocus(elFocused) {
+      if (seasonsEl.contains(elFocused)) {
+        const idx = elFocused._seasonIdx;
+        if (typeof idx === 'number' && idx !== current) {
+          clearTimeout(seasonTimer);
+          seasonTimer = setTimeout(() => {
+            if (current !== idx && el.classList.contains('active')) selectSeason(idx, false);
+          }, 130);
+        }
+        return;
+      }
+      clearTimeout(seasonTimer);
+      if (episodesEl.contains(elFocused)) {
+        if (elFocused._item) seasonLastEp[current] = elFocused._item.key;
+        loadVisibleImages(el);
+        probeEpisodeMeta(elFocused);
+      }
+    },
     onEdge(dir, cur) {
-      if (dir === 'right' && closest(cur, '.show-seasons') && episodesEl.firstChild) { focus(episodesEl.firstChild); return true; }
-      if (dir === 'left' && closest(cur, '.show-episodes') && seasonsEl.childNodes[current]) { focus(seasonsEl.childNodes[current]); return true; }
+      if (dir === 'up' && closest(cur, '.show-episodes') && seasonsEl.childNodes[current]) {
+        focus(seasonsEl.childNodes[current]);
+        return true;
+      }
+      if (dir === 'down' && closest(cur, '.show-seasons-bar')) {
+        const ep = targetEpisodeEl();
+        if (ep) { focus(ep); return true; }
+      }
       return false;
+    },
+    onAction(action) {
+      if ((action === 'chup' || action === 'chdown') && seasons.length > 1) {
+        const nextIdx = (current + (action === 'chup' ? 1 : -1) + seasons.length) % seasons.length;
+        selectSeason(nextIdx, false);
+        if (seasonsEl.childNodes[nextIdx]) focus(seasonsEl.childNodes[nextIdx]);
+        return true;
+      }
+      return false;
+    },
+    afterShow() {
+      loadVisibleImages(el);
     }
   };
   return screen;

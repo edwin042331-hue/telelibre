@@ -67,9 +67,16 @@ export function movieCard(movie) {
   if (p) poster.appendChild(h('div', { class: 'progress' }, h('div', { class: 'progress-fill', style: 'width:' + Math.round(100 * p.t / p.d) + '%' })));
   const numSeasons = Array.isArray(movie.seasons) ? movie.seasons.length : (movie.seasons || 0);
   const rating = ratingLabel(movie.rating);
+  let movieAudioTag = movie.subs ? 'Subtitulada' : '';
+  if (movie.src === 'poseidon') {
+    const langs = Array.isArray(movie.languages) ? movie.languages : [];
+    movieAudioTag = langs.indexOf('latino') >= 0 ? 'Latino'
+      : ((langs.indexOf('castellano') >= 0 || langs.indexOf('spanish') >= 0) ? 'Castellano'
+      : ((langs.indexOf('english') >= 0 || langs.indexOf('subtitulado') >= 0) ? 'Subtitulado' : ''));
+  }
   const meta = movie.type === 'series' ? [rating, numSeasons ? numSeasons + (numSeasons === 1 ? ' temporada' : ' temporadas') : 'Serie'].filter(Boolean).join(' · ')
     : movie.type === 'episode' ? 'T' + movie.season + ':E' + movie.number + ' · ' + movie.title
-    : [movie.year, rating, movie.quality ? movie.quality.toUpperCase() : '', movie.subs ? 'Subtitulada' : ''].filter(Boolean).join(' · ');
+    : [movie.year, rating, movie.quality ? movie.quality.toUpperCase() : '', movieAudioTag].filter(Boolean).join(' · ');
   const card = h('div', { class: 'card movie focusable', 'data-key': movie.key }, [
     poster,
     h('div', { class: 'card-name', text: movie.type === 'episode' ? movie.seriesName : movie.name }),

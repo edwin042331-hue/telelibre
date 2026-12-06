@@ -2,10 +2,10 @@
 import { h, clear } from './dom.js';
 import { icon } from './icons.js';
 import { focus, getFocused } from './focus.js';
-import { itemTags, formatTime } from './format.js';
+import { itemTags, formatTime, formatAudioLabel } from './format.js';
 import { getProgress, isFavorite, toggleFavorite } from '../store.js';
 import { resolveMovie } from '../vod.js';
-import { hasPoseidonSource, getPoseidonMoviesSync, searchPoseidonLive } from '../poseidon.js';
+import { hasPoseidonSource, getPoseidonMoviesSync, searchPoseidonLive, syncPoseidonCatalogItem } from '../poseidon.js';
 import { fetchLiveServers } from '../resolvers.js';
 
 export function createDetailScreen(app) {
@@ -40,11 +40,7 @@ export function createDetailScreen(app) {
   }
 
   function formatLangLabel(lang) {
-    if (lang === 'latino') return 'Audio: Latino';
-    if (lang === 'castellano' || lang === 'spanish') return 'Audio: Castellano';
-    if (lang === 'english') return 'Audio: Inglés';
-    if (lang === 'subtitulado') return 'Audio: Subtitulado';
-    return 'Audio: ' + lang.charAt(0).toUpperCase() + lang.slice(1);
+    return formatAudioLabel(lang, false);
   }
 
   function button(iconName, label, onEnter, primary) {
@@ -142,9 +138,8 @@ export function createDetailScreen(app) {
         userPickedLang = true;
         const nextIdx = (langs.indexOf(selectedLang) + 1) % langs.length;
         selectedLang = langs[nextIdx];
-        app.toast('Audio: ' + formatLangLabel(selectedLang).replace('Audio: ', ''));
-        renderActions();
-        focus(actions.children[actions.children.length - 2] || actions.firstChild);
+        app.toast('Audio: ' + formatAudioLabel(selectedLang, true));
+        preserveFocusAndRender();
       }));
     }
 
@@ -165,7 +160,9 @@ export function createDetailScreen(app) {
     if (!selected || !selected.slug) return;
     if (selected._liveCheckedAt && Date.now() - selected._liveCheckedAt < 10 * 60 * 1000) return;
     const langsNow = getAvailableLangs();
-    const needsUpgrade = langsNow.length === 0 || (selected.quality || '').toUpperCase() === 'CAM' || langsNow.indexOf('latino') < 0;
+    const prevLangsKey = langsNow.join(',');
+    const wasCam = (selected.quality || '').toUpperCase() === 'CAM';
+    const needsUpgrade = langsNow.length === 0 || wasCam || langsNow.indexOf('latino') < 0;
     if (!needsUpgrade) return;
     fetchLiveServers(selected.slug, 5500).then(fresh => {
       if (my !== token || movie !== selected) return;
@@ -174,19 +171,19 @@ export function createDetailScreen(app) {
       const freshKeys = Object.keys(fresh).filter(k => Array.isArray(fresh[k]) && fresh[k].length > 0);
       if (!freshKeys.length) return;
       const merged = Object.assign({}, selected.servers || {});
-      let hasHd = (selected.quality || '').toUpperCase() === 'HD';
-      freshKeys.forEach(k => {
-        merged[k] = fresh[k];
-        if (fresh[k].some(s => String(s && s.quality || '').toUpperCase() === 'HD')) hasHd = true;
-      });
+      freshKeys.forEach(k => { merged[k] = fresh[k]; });
       selected.servers = merged;
-      const order = ['latino', 'castellano', 'spanish', 'english', 'subtitulado'];
-      const mergedLangs = [];
-      order.forEach(k => { if (Array.isArray(merged[k]) && merged[k].length > 0) mergedLangs.push(k); });
-      Object.keys(merged).forEach(k => { if (mergedLangs.indexOf(k) < 0 && Array.isArray(merged[k]) && merged[k].length > 0) mergedLangs.push(k); });
-      if (mergedLangs.length) selected.languages = mergedLangs;
-      if (hasHd) selected.quality = 'HD';
-      if (!userPickedLang && mergedLangs.indexOf('latino') >= 0) selectedLang = 'latino';
+      const syncRes = syncPoseidonCatalogItem(selected);
+      const mergedLangs = getAvailableLangs();
+      if (!userPickedLang) {
+        selectedLang = mergedLangs.indexOf('latino') >= 0 ? 'latino' : (mergedLangs[0] || selectedLang);
+      }
+      if (syncRes.upgradedToHd || syncRes.changed || mergedLangs.join(',') !== prevLangsKey) {
+        app.markDirty();
+      }
+      if (wasCam && (selected.quality || '').toUpperCase() === 'HD') {
+        app.toast('Calidad actualizada automáticamente a HD', 4000);
+      }
       renderTags();
       preserveFocusAndRender();
     }).catch(() => {});
@@ -207,7 +204,8 @@ export function createDetailScreen(app) {
       const available = getAvailableLangs();
       selectedLang = available.indexOf('latino') >= 0 ? 'latino' : (available.length > 0 ? available[0] : 'latino');
       const my = ++token;
-      bg.style.backgroundImage = 'url("' + (movie.art || movie.poster) + '")';
+      const artUrl = movie.art || movie.poster;
+      bg.style.backgroundImage = artUrl ? 'url("' + artUrl.replace(/"/g, '%22') + '")' : 'none';
       poster.src = movie.poster;
       title.textContent = movie.name;
       renderTags();
@@ -247,9 +245,12 @@ export function createDetailScreen(app) {
         if (my === token) desc.textContent = '';
       });
     },
-    // Al volver del reproductor se actualiza el botón "Reanudar".
+    // Al volver del reproductor se actualiza el botón "Reanudar" y cualquier mejora de calidad/audio.
     refresh() {
-      if (movie) renderActions();
+      if (movie) {
+        renderTags();
+        renderActions();
+      }
     },
     firstFocus() {
       return actions.firstChild;

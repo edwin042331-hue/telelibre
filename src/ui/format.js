@@ -30,6 +30,41 @@ export function ratingLabel(rating) {
   return isFinite(n) && n > 0 && n <= 10 ? '★ ' + n.toFixed(1).replace('.', ',') : '';
 }
 
+export function formatAudioLabel(lang, short) {
+  const l = String(lang || '').toLowerCase();
+  if (!l) return '';
+  if (l === 'latino') return short ? 'Latino' : 'Audio: Latino';
+  if (l === 'castellano' || l === 'spanish') return short ? 'Castellano' : 'Audio: Castellano';
+  if (l === 'english' || l === 'subtitulado') return short ? 'Subtitulado (Inglés)' : 'Audio: Inglés (Subtitulado)';
+  const cap = l.charAt(0).toUpperCase() + l.slice(1);
+  return short ? cap : 'Audio: ' + cap;
+}
+
+export function formatLanguagesSummary(langs) {
+  if (!Array.isArray(langs) || !langs.length) return '';
+  const seen = {};
+  const list = [];
+  langs.forEach(raw => {
+    const l = String(raw || '').toLowerCase();
+    const norm = l === 'spanish' ? 'castellano' : (l === 'subtitulado' ? 'english' : l);
+    if (norm && !seen[norm]) { seen[norm] = true; list.push(norm); }
+  });
+  if (!list.length) return '';
+  const order = ['latino', 'castellano', 'english'];
+  list.sort((a, b) => {
+    const ia = order.indexOf(a);
+    const ib = order.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  if (list.length === 1 && list[0] === 'english') return 'Subtitulado (Inglés)';
+  return list.map(l => {
+    if (l === 'latino') return 'Latino';
+    if (l === 'castellano') return 'Castellano';
+    if (l === 'english') return 'Subtitulado';
+    return formatAudioLabel(l, true);
+  }).join(' · ');
+}
+
 // Etiquetas cortas que se muestran como "chips" en el panel superior y en el detalle.
 export function itemTags(item) {
   if (item.type === 'series') {
@@ -38,10 +73,15 @@ export function itemTags(item) {
     return [item.year, ratingLabel(item.rating), item.genre, sCount ? sCount + (sCount === 1 ? ' temporada' : ' temporadas') : '', srcTag].filter(Boolean);
   }
   if (item.type === 'episode') {
-    return ['T' + item.season + ':E' + item.number, item.title, formatDuration(item.runtime)].filter(Boolean);
+    const audioTag = item._actualLang ? formatAudioLabel(item._actualLang, false) : formatLanguagesSummary(item.languages);
+    return ['T' + item.season + ':E' + item.number, item.title, item.quality ? item.quality.toUpperCase() : '', formatDuration(item.runtime), audioTag].filter(Boolean);
   }
   if (item.type === 'movie') {
-    return [item.year, ratingLabel(item.rating), item.quality ? item.quality.toUpperCase() : '', formatDuration(item.runtime)].concat((item.genres || []).slice(0, 3).map(genreLabel))
+    const base = [item.year, ratingLabel(item.rating), item.quality ? item.quality.toUpperCase() : '', formatDuration(item.runtime)].concat((item.genres || []).slice(0, 3).map(genreLabel));
+    if (item.src === 'poseidon') {
+      return base.concat([formatLanguagesSummary(item.languages)]).filter(Boolean);
+    }
+    return base
       .concat(item.subs ? ['Subtitulada'] : []).concat(item.lang === 'en' ? ['Inglés'] : [])
       .concat(item.src === 'tmdb' ? ['TMDB · ficha informativa'] : []).filter(Boolean);
   }

@@ -1,5 +1,23 @@
 # Cambios
 
+## 1.7.0 (2026-12-06): UX Premium de Series, Audio 100% Fiel, Últimas/Tendencias/Estrenos en Vivo y Auto-Upgrade CAM → HD
+
+- **Filas y Pestañas en Vivo desde Portada (`src/poseidon.js`, `src/main.js`, `src/ui/poseidon-screen.js`)**:
+  - Nuevas filas dinámicas **«🆕 Últimas películas subidas»** (`/peliculas`), **«🔥 Películas en tendencia hoy»** (`/peliculas/tendencias/semana`) y **«🎬 Estrenos recientes»** (`/peliculas/estrenos`) junto con **«🆕 Últimos episodios estrenados»** y **«🔥 Series en tendencia hoy»**.
+  - Píldoras de acceso rápido y exploración paginada para ver al instante lo recién subido igual que en el portal web.
+- **Actualización Automática `CAM → HD` Visible al Instante (`src/poseidon.js`, `src/ui/detail-screen.js`)**:
+  - Al abrir una película `CAM` o cuando una película `CAM` reaparece en los feeds en vivo, se verifican servidores `HD`, se eliminan copias `CAM` obsoletas, se propaga la mejora al catálogo en memoria y se avisa al usuario.
+- **Audio 100% Fiel en Series, Detalle y Reproductor (`src/resolvers.js`, `src/ui/show-screen.js`, `src/ui/detail-screen.js`, `src/ui/player.js`, `src/ui/format.js`, `src/ui/card.js`)**:
+  - Sonda liviana `probePoseidonLanguages` en episodios de series para revelar los idiomas reales disponibles (ej. cuando un episodio como *The Rookie* T7:E1 o T8:E1 solo está en Inglés/Subtitulado) sin saturar la red.
+  - Seguimiento del audio y calidad reales reproducidos (`_actualLang`, `_actualQuality`) en el OSD del reproductor, menú de cambio de audio y notificación de respaldo.
+- **Rescate `hls4` en VidHide y StreamWish (`src/resolvers.js`)**:
+  - Sonda automática de salud del `master.m3u8` cuando un locker entrega `hls2` y `hls4`: si `hls2` (`dramiyos-cdn.com` / `acek-cdn.com` / `premilkyway.com`) responde HTTP 502 o timeout, **promueve `hls4` a primario al instante** y entrega ambos en el array de respaldo al reproductor.
+- **Rediseño Premium de Ficha de Series (`src/ui/show-screen.js`, `src/styles.css`)**:
+  - Cabecera cinematográfica + **barra horizontal de píldoras de temporadas** (`Temporada 1..N` con conteo y `✓`) + **tarjetas ricas de episodios con miniatura 16:9**, barra de progreso e insignia `E01`.
+  - Navegación D-pad determinista: `◀ ▶` en la barra cambia suavemente de temporada, `▼` baja directo al episodio en progreso/objetivo, `▲ ▼` dentro de la lista nunca salta de temporada por accidente, `CH+/CH-` cambia de temporada al vuelo y sincronización silenciosa de nuevas temporadas/episodios.
+- **Auditoría integral de UI y compatibilidad TV (`src/ui/poseidon-screen.js`, `src/ui/rows-screen.js`, `src/styles.css`)**:
+  - Eliminación de contadores duplicados en cabeceras de fila, preservación de foco tras actualizaciones en segundo plano, textos precisos para episodios vs películas y espaciado Flexbox compatible con webOS 3 / Tizen 3.
+
 ## 1.6.0 (2026-12-06): Resiliencia Senior para Smart TV, IPTV y Catálogo Edwin
 
 - **Reproductor Smart TV blindado (`src/ui/player.js`, `src/player-attempts.js`)**:
