@@ -271,15 +271,38 @@ export function createPoseidonScreen(app) {
   }
 
   function render() {
+    const prev = screen.lastFocus;
+    const prevInBar = !!(prev && genreBar.contains(prev));
+    const prevGenre = prevInBar ? prev.getAttribute('data-genre') : null;
+    const prevBarIdx = prevInBar ? toArray(genreBar.querySelectorAll('.genre-pill.focusable')).indexOf(prev) : -1;
+    const prevRow = !prevInBar && prev && prev._row ? prev._row.id : null;
+    const prevKey = !prevInBar && prev && prev._item ? prev._item.key : null;
+
     buildGenrePills();
     const rows = buildPoseidonRows(getPoseidonMoviesSync(), activeGenre, searchQuery, liveResults);
     clear(rowsEl);
     rows.forEach(r => rowsEl.appendChild(renderRow(r)));
     el.classList.toggle('is-empty', !rows.length);
     fillAround(rowsEl.firstChild);
+
+    screen.lastFocus = null;
+    if (prevInBar) {
+      const pills = toArray(genreBar.querySelectorAll('.genre-pill.focusable'));
+      screen.lastFocus = (prevGenre && genreBar.querySelector('[data-genre="' + prevGenre + '"]')) ||
+        (prevBarIdx >= 0 ? pills[Math.min(prevBarIdx, pills.length - 1)] : null);
+    } else if (prevRow) {
+      const rowEl = rowsEl.querySelector('[data-row="' + prevRow + '"]');
+      if (rowEl) {
+        fillAround(rowEl);
+        const cards = toArray(rowEl.querySelectorAll('.focusable'));
+        screen.lastFocus = cards.filter(c => c._item && c._item.key === prevKey)[0] || cards[0] || null;
+      }
+    }
+
     heroKey = null;
     const first = rows[0] && rows[0].items[0];
-    setHero(first, rows[0]);
+    const kept = screen.lastFocus && screen.lastFocus._item ? screen.lastFocus : null;
+    setHero(kept ? kept._item : first, kept && kept._row ? kept._row : rows[0]);
   }
 
   const screen = {
@@ -303,6 +326,12 @@ export function createPoseidonScreen(app) {
         buildGenrePills();
         if (wasInBar) focus(selectedGenre ? genreBar.querySelector('[data-genre="' + selectedGenre + '"]') : genreBar.querySelector('.genre-search'));
       });
+    },
+    refresh() {
+      if (screen.dirty) {
+        render();
+        screen.dirty = false;
+      }
     },
     firstFocus() {
       return rowsEl.querySelector('.focusable') || genreBar.querySelector('.genre-pill.active') || genreBar.querySelector('.focusable');

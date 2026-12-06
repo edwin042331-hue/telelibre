@@ -1,11 +1,19 @@
 // Catálogo y filas para la sección Poseidon (Estrenos de Cine HD y CAM)
 import { getText } from './net.js';
 import { state, continueWatching } from './store.js';
+import { findSlugLive } from './resolvers.js';
+
+function smallImage(url, size) {
+  if (typeof url !== 'string' || !/^https:\/\/image\.tmdb\.org\/t\/p\/(original|w[0-9]+)\/[A-Za-z0-9._-]+$/.test(url)) return '';
+  return url.replace(/\/t\/p\/(original|w[0-9]+)\//, '/t/p/' + size + '/');
+}
 
 // Normaliza las propiedades para asegurar compatibilidad total con el motor de filas y fichas
 export function formatPoseidonMovie(m) {
-  const poster = m.poster || m.img || '';
-  const art = m.art || poster;
+  const rawPoster = m.poster || m.img || '';
+  const poster = smallImage(rawPoster, 'w342') || rawPoster;
+  const rawArt = m.art || rawPoster;
+  const art = smallImage(rawArt, 'w780') || rawArt;
   const overview = m.overview || m.summary || '';
   const runtime = m.runtime || m.duration || 7200;
   const isSeries = m.type === 'series';
@@ -1553,9 +1561,9 @@ function catalogHash(text) {
   return text.length + ':' + (hash >>> 0);
 }
 
-// Carga el catálogo de Poseidon (local en la app para arranque instantáneo, o remoto)
-export function loadPoseidonCatalog() {
-  if (cachedMovies) return Promise.resolve(cachedMovies);
+// Carga el catálogo de Poseidon (local en la app para arranque instantáneo, o remoto si force=true)
+export function loadPoseidonCatalog(force) {
+  if (!force && cachedMovies) return Promise.resolve(cachedMovies);
   const LOCAL_URL = './poseidon.json';
   const REMOTE_URL = 'https://edwin042331-hue.github.io/telelibre/poseidon.json';
 
@@ -1570,6 +1578,27 @@ export function loadPoseidonCatalog() {
     } catch (e) {}
     return null;
   };
+
+  if (force) {
+    return getText(REMOTE_URL + '?t=' + Date.now(), 6000)
+      .then(tryParse)
+      .then(res => {
+        if (res) return res;
+        if (cachedMovies) return cachedMovies;
+        return getText(LOCAL_URL, 1500).then(tryParse);
+      })
+      .then(res => {
+        if (res) return res;
+        if (cachedMovies) return cachedMovies;
+        cachedMovies = INITIAL_POSEIDON_MOVIES.map(formatPoseidonMovie);
+        return cachedMovies;
+      })
+      .catch(() => {
+        if (cachedMovies) return cachedMovies;
+        cachedMovies = INITIAL_POSEIDON_MOVIES.map(formatPoseidonMovie);
+        return cachedMovies;
+      });
+  }
 
   return getText(LOCAL_URL, 1500)
     .then(text => {
@@ -1628,11 +1657,6 @@ function listingData(html) {
   const props = data.props && data.props.pageProps;
   if (!props || !Array.isArray(props.movies)) throw new Error('El catálogo cambió de formato');
   return props;
-}
-
-function smallImage(url, size) {
-  if (typeof url !== 'string' || !/^https:\/\/image\.tmdb\.org\/t\/p\/(original|w[0-9]+)\/[A-Za-z0-9._-]+$/.test(url)) return '';
-  return url.replace(/\/t\/p\/(original|w[0-9]+)\//, '/t/p/' + size + '/');
 }
 
 function liveListingItem(m) {
@@ -1702,61 +1726,75 @@ export function loadPoseidonSeasons(series) {
   if (!series) return Promise.resolve([]);
   if (series.seasons && series.seasons.length) return Promise.resolve(series.seasons);
 
-  let rawSlug = series.slug || '';
-  if (!rawSlug && series.key && series.key.indexOf('poseidon:serie:') === 0) {
-    const tmdbId = series.key.replace('poseidon:serie:', '');
-    rawSlug = tmdbId + '/' + encodeURIComponent((series.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-'));
-  }
-  const cleanSlug = rawSlug.replace(/^series\//, '').replace(/^serie\//, '');
-  if (!cleanSlug) return Promise.resolve([]);
-
-  const url = 'https://www.poseidonhd2.co/serie/' + cleanSlug;
-  return getText(url, 7000).then(html => {
-    if (!html) return [];
-    const match = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
-    if (!match) return [];
-    try {
-      const data = JSON.parse(match[1]);
-      const ts = (data.props && data.props.pageProps && data.props.pageProps.thisSerie) || {};
-      const seasonsRaw = (ts.seasons || []).filter(s => s.number > 0 && s.episodes && s.episodes.length > 0);
-      const seriesTitle = (ts.titles && ts.titles.name) || series.name || '';
-      const tmdb = ts.TMDbId || series.key.replace('poseidon:serie:', '');
-      const poster = (ts.images && ts.images.poster) || series.poster || '';
-      const art = (ts.images && ts.images.backdrop) || series.art || poster;
-
-      const seasons = seasonsRaw.map(s => {
-        return {
-          number: s.number,
-          episodes: (s.episodes || []).map(ep => {
-            const epNum = ep.number || 1;
-            const szNum = s.number || 1;
-            const epSlug = (ep.url && ep.url.slug) ? ep.url.slug : '';
-            return {
-              type: 'episode',
-              key: 'poseidon:ep:' + (ep.TMDbId || (tmdb + '-' + szNum + '-' + epNum)),
-              seriesKey: 'poseidon:serie:' + tmdb,
-              seriesName: seriesTitle,
-              season: szNum,
-              number: epNum,
-              title: ep.title || ep.name || ('Episodio ' + epNum),
-              name: seriesTitle + ' · T' + szNum + ':E' + epNum,
-              description: ep.overview || ep.description || '',
-              runtime: (ep.runtime || 50) * 60,
-              poster: ep.image || poster,
-              art: art || ep.image || '',
-              src: 'poseidon',
-              slug: epSlug
-            };
-          })
-        };
+  const slugPromise = series.slug
+    ? Promise.resolve(series.slug)
+    : findSlugLive(series, 4500).then(found => {
+        if (found) return found;
+        if (series.key && series.key.indexOf('poseidon:serie:') === 0) {
+          const tmdbId = series.key.replace('poseidon:serie:', '');
+          return tmdbId + '/' + encodeURIComponent((series.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-'));
+        }
+        return '';
       });
-      series.seasons = seasons;
-      series.seasonsCount = seasons.length;
-      return seasons;
-    } catch (e) {
-      return [];
-    }
-  }).catch(() => []);
+
+  return slugPromise.then(rawSlug => {
+    const cleanSlug = String(rawSlug || '').replace(/^series\//, '').replace(/^serie\//, '');
+    if (!cleanSlug) return [];
+
+    const url = 'https://www.poseidonhd2.co/serie/' + cleanSlug;
+    return getText(url, 7000).then(html => {
+      if (!html) return [];
+      const match = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+      if (!match) return [];
+      try {
+        const data = JSON.parse(match[1]);
+        const ts = (data.props && data.props.pageProps && data.props.pageProps.thisSerie) || {};
+        const seasonsRaw = (ts.seasons || []).filter(s => s.number > 0 && s.episodes && s.episodes.length > 0);
+        const seriesTitle = (ts.titles && ts.titles.name) || series.name || '';
+        const tmdb = ts.TMDbId || series.key.replace('poseidon:serie:', '');
+        const rawPoster = (ts.images && ts.images.poster) || series.poster || '';
+        const poster = smallImage(rawPoster, 'w342') || rawPoster;
+        const rawArt = (ts.images && ts.images.backdrop) || series.art || poster;
+        const art = smallImage(rawArt, 'w780') || rawArt;
+
+        const seasons = seasonsRaw.map(s => {
+          return {
+            number: s.number,
+            episodes: (s.episodes || []).map(ep => {
+              const epNum = ep.number || 1;
+              const szNum = s.number || 1;
+              const epSlug = (ep.url && ep.url.slug) ? ep.url.slug : ('series/' + cleanSlug + '/seasons/' + szNum + '/episodes/' + epNum);
+              const epPoster = smallImage(ep.image, 'w342') || ep.image || poster;
+              return {
+                type: 'episode',
+                key: 'poseidon:ep:' + (ep.TMDbId || (tmdb + '-' + szNum + '-' + epNum)),
+                seriesKey: 'poseidon:serie:' + tmdb,
+                seriesName: seriesTitle,
+                season: szNum,
+                number: epNum,
+                title: ep.title || ep.name || ('Episodio ' + epNum),
+                name: seriesTitle + ' · T' + szNum + ':E' + epNum,
+                description: ep.overview || ep.description || '',
+                runtime: (ep.runtime || 50) * 60,
+                poster: epPoster,
+                art: art || epPoster,
+                src: 'poseidon',
+                slug: epSlug
+              };
+            })
+          };
+        });
+        series.slug = 'series/' + cleanSlug;
+        series.poster = poster;
+        series.art = art;
+        series.seasons = seasons;
+        series.seasonsCount = seasons.length;
+        return seasons;
+      } catch (e) {
+        return [];
+      }
+    }).catch(() => []);
+  });
 }
 
 export const EDWIN_GENRES = [
@@ -1960,7 +1998,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     });
   }
 
-  // Fila 0: Cartelera Estelar Edwin (Tendencias oficiales de la portada)
+  // Fila 0: Cartelera Estelar Edwin (prioriza featuredRank dinámico del catálogo, con respaldo estático)
   const TOP_IDS = [
     1368337, // La Odisea
     1400837, // Madre siniestra
@@ -1983,13 +2021,19 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     1616419, // Un buen abogado
     1283515  // Verity: La sombra de un engaño
   ];
-  const tendencias = [];
-  TOP_IDS.forEach(id => {
-    const item = list.find(m => m.key === 'poseidon:' + id);
-    if (item && tendencias.indexOf(item) < 0) {
-      tendencias.push(item);
-    }
-  });
+  const dynamicFeatured = list
+    .filter(m => typeof m.featuredRank === 'number' && m.featuredRank > 0)
+    .sort((a, b) => a.featuredRank - b.featuredRank)
+    .slice(0, 20);
+  const tendencias = dynamicFeatured.length >= 3 ? dynamicFeatured : [];
+  if (!tendencias.length) {
+    TOP_IDS.forEach(id => {
+      const item = list.find(m => m.key === 'poseidon:' + id);
+      if (item && tendencias.indexOf(item) < 0) {
+        tendencias.push(item);
+      }
+    });
+  }
   if (tendencias.length >= 3) {
     rows.push({
       id: 'ps:tendencias',
@@ -2006,7 +2050,15 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     items: moviesOnly.length ? moviesOnly : list
   });
 
-  // Fila 2: Estrenos 2026 (Gran catálogo masivo 2026)
+  // Fila 2+: Estrenos del año próximo (si existen) y 2026
+  const y2027 = list.filter(m => m.year >= 2027 && m.type !== 'series');
+  if (y2027.length >= 2) {
+    rows.push({
+      id: 'ps:y2027',
+      title: '🆕 Estrenos 2027 (' + y2027.length + ')',
+      items: y2027
+    });
+  }
   const y2026 = list.filter(m => m.year === 2026 && m.type !== 'series');
   if (y2026.length >= 2) {
     rows.push({

@@ -36,10 +36,22 @@ export function isNewer(remote, local) {
   return false;
 }
 
+// Determina si hay una actualización disponible por versión semántica o número de compilación (build).
+export function isUpdateAvailable(remote, currentVersion, currentBuild) {
+  if (!remote) return false;
+  const rVer = typeof remote === 'string' ? remote : remote.version;
+  const rBuild = typeof remote === 'object' ? Number(remote.build || 0) : 0;
+  if (rVer && isNewer(rVer, currentVersion)) return true;
+  const lBuild = Number(currentBuild || 0);
+  return lBuild > 0 && rBuild > lBuild;
+}
+
 // Devuelve la versión nueva o null.
-export function checkUpdate(current) {
+export function checkUpdate(current, currentBuild) {
   return getText(base() + 'version.json?t=' + Date.now(), 15000).then(text => {
-    const v = JSON.parse(text).version;
-    return isNewer(v, current) ? v : null;
+    const data = JSON.parse(text);
+    if (!isUpdateAvailable(data, current, currentBuild)) return null;
+    const v = data.version || current;
+    return isNewer(v, current) ? v : (v + ' (build ' + data.build + ')');
   }, () => null);
 }

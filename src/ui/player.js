@@ -6,37 +6,15 @@ import { pushRecent, saveProgress, toggleFavorite, isFavorite } from '../store.j
 import { formatTime, formatClock, itemTags } from './format.js';
 import { recordPlayback, isDead, learnFrom } from '../smart.js';
 import { nowNext } from '../epg.js';
-import { refreshPoseidonUrls } from '../resolvers.js';
+import { refreshPoseidonUrls, isResolvableServer } from '../resolvers.js';
+import { attemptsFor } from '../player-attempts.js';
 
-const LIVE_TIMEOUT = 20000;
-const MOVIE_TIMEOUT = 30000;
+export { attemptsFor };
+
+const LIVE_TIMEOUT = 18000;
+const MOVIE_TIMEOUT = 25000;
 const OSD_HIDE = 5000;
 const SAVE_EVERY = 5000;
-
-// Casi todo lo que está en vivo es HLS aunque la URL no termine en .m3u8 (Plex, jmp2.uk, redirecciones):
-// solo se trata como archivo directo lo que claramente lo es.
-function isHlsUrl(url) {
-  return !/\.(mp4|m4v|webm|mkv|mov|mp3|aac|ogg)(\?|$)/i.test(url);
-}
-
-// Orden de intentos: en la TV, el reproductor nativo (aceleración por hardware) y luego hls.js;
-// en el navegador de PC al revés, porque Chrome no suele reproducir HLS nativo.
-function attemptsFor(urls) {
-  const out = [];
-  urls.forEach(url => {
-    if (!isHlsUrl(url)) {
-      out.push({ url, engine: 'native' });
-    } else if (url.indexOf('97bf1') >= 0 || url.indexOf('.woff') >= 0 || url.indexOf('vidara') >= 0) {
-      // HLS con segmentos MPEG-TS protegidos (.woff): hls.js primero para evitar bloqueo de MediaPlayer
-      out.push({ url, engine: 'hls' }, { url, engine: 'native' });
-    } else if (isTV) {
-      out.push({ url, engine: 'native' }, { url, engine: 'hls' });
-    } else {
-      out.push({ url, engine: 'hls' }, { url, engine: 'native' });
-    }
-  });
-  return out;
-}
 
 let hlsModule = null;
 function loadHls() {
@@ -87,6 +65,10 @@ export function createPlayer(app) {
   let token = 0;
   let hls = null;
   let watchdog = null;
+  let stallTimer = null;
+  let stallSoftRetried = false;
+  let networkRetried = false;
+  let lastProgressTime = -1;
   let osdTimer = null;
   let lastSave = 0;
   let startAt = 0;
@@ -95,6 +77,13 @@ export function createPlayer(app) {
   let subtitlesOn = true;
   // Momento en que empezó a verse el contenido actual (para aprender gustos por tiempo visto).
   let watchedSince = 0;
+
+  function buildAttempts(urls) {
+    return attemptsFor(urls, {
+      isTV,
+      preferHls: mode === 'movie' && !!item && item.src === 'poseidon'
+    });
+  }
 
   function learn() {
     if (watchedSince && item) learnFrom(item, (Date.now() - watchedSince) / 1000);
@@ -136,6 +125,8 @@ export function createPlayer(app) {
 
   function clearTimers() {
     clearTimeout(watchdog);
+    clearTimeout(stallTimer);
+    stallTimer = null;
     clearTimeout(seekTimer);
     seekTarget = null;
   }
@@ -166,7 +157,7 @@ export function createPlayer(app) {
       startAt = Math.max(startAt, video.currentTime);
     }
     if (attempt + 1 < attempts.length) { attempt++; startAttempt(); return; }
-    if (mode === 'movie' && item && item.src === 'poseidon' && item.slug && !recoveryTried) {
+    if (mode === 'movie' && item && item.src === 'poseidon' && (item.slug || item.name) && !recoveryTried) {
       recoveryTried = true;
       recovering = true;
       const failedItem = item;
@@ -180,7 +171,7 @@ export function createPlayer(app) {
         recovering = false;
         failedItem._urls = urls;
         startAt = resumeAt;
-        attempts = attemptsFor(urls);
+        attempts = buildAttempts(urls);
         attempt = 0;
         if (!attempts.length) { showTerminalError(); return; }
         startAttempt();
@@ -196,10 +187,15 @@ export function createPlayer(app) {
 
   function startAttempt() {
     teardown();
+    stallSoftRetried = false;
+    networkRetried = false;
+    lastProgressTime = -1;
     const my = ++token;
     const a = attempts[attempt];
     setState('loading');
-    const timeout = (attempt + 1 < attempts.length && mode === 'movie') ? 12000 : (mode === 'movie' ? MOVIE_TIMEOUT : LIVE_TIMEOUT);
+    const timeout = (attempt + 1 < attempts.length)
+      ? (mode === 'live' ? 9000 : 10000)
+      : (mode === 'movie' ? MOVIE_TIMEOUT : LIVE_TIMEOUT);
     watchdog = setTimeout(() => { if (my === token) fail(); }, timeout);
 
     if (mode === 'movie' && item._subtitles && item._subtitles.length) {
@@ -221,7 +217,7 @@ export function createPlayer(app) {
     loadHls().then(Hls => {
       if (my !== token) return;
       if (!Hls.isSupported()) { fail(); return; }
-      hls = new Hls({
+      const hlsConfig = {
         enableWorker: true,
         manifestLoadingTimeOut: 15000,
         fragLoadingTimeOut: 25000,
@@ -230,11 +226,23 @@ export function createPlayer(app) {
         maxMaxBufferLength: 120,
         maxBufferSize: 32 * 1000 * 1000,
         lowLatencyMode: false
-      });
+      };
+      if (mode === 'live') {
+        hlsConfig.liveSyncDurationCount = 3;
+        hlsConfig.liveMaxLatencyDurationCount = 8;
+      }
+      hls = new Hls(hlsConfig);
       let recovered = false;
       hls.on(Hls.Events.ERROR, (evt, data) => {
         if (my !== token || !data.fatal) return;
         if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) { recovered = true; hls.recoverMediaError(); return; }
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !networkRetried) {
+          const code = data.response && data.response.code;
+          if (code !== 403 && code !== 404 && code !== 410) {
+            networkRetried = true;
+            try { hls.startLoad(); return; } catch (e) {}
+          }
+        }
         fail();
       });
       hls.loadSource(a.url);
@@ -248,10 +256,39 @@ export function createPlayer(app) {
   video.addEventListener('playing', () => {
     if (!watchedSince) watchedSince = Date.now();
     clearTimeout(watchdog);
+    clearTimeout(stallTimer);
+    stallTimer = null;
+    stallSoftRetried = false;
+    lastProgressTime = video.currentTime || 0;
     setState('playing');
     if (mode === 'live') { pushRecent(item); recordPlayback(item.key, true); }
   });
-  video.addEventListener('waiting', () => { if (open) el.classList.add('loading'); });
+  video.addEventListener('waiting', () => {
+    if (!open) return;
+    el.classList.add('loading');
+    if (video.paused || el.classList.contains('error') || recovering || stallTimer) return;
+    const my = token;
+    const stuckAt = video.currentTime || 0;
+    const waitMs = mode === 'live' ? 10000 : 15000;
+    stallTimer = setTimeout(() => {
+      stallTimer = null;
+      if (my !== token || !open || video.paused || recovering || el.classList.contains('error')) return;
+      if (Math.abs((video.currentTime || 0) - stuckAt) > 0.25) return;
+      if (hls && !stallSoftRetried) {
+        stallSoftRetried = true;
+        try { hls.startLoad(); } catch (e) {}
+        const secondMs = mode === 'live' ? 8000 : 10000;
+        stallTimer = setTimeout(() => {
+          stallTimer = null;
+          if (my !== token || !open || video.paused || recovering || el.classList.contains('error')) return;
+          if (Math.abs((video.currentTime || 0) - stuckAt) > 0.25) return;
+          fail();
+        }, secondMs);
+        return;
+      }
+      fail();
+    }, waitMs);
+  });
   video.addEventListener('pause', () => {
     if (!open || el.classList.contains('error')) return;
     persist();
@@ -277,6 +314,12 @@ export function createPlayer(app) {
     } catch (e) { /* la TV aún no permite seek */ }
   });
   video.addEventListener('timeupdate', () => {
+    if (Math.abs((video.currentTime || 0) - lastProgressTime) > 0.25) {
+      lastProgressTime = video.currentTime || 0;
+      clearTimeout(stallTimer);
+      stallTimer = null;
+      stallSoftRetried = false;
+    }
     if (mode !== 'movie') return;
     if (seekTarget == null) updateTimeline(video.currentTime);
     if (Date.now() - lastSave > SAVE_EVERY) persist();
@@ -380,7 +423,7 @@ export function createPlayer(app) {
     prevIndex = index;
     index = i;
     item = list[index];
-    attempts = attemptsFor(item.urls);
+    attempts = buildAttempts(item.urls);
     attempt = 0;
     renderInfo();
     showOsd();
@@ -439,7 +482,7 @@ export function createPlayer(app) {
     let tries = 0;
     do { index = (index + delta + list.length) % list.length; } while (isDead(list[index].key) && ++tries < list.length);
     item = list[index];
-    attempts = attemptsFor(item.urls);
+    attempts = buildAttempts(item.urls);
     attempt = 0;
     renderInfo();
     showOsd();
@@ -467,7 +510,7 @@ export function createPlayer(app) {
     startAt = (opts && opts.startAt) || 0;
     recoveryTried = false;
     recovering = false;
-    attempts = attemptsFor(item._urls || item.urls || []);
+    attempts = buildAttempts(item._urls || item.urls || []);
     attempt = 0;
     open = true;
     errorBox.textContent = '';
@@ -490,7 +533,13 @@ export function createPlayer(app) {
       nextFn = opts && opts.next || null;
       nextLabel = opts && opts.nextLabel || '';
       // Campos con "_" no se guardan en el progreso (URLs con token que caducan).
-      const m = Object.assign({}, movie, { _urls: resolved.urls, _subtitles: resolved.subtitles, runtime: resolved.duration || movie.runtime });
+      const m = Object.assign({}, movie, {
+        _urls: resolved.urls,
+        _subtitles: resolved.subtitles,
+        _epList: opts && opts.epList || null,
+        _epIndex: opts && typeof opts.epIndex === 'number' ? opts.epIndex : -1,
+        runtime: resolved.duration || movie.runtime
+      });
       start('movie', [m], 0, { startAt });
     },
     persist,
@@ -507,7 +556,7 @@ export function createPlayer(app) {
       const tracks = video.textTracks && video.textTracks.length;
 
       const availableLangs = (item && item.servers && typeof item.servers === 'object')
-        ? Object.keys(item.servers).filter(k => Array.isArray(item.servers[k]) && item.servers[k].length > 0)
+        ? Object.keys(item.servers).filter(k => Array.isArray(item.servers[k]) && item.servers[k].some(isResolvableServer))
         : (item && Array.isArray(item.languages) ? item.languages : []);
       const canSwitchLang = mode === 'movie' && availableLangs.length > 1;
       const currentLang = (item && item._preferredLang) || 'latino';
@@ -529,7 +578,11 @@ export function createPlayer(app) {
           action: () => {
             const curTime = video.currentTime || 0;
             app.toast('Cambiando a audio ' + nextLangDisplay + '…');
-            app.playMovie(item, list, index, null, curTime, nextLangName);
+            if (item.type === 'episode' && item._epList && item._epIndex >= 0) {
+              app.playEpisode(item, item._epList, item._epIndex, curTime, nextLangName);
+            } else {
+              app.playMovie(item, list, index, null, curTime, nextLangName);
+            }
           }
         } : null,
         tracks ? { label: subtitlesOn ? 'Quitar subtítulos' : 'Poner subtítulos', icon: 'check', action: toggleSubtitles } : null,

@@ -1,5 +1,23 @@
 # Cambios
 
+## 1.6.0 (2026-12-06): Resiliencia Senior para Smart TV, IPTV y Catálogo Edwin
+
+- **Reproductor Smart TV blindado (`src/ui/player.js`, `src/player-attempts.js`)**:
+  - Priorización automática de `hls.js` para HLS con segmentos protegidos/ofuscados (`.woff`, `s1q2105`, `97bf1`, `vidara`) y contenido Poseidon en TV.
+  - Detector de congelamiento (`stallTimer`) en IPTV en vivo y películas: intenta `hls.startLoad()` ante bloqueos de búfer y realiza failover automático o recuperación en vivo retomando el segundo exacto.
+  - Reintento único en errores transitorios de red de `hls.js`, latencia controlada en vivo (`liveSyncDurationCount: 3`) y failover más rápido en canales con múltiples URLs.
+  - Corrección del cambio de idioma de audio en caliente para episodios de series.
+- **Resolutores y recuperación en vivo (`src/resolvers.js`)**:
+  - Soporte para todos los espejos activos de VidHide (`vidhidepre.com`, `callistanise.com`, `filelions.to`, `dhtpre.com`, etc.) con respaldo entre espejos sin ocultar archivos eliminados.
+  - Recuperación automática de `slug` vía búsqueda por TMDb ID / título para fichas antiguas que no conservaban ruta.
+- **Películas Edwin, Series y TMDB (`src/poseidon.js`, `src/ui/detail-screen.js`, `src/ui/show-screen.js`, `src/ui/poseidon-screen.js`)**:
+  - Actualización en segundo plano en la ficha si una película aparece como `CAM`, sin audio `latino` o sin servidores.
+  - Comprobación automática de disponibilidad al abrir fichas TMDB con acceso directo a la película o serie reemplazando la pantalla intermedia.
+  - Selector de idioma (`Latino`, `Castellano`, `Inglés`) en la ficha de series Edwin.
+  - Imágenes optimizadas a `w342`/`w780`, Cartelera Estelar dinámica (`featuredRank`), preservación de foco tras repintados y recarga forzada real del catálogo remoto desde Ajustes.
+- **Actualizador acumulativo del catálogo y auto-update (`scripts/upgrade-poseidon-catalog.mjs`, `src/remote.js`, `.github/workflows/ci.yml`)**:
+  - Fusión acumulativa con la copia publicada en GitHub Pages (`--base` / `--merge-only`), géneros reales, reparación de slugs, promoción de `CAM` a `HD`, verificación de enlaces VidHide del top 20 y detección de actualizaciones también por número de compilación (`build`).
+
 ## 1.5.0 (2026-11-14): Poseidon 2.0 Senior — Catálogo Masivo 2026, Series, Multi-Idioma y Cascada de Servidores
 
 - **Catálogo Masivo (395 títulos)**:

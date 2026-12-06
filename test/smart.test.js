@@ -95,10 +95,24 @@ test('EPG de Pluto: por id del canal, con "Después"', async () => {
 });
 
 test('versiones, recordatorios, verificados y Sorpréndeme', async () => {
-  const { isNewer } = await import('../src/remote.js');
+  const { isNewer, isUpdateAvailable, checkUpdate } = await import('../src/remote.js');
   assert.equal(isNewer('0.10.0', '0.9.3'), true);
   assert.equal(isNewer('0.4.0', '0.4.0'), false);
   assert.equal(isNewer('0.3.9', '0.4.0'), false);
+  assert.equal(isUpdateAvailable({ version: '1.6.0', build: 50 }, '1.5.0', 72), true);
+  assert.equal(isUpdateAvailable({ version: '1.6.0', build: 89 }, '1.6.0', 88), true);
+  assert.equal(isUpdateAvailable({ version: '1.6.0', build: 88 }, '1.6.0', 88), false);
+
+  globalThis.window = { location: { protocol: 'file:', hostname: '' } };
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, text: async () => JSON.stringify({ version: '1.6.0', build: 90 }) });
+  try {
+    assert.equal(await checkUpdate('1.6.0', 88), '1.6.0 (build 90)');
+    assert.equal(await checkUpdate('1.6.0', 90), null);
+  } finally {
+    globalThis.fetch = oldFetch;
+    delete globalThis.window;
+  }
 
   const { toggleReminder, hasReminder, dueReminders } = await import('../src/reminders.js');
   const now = Date.now();

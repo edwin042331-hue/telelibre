@@ -30,6 +30,14 @@ export function createShowScreen(app) {
   let token = 0;
   let resumeKey = null;
   let autoplay = false;
+  let selectedLang = 'latino';
+  const POSEIDON_LANGS = ['latino', 'castellano', 'english'];
+
+  function formatLangLabel(lang) {
+    if (lang === 'latino') return 'Audio: Latino';
+    if (lang === 'castellano') return 'Audio: Castellano';
+    return 'Audio: Inglés';
+  }
 
   function button(iconName, label, onEnter, primary) {
     const b = h('div', { class: 'btn focusable' + (primary ? ' primary' : '') }, [icon(iconName), h('span', { text: label })]);
@@ -44,7 +52,11 @@ export function createShowScreen(app) {
 
   function play(ep, startAt) {
     const list = allEpisodes();
-    app.playEpisode(ep, list, list.indexOf(ep), startAt);
+    if (series && series.src === 'poseidon') {
+      app.playEpisode(ep, list, list.indexOf(ep), startAt, selectedLang);
+    } else {
+      app.playEpisode(ep, list, list.indexOf(ep), startAt);
+    }
   }
 
   // Siguiente episodio sin ver después del último terminado; si no hay historial, el primero.
@@ -65,6 +77,15 @@ export function createShowScreen(app) {
     } else {
       const ep = nextUnwatched();
       actions.appendChild(button('play', (isWatched(allEpisodes()[0].key) ? 'Ver ' : 'Empezar ') + 'T' + ep.season + ':E' + ep.number, () => play(ep, 0), true));
+    }
+    if (series && series.src === 'poseidon') {
+      actions.appendChild(button('globe', formatLangLabel(selectedLang), () => {
+        const nextIdx = (POSEIDON_LANGS.indexOf(selectedLang) + 1) % POSEIDON_LANGS.length;
+        selectedLang = POSEIDON_LANGS[nextIdx];
+        app.toast(formatLangLabel(selectedLang));
+        renderActions();
+        focus(actions.children[1] || actions.firstChild);
+      }));
     }
     const fav = isFavorite(series.key);
     actions.appendChild(button(fav ? 'check' : 'plus', fav ? 'En Mi lista' : 'Mi lista', () => {
@@ -106,6 +127,14 @@ export function createShowScreen(app) {
     });
   }
 
+  function renderHeaderTags() {
+    clear(tags);
+    const sCount = seasons.length || (Array.isArray(series.seasons) ? series.seasons.length : (series.seasons || series.seasonsCount || 0));
+    const srcTag = series.src === 'poseidon' ? 'Películas Edwin · Serie' : 'Pluto TV · gratis con anuncios';
+    [series.genre, sCount ? sCount + (sCount === 1 ? ' temporada' : ' temporadas') : '', srcTag]
+      .filter(Boolean).forEach(t => tags.appendChild(h('span', { class: 'tag', text: t })));
+  }
+
   function load() {
     const my = ++token;
     status.textContent = 'Cargando episodios…';
@@ -122,6 +151,7 @@ export function createShowScreen(app) {
       const target = resumeKey || (last && last.item.key);
       current = 0;
       seasons.forEach((s, i) => { if (s.episodes.some(e => e.key === target)) current = i; });
+      renderHeaderTags();
       renderActions();
       renderSeasons();
       renderEpisodes();
@@ -147,15 +177,12 @@ export function createShowScreen(app) {
       series = params.series;
       resumeKey = params.resumeKey || null;
       autoplay = !!params.autoplay;
+      selectedLang = 'latino';
       seasons = [];
       bg.style.backgroundImage = 'url("' + (series.art || series.poster) + '")';
       poster.src = series.poster;
       title.textContent = series.name;
-      clear(tags);
-      const sCount = Array.isArray(series.seasons) ? series.seasons.length : (series.seasons || 0);
-      const srcTag = series.src === 'poseidon' ? 'Películas Edwin · Serie' : 'Pluto TV · gratis con anuncios';
-      [series.genre, sCount ? sCount + (sCount === 1 ? ' temporada' : ' temporadas') : '', srcTag]
-        .filter(Boolean).forEach(t => tags.appendChild(h('span', { class: 'tag', text: t })));
+      renderHeaderTags();
       summary.textContent = series.summary || series.overview || '';
       clear(actions);
       clear(seasonsEl);

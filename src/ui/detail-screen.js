@@ -1,11 +1,12 @@
 // Ficha de película: póster, datos, sinopsis y acciones (Reanudar / Desde el inicio / Mi lista).
 import { h, clear } from './dom.js';
 import { icon } from './icons.js';
-import { focus } from './focus.js';
+import { focus, getFocused } from './focus.js';
 import { itemTags, formatTime } from './format.js';
 import { getProgress, isFavorite, toggleFavorite } from '../store.js';
 import { resolveMovie } from '../vod.js';
 import { hasPoseidonSource, getPoseidonMoviesSync, searchPoseidonLive } from '../poseidon.js';
+import { fetchLiveServers } from '../resolvers.js';
 
 export function createDetailScreen(app) {
   const bg = h('div', { class: 'detail-bg' });
@@ -27,7 +28,9 @@ export function createDetailScreen(app) {
   let resolved = null;
   let token = 0;
   let selectedLang = 'latino';
-  let lookupPending = false;
+  let userPickedLang = false;
+  let tmdbMatch = null;
+  let tmdbState = 'idle';
 
   function getAvailableLangs() {
     if (!movie) return [];
@@ -50,34 +53,77 @@ export function createDetailScreen(app) {
     return b;
   }
 
+  function renderTags() {
+    clear(tags);
+    itemTags(movie).forEach(t => tags.appendChild(h('span', { class: 'tag', text: t })));
+  }
+
+  function preserveFocusAndRender() {
+    const cur = getFocused();
+    let idx = -1;
+    if (cur && actions.contains(cur)) {
+      for (let i = 0; i < actions.children.length; i++) {
+        if (actions.children[i] === cur) { idx = i; break; }
+      }
+    }
+    renderActions();
+    if (idx >= 0 && el.classList.contains('active') && actions.children.length) {
+      focus(actions.children[Math.min(idx, actions.children.length - 1)]);
+    }
+  }
+
+  function openTmdbMatch(found) {
+    if (!found) return;
+    if (found.type === 'series') app.replace('show', { series: found });
+    else app.replace('detail', { item: found, list: [found], index: 0 });
+  }
+
+  function checkTmdbAvailability(selected, my) {
+    const key = 'poseidon:' + (selected.type === 'series' ? 'serie:' : '') + selected.tmdbId;
+    const local = getPoseidonMoviesSync().filter(item => item.key === key)[0];
+    if (local) {
+      tmdbMatch = local;
+      tmdbState = 'found';
+      renderActions();
+      return;
+    }
+    tmdbState = 'checking';
+    renderActions();
+    searchPoseidonLive(selected.name).then(results => {
+      const found = results.filter(item => item.key === key)[0];
+      if (found || !selected.originalName || selected.originalName === selected.name) return found;
+      return searchPoseidonLive(selected.originalName).then(extra => extra.filter(item => item.key === key)[0]);
+    }).then(found => {
+      if (my !== token || movie !== selected) return;
+      tmdbMatch = found || null;
+      tmdbState = found ? 'found' : 'missing';
+      preserveFocusAndRender();
+    }).catch(() => {
+      if (my !== token || movie !== selected) return;
+      tmdbMatch = null;
+      tmdbState = 'error';
+      preserveFocusAndRender();
+    });
+  }
+
   function renderActions() {
     clear(actions);
     const hasStream = movie.src !== 'tmdb' && (movie.src !== 'poseidon' || hasPoseidonSource(movie));
     const p = hasStream ? getProgress(movie.key) : null;
 
     if (movie.src === 'tmdb') {
-      actions.appendChild(button('search', 'Buscar disponibilidad en Edwin', () => {
-        if (lookupPending) return;
-        lookupPending = true;
-        const selected = movie;
-        const key = 'poseidon:' + (selected.type === 'series' ? 'serie:' : '') + selected.tmdbId;
-        const local = getPoseidonMoviesSync().filter(item => item.key === key)[0];
-        if (local) { lookupPending = false; app.open(local, [local], 0); return; }
-        app.toast('Buscando una versión disponible…');
-        searchPoseidonLive(selected.name).then(results => {
-          const found = results.filter(item => item.key === key)[0];
-          if (found || !selected.originalName || selected.originalName === selected.name) return found;
-          return searchPoseidonLive(selected.originalName).then(extra => extra.filter(item => item.key === key)[0]);
-        }).then(found => {
-          lookupPending = false;
-          if (movie !== selected || !el.classList.contains('active')) return;
-          if (found) app.open(found, [found], 0);
-          else app.toast('Esta ficha aún no tiene video disponible en Edwin.');
-        }).catch(() => {
-          lookupPending = false;
-          if (movie === selected && el.classList.contains('active')) app.toast('No se pudo comprobar la disponibilidad.');
-        });
-      }, true));
+      if (tmdbState === 'found' && tmdbMatch) {
+        const label = tmdbMatch.type === 'series' ? 'Ver temporadas y episodios' : 'Ver ahora en Películas Edwin';
+        actions.appendChild(button('play', label, () => openTmdbMatch(tmdbMatch), true));
+      } else if (tmdbState === 'checking') {
+        actions.appendChild(button('search', 'Comprobando disponibilidad en Edwin…', () => {
+          app.toast('Buscando en Películas Edwin…');
+        }, true));
+      } else {
+        actions.appendChild(button('search', 'Sin video en Edwin · Reintentar', () => {
+          checkTmdbAvailability(movie, token);
+        }, true));
+      }
     } else if (!hasStream) {
       actions.appendChild(button('clock', 'Próximamente en Películas Edwin', () => {
         app.toast('Este título aún no tiene enlaces de video disponibles.');
@@ -93,6 +139,7 @@ export function createDetailScreen(app) {
     if (langs.length > 1) {
       if (langs.indexOf(selectedLang) < 0) selectedLang = langs[0];
       actions.appendChild(button('globe', formatLangLabel(selectedLang), () => {
+        userPickedLang = true;
         const nextIdx = (langs.indexOf(selectedLang) + 1) % langs.length;
         selectedLang = langs[nextIdx];
         app.toast('Audio: ' + formatLangLabel(selectedLang).replace('Audio: ', ''));
@@ -114,6 +161,37 @@ export function createDetailScreen(app) {
     screen.lastFocus = null;
   }
 
+  function refreshPoseidonLive(selected, my) {
+    if (!selected || !selected.slug) return;
+    if (selected._liveCheckedAt && Date.now() - selected._liveCheckedAt < 10 * 60 * 1000) return;
+    const langsNow = getAvailableLangs();
+    const needsUpgrade = langsNow.length === 0 || (selected.quality || '').toUpperCase() === 'CAM' || langsNow.indexOf('latino') < 0;
+    if (!needsUpgrade) return;
+    fetchLiveServers(selected.slug, 5500).then(fresh => {
+      if (my !== token || movie !== selected) return;
+      selected._liveCheckedAt = Date.now();
+      if (!fresh || typeof fresh !== 'object') return;
+      const freshKeys = Object.keys(fresh).filter(k => Array.isArray(fresh[k]) && fresh[k].length > 0);
+      if (!freshKeys.length) return;
+      const merged = Object.assign({}, selected.servers || {});
+      let hasHd = (selected.quality || '').toUpperCase() === 'HD';
+      freshKeys.forEach(k => {
+        merged[k] = fresh[k];
+        if (fresh[k].some(s => String(s && s.quality || '').toUpperCase() === 'HD')) hasHd = true;
+      });
+      selected.servers = merged;
+      const order = ['latino', 'castellano', 'spanish', 'english', 'subtitulado'];
+      const mergedLangs = [];
+      order.forEach(k => { if (Array.isArray(merged[k]) && merged[k].length > 0) mergedLangs.push(k); });
+      Object.keys(merged).forEach(k => { if (mergedLangs.indexOf(k) < 0 && Array.isArray(merged[k]) && merged[k].length > 0) mergedLangs.push(k); });
+      if (mergedLangs.length) selected.languages = mergedLangs;
+      if (hasHd) selected.quality = 'HD';
+      if (!userPickedLang && mergedLangs.indexOf('latino') >= 0) selectedLang = 'latino';
+      renderTags();
+      preserveFocusAndRender();
+    }).catch(() => {});
+  }
+
   const screen = {
     name: 'detail',
     el,
@@ -123,24 +201,27 @@ export function createDetailScreen(app) {
       list = params.list || [movie];
       index = params.index || 0;
       resolved = null;
-      lookupPending = false;
+      userPickedLang = false;
+      tmdbMatch = null;
+      tmdbState = 'idle';
       const available = getAvailableLangs();
-      selectedLang = available.length > 0 ? available[0] : 'latino';
+      selectedLang = available.indexOf('latino') >= 0 ? 'latino' : (available.length > 0 ? available[0] : 'latino');
       const my = ++token;
       bg.style.backgroundImage = 'url("' + (movie.art || movie.poster) + '")';
       poster.src = movie.poster;
       title.textContent = movie.name;
-      clear(tags);
-      itemTags(movie).forEach(t => tags.appendChild(h('span', { class: 'tag', text: t })));
+      renderTags();
       renderActions();
       // Poseidon: catálogo de estrenos HD con sinopsis precargada.
       if (movie.src === 'tmdb') {
-        desc.textContent = movie.overview || 'Ficha informativa de TMDB. Busca disponibilidad en Edwin para ver si existe video.';
+        desc.textContent = movie.overview || 'Ficha informativa de TMDB. Comprobando disponibilidad en Películas Edwin…';
+        checkTmdbAvailability(movie, my);
         return;
       }
       if (movie.src === 'poseidon') {
         resolved = null;
         desc.textContent = movie.overview || movie.summary || 'Abre esta película para consultar los servidores disponibles.';
+        refreshPoseidonLive(movie, my);
         return;
       }
       // Película del catálogo de la API de Pluto: la URL se arma con la sesión al reproducir.

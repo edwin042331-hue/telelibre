@@ -15,6 +15,11 @@ export const TMDB_SECTIONS = [
 let manifestPromise = null;
 let manifestFetchedAt = 0;
 
+export function resetTmdbManifestCache() {
+  manifestPromise = null;
+  manifestFetchedAt = 0;
+}
+
 export function loadTmdbManifest() {
   if (manifestPromise && Date.now() - manifestFetchedAt < 15 * 60 * 1000) return manifestPromise;
   manifestFetchedAt = Date.now();

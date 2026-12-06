@@ -48,7 +48,10 @@ function tvCompat() {
 export default defineConfig({
   // Rutas relativas: la app empaquetada se abre desde file:// en la TV.
   base: './',
-  define: { __APP_VERSION__: JSON.stringify(pkg.version) },
+  define: {
+    __APP_VERSION__: JSON.stringify(pkg.version),
+    __APP_BUILD__: JSON.stringify(parseInt(process.env.VERSION_CODE || '0', 10) || 0)
+  },
   plugins: [
     // Solo build "legacy" (polyfills + SystemJS, sin <script type=module>): webOS 3 / Tizen 3 usan Chromium 38-47.
     legacy({ targets: [TARGET], renderModernChunks: false }),

@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, loadPoseidonBrowsePage } from '../src/poseidon.js';
-import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidHide, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers } from '../src/resolvers.js';
+import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidHide, resolveStreamWish, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer } from '../src/resolvers.js';
+import { attemptsFor } from '../src/player-attempts.js';
+import { normalizeGenres, parseStreamTarget, needsCatalogRefresh, mergeCatalogEntry } from '../scripts/upgrade-poseidon-catalog.mjs';
 import { buildMovieRows } from '../src/vod.js';
 import { state } from '../src/store.js';
 
@@ -334,4 +336,203 @@ test('Películas Edwin: el catálogo conserva las cinco series de Dexter y La Od
   }
   const odyssey = catalog.find(item => item.key === 'poseidon:1368337');
   assert.equal(odyssey.servers.latino[0].code, 'rqkzgx2yzq23');
+});
+
+test('Resolvers: espejos VidHide (filelions/dhtpre) tienen prioridad 0 y recuperan slug faltante por TMDbId', async () => {
+  assert.equal(isVidHideHost('https://filelions.to/v/fz9d2ysr8bma'), true);
+  assert.equal(isVidHideHost('https://dhtpre.com/e/xyz987'), true);
+  assert.equal(extractVidHideCode('https://filelions.to/v/fz9d2ysr8bma'), 'fz9d2ysr8bma');
+  assert.equal(extractVidHideCode('https://dhtpre.com/e/xyz987'), 'xyz987');
+
+  const oldFetch = globalThis.fetch;
+  const freshUrl = 'https://cdn.example/monarch-latino.m3u8';
+  const packed = "eval(function(p,a,c,k,e,d){return p;}('\"0\":\"1\";',3,2,'hls2|" + freshUrl + "'.split('|')))";
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('/search?q=')) {
+      return {
+        ok: true,
+        text: async () => '<script id="__NEXT_DATA__">' + JSON.stringify({
+          props: { pageProps: { movies: [{ TMDbId: '999001', titles: { name: 'Película Sin Slug' }, url: { slug: 'movies/999001/pelicula-sin-slug' } }] } }
+        }) + '</script>'
+      };
+    }
+    if (u.includes('/pelicula/999001/pelicula-sin-slug')) {
+      return {
+        ok: true,
+        text: async () => '<script id="__NEXT_DATA__">' + JSON.stringify({
+          props: { pageProps: { thisMovie: { videos: {
+            latino: [
+              { cyberlocker: 'vidara', result: 'https://player.poseidonhd2.co/player.php?h=va1', quality: 'HD' },
+              { cyberlocker: 'vidhide', result: 'https://player.poseidonhd2.co/player.php?h=vh1', quality: 'HD' }
+            ]
+          } } } }
+        }) + '</script>'
+      };
+    }
+    if (u.endsWith('h=va1')) return { ok: true, text: async () => 'var url = "https://vidara.to/e/abcVA";' };
+    if (u.endsWith('h=vh1')) return { ok: true, text: async () => 'var url = "https://filelions.to/v/fz9d2ysr8bma";' };
+    if (u.includes('/v/fz9d2ysr8bma')) return { ok: true, text: async () => packed };
+    throw new Error('Unexpected URL: ' + u);
+  };
+  try {
+    const movie = {
+      key: 'poseidon:999001',
+      name: 'Película Sin Slug',
+      type: 'movie',
+      servers: { latino: [{ type: 'dood', url: 'https://doodstream.com/e/protected' }] }
+    };
+    assert.equal(await findSlugLive({ key: 'poseidon:999001', name: 'Película Sin Slug', type: 'movie' }), 'movies/999001/pelicula-sin-slug');
+    const urls = await resolvePoseidonUrls(movie, 'latino');
+    assert.deepEqual(urls, [freshUrl]);
+    assert.equal(movie.slug, 'movies/999001/pelicula-sin-slug');
+    assert.equal(movie.servers.latino[0].code, 'fz9d2ysr8bma');
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('Poseidon: formatPoseidonMovie optimiza pósteres TMDB y buildPoseidonRows respeta featuredRank', () => {
+  const formatted = formatPoseidonMovie({
+    key: 'poseidon:77',
+    name: 'Test Poster',
+    poster: 'https://image.tmdb.org/t/p/original/abc123.jpg',
+    art: 'https://image.tmdb.org/t/p/original/back123.jpg'
+  });
+  assert.equal(formatted.poster, 'https://image.tmdb.org/t/p/w342/abc123.jpg');
+  assert.equal(formatted.img, 'https://image.tmdb.org/t/p/w342/abc123.jpg');
+  assert.equal(formatted.art, 'https://image.tmdb.org/t/p/w780/back123.jpg');
+
+  const catalog = [
+    { key: 'poseidon:10', name: 'Tercera', year: 2026, quality: 'HD', type: 'movie', genres: ['accion'], featuredRank: 3 },
+    { key: 'poseidon:11', name: 'Primera', year: 2026, quality: 'HD', type: 'movie', genres: ['drama'], featuredRank: 1 },
+    { key: 'poseidon:12', name: 'Segunda', year: 2026, quality: 'HD', type: 'movie', genres: ['comedia'], featuredRank: 2 },
+    { key: 'poseidon:13', name: 'Normal', year: 2026, quality: 'HD', type: 'movie', genres: ['terror'] }
+  ];
+  const rows = buildPoseidonRows(catalog);
+  assert.equal(rows[0].id, 'ps:tendencias');
+  assert.deepEqual(rows[0].items.map(x => x.name), ['Primera', 'Segunda', 'Tercera']);
+});
+
+test('Player: attemptsFor prioriza hls.js para Vidara/s1q2105 y Poseidon en TV, y nativo para IPTV normal', () => {
+  const vidaraAttempts = attemptsFor(['https://s8-s251300.s1q2105.com/hls/abc/master.m3u8?token=xyz'], { isTV: true });
+  assert.equal(vidaraAttempts[0].engine, 'hls');
+  assert.equal(vidaraAttempts[1].engine, 'native');
+
+  const poseidonHls = attemptsFor(['https://cdn.acek-cdn.com/hls2/01/master.m3u8'], { isTV: true, preferHls: true });
+  assert.equal(poseidonHls[0].engine, 'hls');
+
+  const iptvLive = attemptsFor(['https://tv.example.com/live/canal5.m3u8'], { isTV: true });
+  assert.equal(iptvLive[0].engine, 'native');
+  assert.equal(iptvLive[1].engine, 'hls');
+
+  const mp4 = attemptsFor(['https://archive.org/download/demo/movie.mp4'], { isTV: true, preferHls: true });
+  assert.deepEqual(mp4, [{ url: 'https://archive.org/download/demo/movie.mp4', engine: 'native' }]);
+});
+
+test('Upgrade script: géneros reales, espejos filelions, needsCatalogRefresh y fusión sin degradación', () => {
+  assert.deepEqual(normalizeGenres([{ name: 'Animación' }, { name: 'Comedia' }]), ['animacion', 'comedia']);
+  assert.equal(parseStreamTarget('https://filelions.to/v/fz9d2ysr8bma', 'HD').type, 'vidhide');
+  assert.equal(parseStreamTarget('https://filelions.to/v/fz9d2ysr8bma', 'HD').code, 'fz9d2ysr8bma');
+
+  assert.equal(needsCatalogRefresh({ type: 'series', key: 'poseidon:serie:1' }), false);
+  assert.equal(needsCatalogRefresh({ type: 'movie', key: 'poseidon:1', slug: '', languages: ['latino'], quality: 'HD', servers: { latino: [{ type: 'vidhide' }] } }), true);
+  assert.equal(needsCatalogRefresh({ type: 'movie', key: 'poseidon:2', slug: 'movies/2/x', languages: ['english'], quality: 'HD', servers: { english: [{ type: 'vidhide' }] } }), true);
+  assert.equal(needsCatalogRefresh({ type: 'movie', key: 'poseidon:3', slug: 'movies/3/x', languages: ['latino'], quality: 'CAM', servers: { latino: [{ type: 'vidhide' }] } }), true);
+  assert.equal(needsCatalogRefresh({ type: 'movie', key: 'poseidon:4', slug: 'movies/4/x', languages: ['latino'], quality: 'HD', rating: 7.4, runtime: 5400, genres: ['comedia'], servers: { latino: [{ type: 'vidhide', url: 'https://vidhidepre.com/v/abc' }] } }), false);
+
+  const existing = {
+    key: 'poseidon:50',
+    type: 'movie',
+    name: 'Ejemplo',
+    slug: 'movies/50/ejemplo',
+    quality: 'HD',
+    genres: ['animacion', 'familia'],
+    languages: ['latino'],
+    servers: { latino: [{ type: 'vidhide', code: 'lat123', url: 'https://vidhidepro.com/v/lat123', quality: 'HD' }] },
+    poster: 'https://image.tmdb.org/t/p/original/p.jpg'
+  };
+  const incoming = {
+    key: 'poseidon:50',
+    type: 'movie',
+    name: 'Ejemplo',
+    quality: 'CAM',
+    genres: ['accion'],
+    runtime: 6300,
+    languages: ['english'],
+    servers: { english: [{ type: 'vidara', code: 'eng123', url: 'https://vidara.to/e/eng123', quality: 'CAM' }] }
+  };
+  const merged = mergeCatalogEntry(existing, incoming);
+  assert.equal(merged.quality, 'HD', 'Nunca debe degradar HD a CAM');
+  assert.deepEqual(merged.genres, ['animacion', 'familia'], 'No debe pisar géneros reales con placeholder accion');
+  assert.ok(merged.languages.includes('latino') && merged.languages.includes('english'), 'Debe conservar latino y agregar english');
+  assert.equal(merged.servers.latino[0].url, 'https://vidhidepre.com/v/lat123', 'Debe migrar vidhidepro.com a vidhidepre.com');
+  assert.equal(merged.poster, 'https://image.tmdb.org/t/p/w342/p.jpg');
+});
+
+test('Resolvers: resolveStreamWish desempaqueta cdnwish/hlswish sin eval y rechaza si expiró', async () => {
+  const oldFetch = globalThis.fetch;
+  const hlsUrl = 'https://cdn.example/streamwish/master.m3u8';
+  const packed = "eval(function(p,a,c,k,e,d){return p;}('\"0\":\"1\";',3,2,'hls2|" + hlsUrl + "'.split('|')))";
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('cdnwish.com/e/swok1')) return { ok: true, text: async () => packed };
+    if (u.includes('swdead1')) return { ok: true, text: async () => 'File is no longer available' };
+    return { ok: true, text: async () => '<!doctype html><html><body>Loading</body></html>' };
+  };
+  try {
+    assert.equal(await resolveStreamWish('https://streamwish.to/e/swok1'), hlsUrl);
+    await assert.rejects(resolveStreamWish('swdead1'), /no disponible|expirado/i);
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('Resolvers: prioriza HD sobre CAM aunque CAM sea VidHide, reconstruye slug de episodio e identifica servidores resolubles', async () => {
+  const hdUrls = await resolvePoseidonUrls({
+    servers: {
+      latino: [
+        { type: 'vidhide', code: 'cam1', quality: 'CAM' },
+        { type: 'direct', url: 'https://cdn.example/hd-video.m3u8', quality: 'HD' }
+      ]
+    }
+  }, 'latino');
+  assert.equal(hdUrls[0], 'https://cdn.example/hd-video.m3u8');
+
+  assert.equal(isResolvableServer({ type: 'vidhide', code: 'abc' }), true);
+  assert.equal(isResolvableServer({ type: 'vidara', code: 'abc' }), true);
+  assert.equal(isResolvableServer({ type: 'streamwish', code: 'abc' }), true);
+  assert.equal(isResolvableServer({ type: 'dood', url: 'https://doodstream.com/e/abc' }), false);
+  assert.equal(isResolvableServer({ type: 'voe', url: 'https://voe.sx/e/abc' }), false);
+
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    ok: true,
+    text: async () => '<script id="__NEXT_DATA__">' + JSON.stringify({
+      props: { pageProps: { movies: [{ TMDbId: '202411', titles: { name: 'Monarch' }, url: { slug: 'series/202411/monarch-legado-de-monstruos' } }] } }
+    }) + '</script>'
+  });
+  try {
+    const ep = { type: 'episode', seriesKey: 'poseidon:serie:202411', seriesName: 'Monarch', season: 2, number: 5 };
+    const slug = await findSlugLive(ep);
+    assert.equal(slug, 'series/202411/monarch-legado-de-monstruos/seasons/2/episodes/5');
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('Catálogo: contiene Monarch (2T / 20 eps con slug) y Hope en HD con Latino primero', () => {
+  const catalog = JSON.parse(readFileSync(new URL('../public/poseidon.json', import.meta.url), 'utf8'));
+  const monarch = catalog.find(x => x.key === 'poseidon:serie:202411' && x.type === 'series');
+  assert.ok(monarch, 'Monarch: Legado de monstruos debe estar en el catálogo');
+  assert.equal(monarch.seasons.length, 2, 'Monarch debe tener 2 temporadas');
+  const monarchEps = monarch.seasons.reduce((n, s) => n + s.episodes.length, 0);
+  assert.equal(monarchEps, 20, 'Monarch debe tener 20 episodios');
+  assert.ok(monarch.seasons.every(s => s.episodes.every(e => !!e.slug)), 'Todos los episodios de Monarch deben tener slug');
+
+  const hope = catalog.find(x => x.key === 'poseidon:1058424');
+  assert.ok(hope, 'Hope debe estar en el catálogo');
+  assert.equal(hope.quality, 'HD');
+  assert.equal(hope.languages[0], 'latino');
+  assert.notEqual(hope.servers.english[0].quality, 'CAM');
 });

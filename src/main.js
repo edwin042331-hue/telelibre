@@ -20,7 +20,7 @@ import { state, toggleFavorite, continueWatching, isFavorite, profiles, activePr
 import { activeSources, loadSources } from './sources.js';
 import { loadMovies, buildMovieRows, buildAnimeMovieRows, resolveMovie, VOD_SOURCES, isVodSourceOn } from './vod.js';
 import { loadPoseidonCatalog, loadPoseidonBrowsePage, buildPoseidonRows, getPoseidonMoviesSync, refreshPoseidonRemote, hasPoseidonSource } from './poseidon.js';
-import { loadTmdbBrowsePage } from './tmdb.js';
+import { loadTmdbBrowsePage, resetTmdbManifestCache } from './tmdb.js';
 import { resolvePoseidon, resolvePoseidonUrls } from './resolvers.js';
 import { applyFilters, buildRows, buildEnglishRows, buildWorldRows, sortChannels, indexByKey, resolveSaved, mergeChannels } from './catalog.js';
 import { orderForTime, recommendations, rankByHealth, isDead, greeting, resolveTheme, surprise, reloadTaste } from './smart.js';
@@ -237,6 +237,15 @@ app.push = function (name, params) {
   activate(scr, params, false);
 };
 
+app.replace = function (name, params) {
+  const scr = screens[name];
+  const prev = current();
+  if (prev && prev !== scr) prev.el.classList.remove('active');
+  if (stack.length) stack[stack.length - 1] = scr;
+  else stack = [scr];
+  activate(scr, params, false);
+};
+
 app.pop = function () {
   if (stack.length < 2) return false;
   const leaving = stack.pop();
@@ -350,10 +359,14 @@ app.playEpisode = function (ep, list, index, startAt, preferredLang) {
   if (ep.src === 'poseidon' || ep.servers || (ep.url && (ep.url.indexOf('vidara:') === 0 || ep.url.indexOf('vidhide:') === 0 || ep.url.indexOf('streamwish:') === 0 || ep.url.indexOf('dood:') === 0)) || (ep.stream && (ep.stream.indexOf('vidara:') === 0 || ep.stream.indexOf('vidhide:') === 0 || ep.stream.indexOf('streamwish:') === 0 || ep.stream.indexOf('dood:') === 0))) {
     app.toast('Obteniendo episodio en HD…');
     resolvePoseidonUrls(ep, preferredLang).then(urls => {
-      player.playMovie(ep, { urls: urls, subtitles: [], duration: ep.runtime || 2700 }, startAt || 0, next ? {
-        next: () => app.playEpisode(next, list, index + 1, 0, preferredLang),
-        nextLabel: 'T' + next.season + ':E' + next.number + '  ·  ' + next.title
-      } : null);
+      if (preferredLang) ep._preferredLang = preferredLang;
+      else if (!ep._preferredLang) ep._preferredLang = 'latino';
+      player.playMovie(ep, { urls: urls, subtitles: [], duration: ep.runtime || 2700 }, startAt || 0, {
+        next: next ? () => app.playEpisode(next, list, index + 1, 0, preferredLang) : null,
+        nextLabel: next ? ('T' + next.season + ':E' + next.number + '  ·  ' + next.title) : '',
+        epList: list,
+        epIndex: index
+      });
     }).catch(() => {
       app.toast('El servidor de video no respondió. Intenta de nuevo.');
     });
@@ -674,6 +687,7 @@ app.reload = function (force) {
   const tipTimer = setInterval(rotateTip, 3500);
   // La guía de RD se pide en paralelo desde el principio: así el apartado RD ya trae "Ahora" al abrir.
   // Si llega después de abrir Inicio, se repintan las filas para que aparezca.
+  if (force) resetTmdbManifestCache();
   loadEpg(force).then(ok => { if (ok && started) app.rebuild(player.isOpen()); });
 
   // Arranque progresivo: con lo que llegue en los primeros segundos ya se abre Inicio; las listas lentas
@@ -730,7 +744,7 @@ app.reload = function (force) {
       vodParts[VOD_SOURCES.indexOf(r.source)] = r;
       if (opened) arrivedLate();
     } }),
-    loadPoseidonCatalog().catch(() => {})
+    loadPoseidonCatalog(force).catch(() => {})
   ]).then(() => {
     clearTimeout(earlyTimer);
     if (opened) { clearTimeout(partialTimer); publish(); app.rebuild(player.isOpen()); } else open();
@@ -758,7 +772,7 @@ function autoSyncPoseidon() {
     }
   });
 }
-setTimeout(autoSyncPoseidon, 10000);
+setTimeout(autoSyncPoseidon, 2500);
 setInterval(autoSyncPoseidon, 4 * 60 * 60 * 1000);
 
 // Consulta las tendencias solo cuando se visita Anime y vuelve a hacerlo a las 12 horas.
@@ -1080,7 +1094,7 @@ setTimeout(() => app.loadSeries(), 20000);
 // Señales del proyecto en GitHub Pages: canales verificados anoche y aviso de versión nueva en la TV.
 loadVerified().then(ok => { if (ok && started) app.rebuild(true); });
 if (platform !== 'web') {
-  setTimeout(() => checkUpdate(__APP_VERSION__).then(v => {
+  setTimeout(() => checkUpdate(__APP_VERSION__, typeof __APP_BUILD__ !== 'undefined' ? __APP_BUILD__ : 0).then(v => {
     if (!v) return;
     app.data.update = v;
     if (!app.canSelfUpdate || player.isOpen() || menu.isOpen()) {

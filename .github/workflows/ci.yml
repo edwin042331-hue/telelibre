@@ -30,7 +30,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
-      - run: npm run build
+      - name: Compilar web
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+        run: npm run build
       # Las TVs viejas (webOS 3 / Tizen 3) solo entienden ES5: si algo moderno se cuela, se frena aquí.
       - run: node scripts/check-es5.mjs
 
@@ -43,7 +46,7 @@ jobs:
       # La app avisa en la TV cuando hay una versión más nueva que la instalada.
       - name: version.json
         run: |
-          node -e "require('fs').writeFileSync('dist/version.json', JSON.stringify({ version: require('./package.json').version }))"
+          node -e "require('fs').writeFileSync('dist/version.json', JSON.stringify({ version: require('./package.json').version, build: Number(process.env.GITHUB_RUN_NUMBER || 0), updatedAt: new Date().toISOString() }))"
 
       # Revisión nocturna: qué canales responden. En los demás builds se conserva la última publicada.
       - name: Canales verificados
@@ -54,13 +57,16 @@ jobs:
             curl -fsSL https://edwin042331-hue.github.io/telelibre/verified.json -o dist/verified.json || echo "Aún no hay verified.json publicado"
           fi
 
-      # Sincronización nocturna del catálogo PoseidonHD (estrenos 2026 y servidores VidHide/Vidara)
+      # Sincronización del catálogo PoseidonHD (acumulativa: nunca borra estrenos ya publicados)
       - name: Actualizar catálogo PoseidonHD
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        continue-on-error: true
+        env:
+          POSEIDON_BASE_URL: https://edwin042331-hue.github.io/telelibre/poseidon.json
         run: |
-          node scripts/upgrade-poseidon-catalog.mjs
-          cp public/poseidon.json dist/poseidon.json
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            node scripts/upgrade-poseidon-catalog.mjs --out dist/poseidon.json --compact || node -e "const fs=require('fs');fs.writeFileSync('dist/poseidon.json',JSON.stringify(JSON.parse(fs.readFileSync('public/poseidon.json','utf8'))))"
+          else
+            node scripts/upgrade-poseidon-catalog.mjs --merge-only --out dist/poseidon.json --compact || true
+          fi
 
       - name: Empaquetar para LG (.ipk) y Samsung (.wgt)
         run: |

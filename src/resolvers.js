@@ -3,6 +3,42 @@
 
 const cache = {};
 
+export const VIDHIDE_HOSTS = [
+  'vidhide', 'callistanise', 'filelions', 'dhtpre', 'peytonepre',
+  'mivalyo', 'smoothpre', 'dingtezuni', 'niikaplayerr', 'movearnpre'
+];
+
+export function isVidHideHost(value) {
+  if (!value || typeof value !== 'string') return false;
+  const lower = value.toLowerCase();
+  for (let i = 0; i < VIDHIDE_HOSTS.length; i++) {
+    if (lower.indexOf(VIDHIDE_HOSTS[i]) >= 0) return true;
+  }
+  return false;
+}
+
+export function extractVidHideCode(input) {
+  if (!input) return '';
+  let raw = typeof input === 'object' ? (input.code || input.url || '') : String(input);
+  raw = raw.trim();
+  if (!raw) return '';
+  if (raw.indexOf('vidhide:') === 0) raw = raw.slice(8).trim();
+  if (raw.indexOf('http') === 0) {
+    const m = raw.match(/\/(?:v|e|f|d|embed)\/([a-zA-Z0-9_-]+)/i);
+    if (m) return m[1];
+    return '';
+  }
+  const clean = raw.match(/^([a-zA-Z0-9_-]{4,32})$/);
+  return clean ? clean[1] : raw;
+}
+
+function normTitle(s) {
+  return String(s || '').toLowerCase()
+    .replace(/[áàäâ]/g, 'a').replace(/[éèëê]/g, 'e')
+    .replace(/[íìïî]/g, 'i').replace(/[óòöô]/g, 'o')
+    .replace(/[úùüû]/g, 'u').replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
 function requestPostJson(url, data, headers, timeoutMs) {
   if (typeof XMLHttpRequest === 'undefined' && typeof fetch !== 'undefined') {
     return fetch(url, {
@@ -195,33 +231,73 @@ export function resolveVidara(filecode, timeoutMs) {
   });
 }
 
-/** Resuelve stream de StreamWish (MP4 directo) */
+/** Resuelve stream de StreamWish (HLS .m3u8 desempaquetado vía espejos activos) */
 export function resolveStreamWish(codeOrParam, timeoutMs) {
-  const now = Date.now();
-  if (cache[codeOrParam] && cache[codeOrParam].expiresAt > now) {
-    return Promise.resolve(cache[codeOrParam].streamUrl);
+  let code = codeOrParam;
+  if (!code) return Promise.reject(new Error('StreamWish: código vacío'));
+  if (typeof code === 'object') {
+    code = code.code || code.url || '';
   }
-  return requestGetRedirect('https://vsembed.com/api/download/get?s=' + encodeURIComponent(codeOrParam) + '&t=720p', null, timeoutMs || 6000).then(stream => {
-    // Token dura ~1h -> cache de 30 minutos
-    cache[codeOrParam] = { streamUrl: stream, expiresAt: now + 30 * 60 * 1000 };
-    return stream;
-  });
+  code = String(code).trim();
+  if (code.indexOf('streamwish:') === 0) code = code.slice(11).trim();
+  if (code.indexOf('http') === 0) {
+    const m = code.match(/\/(?:e|v|f|embed)\/([a-zA-Z0-9_-]+)/i);
+    code = m ? m[1] : '';
+  }
+  if (!code) return Promise.reject(new Error('StreamWish: código no encontrado'));
+
+  const now = Date.now();
+  if (cache['sw_' + code] && cache['sw_' + code].expiresAt > now) {
+    return Promise.resolve(cache['sw_' + code].streamUrl);
+  }
+
+  const mirrors = [
+    'https://cdnwish.com/e/' + encodeURIComponent(code),
+    'https://hlswish.com/e/' + encodeURIComponent(code)
+  ];
+
+  function tryMirror(index) {
+    if (index >= mirrors.length) {
+      return Promise.reject(new Error('StreamWish: no se pudo resolver el stream'));
+    }
+    const perTimeout = index === 0 ? (timeoutMs || 6000) : Math.min(timeoutMs || 4500, 4000);
+    return requestGetText(mirrors[index], perTimeout).then(html => {
+      if (!html || html.indexOf('File is no longer available') >= 0 || html.indexOf('File was deleted') >= 0) {
+        const gone = new Error('StreamWish: archivo no disponible o expirado');
+        gone._fileGone = true;
+        throw gone;
+      }
+      const packedMatch = html.match(/eval\(function\(p,a,c,k,e,d\)[\s\S]+?\.split\('\|'\)\)\)/);
+      if (!packedMatch) {
+        throw new Error('StreamWish: no se encontró script empaquetado');
+      }
+      const unpacked = unpackDeanEdwards(packedMatch[0]);
+      if (!unpacked) {
+        throw new Error('StreamWish: fallo al desempaquetar');
+      }
+      const hls2Match = unpacked.match(/["']hls2["']\s*:\s*["']([^"']+)["']/);
+      const fileMatch = unpacked.match(/file["']?\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/);
+      const anyM3u8 = unpacked.match(/https?:\/\/[^"'\s]+\.m3u8[^"'\s]*/);
+      const streamUrl = (hls2Match && hls2Match[1]) || (fileMatch && fileMatch[1]) || (anyM3u8 && anyM3u8[0]) || null;
+      if (!streamUrl) {
+        throw new Error('StreamWish: no se encontró stream HLS');
+      }
+      // Token dura ~4h -> cache de 2 horas
+      cache['sw_' + code] = { streamUrl: streamUrl, expiresAt: now + 2 * 3600 * 1000 };
+      return streamUrl;
+    }).catch(err => {
+      if (err && err._fileGone) throw err;
+      if (index + 1 < mirrors.length) return tryMirror(index + 1);
+      throw err;
+    });
+  }
+
+  return tryMirror(0);
 }
 
 /** Resuelve stream de VidHide (HLS .m3u8 maestro desempaquetado) */
 export function resolveVidHide(codeOrUrl, timeoutMs) {
-  let code = codeOrUrl;
-  if (!code) return Promise.reject(new Error('VidHide: código vacío'));
-  if (typeof code === 'object') {
-    code = code.code || code.url || '';
-  }
-  if (typeof code === 'string') {
-    if (code.indexOf('vidhide:') === 0) code = code.slice(8);
-    if (code.indexOf('http') === 0) {
-      const m = code.match(/\/v\/([a-zA-Z0-9]+)/);
-      if (m) code = m[1];
-    }
-  }
+  const code = extractVidHideCode(codeOrUrl);
   if (!code) return Promise.reject(new Error('VidHide: código no encontrado'));
 
   const now = Date.now();
@@ -229,29 +305,51 @@ export function resolveVidHide(codeOrUrl, timeoutMs) {
     return Promise.resolve(cache['vh_' + code].streamUrl);
   }
 
-  const url = 'https://vidhidepre.com/v/' + code;
-  return requestGetText(url, timeoutMs || 6000).then(html => {
-    if (!html || html.indexOf('File is no longer available') >= 0) {
-      throw new Error('VidHide: archivo no disponible o expirado');
+  const mirrors = [
+    'https://vidhidepre.com/v/' + code,
+    'https://callistanise.com/v/' + code,
+    'https://filelions.to/v/' + code
+  ];
+  if (typeof codeOrUrl === 'string' && codeOrUrl.indexOf('http') === 0 && codeOrUrl.indexOf('vidhidepro.com') < 0) {
+    if (mirrors.indexOf(codeOrUrl) < 0) mirrors.push(codeOrUrl);
+  }
+
+  function tryMirror(index) {
+    if (index >= mirrors.length) {
+      return Promise.reject(new Error('VidHide: no se pudo resolver el stream'));
     }
-    const packedMatch = html.match(/eval\(function\(p,a,c,k,e,d\)[\s\S]+?\.split\('\|'\)\)\)/);
-    if (!packedMatch) {
-      throw new Error('VidHide: no se encontró script empaquetado');
-    }
-    const unpacked = unpackDeanEdwards(packedMatch[0]);
-    if (!unpacked) {
-      throw new Error('VidHide: fallo al desempaquetar');
-    }
-    const hls2Match = unpacked.match(/["']hls2["']\s*:\s*["']([^"']+)["']/);
-    const m3u8Match = unpacked.match(/https?:\/\/[^"'\s]+\.m3u8[^"'\s]*/);
-    const streamUrl = hls2Match ? hls2Match[1] : (m3u8Match ? m3u8Match[0] : null);
-    if (!streamUrl) {
-      throw new Error('VidHide: no se encontró stream HLS');
-    }
-    // Token dura ~36h -> cache de 2 horas
-    cache['vh_' + code] = { streamUrl: streamUrl, expiresAt: now + 2 * 3600 * 1000 };
-    return streamUrl;
-  });
+    const perTimeout = index === 0 ? (timeoutMs || 6000) : Math.min(timeoutMs || 4500, 4000);
+    return requestGetText(mirrors[index], perTimeout).then(html => {
+      if (!html || html.indexOf('File is no longer available') >= 0 || html.indexOf('File was deleted') >= 0) {
+        const gone = new Error('VidHide: archivo no disponible o expirado');
+        gone._fileGone = true;
+        throw gone;
+      }
+      const packedMatch = html.match(/eval\(function\(p,a,c,k,e,d\)[\s\S]+?\.split\('\|'\)\)\)/);
+      if (!packedMatch) {
+        throw new Error('VidHide: no se encontró script empaquetado');
+      }
+      const unpacked = unpackDeanEdwards(packedMatch[0]);
+      if (!unpacked) {
+        throw new Error('VidHide: fallo al desempaquetar');
+      }
+      const hls2Match = unpacked.match(/["']hls2["']\s*:\s*["']([^"']+)["']/);
+      const m3u8Match = unpacked.match(/https?:\/\/[^"'\s]+\.m3u8[^"'\s]*/);
+      const streamUrl = hls2Match ? hls2Match[1] : (m3u8Match ? m3u8Match[0] : null);
+      if (!streamUrl) {
+        throw new Error('VidHide: no se encontró stream HLS');
+      }
+      // Token dura ~36h -> cache de 2 horas
+      cache['vh_' + code] = { streamUrl: streamUrl, expiresAt: now + 2 * 3600 * 1000 };
+      return streamUrl;
+    }).catch(err => {
+      if (err && err._fileGone) throw err;
+      if (index + 1 < mirrors.length) return tryMirror(index + 1);
+      throw err;
+    });
+  }
+
+  return tryMirror(0);
 }
 
 /** Resuelve stream de Doodstream (MP4 directo con 10 dígitos aleatorios y expiry) */
@@ -317,11 +415,11 @@ export function resolveSingleDescriptor(target, timeoutMs) {
     if (target.type === 'vidara' || target.cyberlocker === 'vidara') {
       return resolveVidara(target.code || target.filecode, timeoutMs);
     }
-    if (target.type === 'vidhide' || target.cyberlocker === 'vidhide') {
+    if (isVidHideHost((target.type || '') + ' ' + (target.cyberlocker || '') + ' ' + (target.url || ''))) {
       return resolveVidHide(target.code || target.url, timeoutMs);
     }
     if (target.type === 'streamwish' || target.cyberlocker === 'streamwish') {
-      return resolveStreamWish(target.code, timeoutMs);
+      return resolveStreamWish(target.code || target.url, timeoutMs);
     }
     if (target.type === 'dood' || target.cyberlocker === 'doodstream') {
       return resolveDood(target.url || target.code);
@@ -344,7 +442,7 @@ export function resolveSingleDescriptor(target, timeoutMs) {
       if (target.indexOf('voe.sx') >= 0) {
         return Promise.reject(new Error('Servidor embed no reproducible directamente'));
       }
-      if (target.indexOf('vidhide') >= 0 || target.indexOf('callistanise') >= 0) {
+      if (isVidHideHost(target)) {
         return resolveVidHide(target, timeoutMs);
       }
       return Promise.resolve(target);
@@ -392,9 +490,9 @@ export function fetchLiveServers(slug, timeoutMs) {
                 const pMatch = pHtml && pHtml.match(/var\s+url\s*=\s*['"]([^'"]+)['"]/);
                 const embed = pMatch ? pMatch[1] : null;
                 if (!embed) return;
-                if (embed.indexOf('vidhide') >= 0 || embed.indexOf('callistanise') >= 0 || embed.indexOf('filelions') >= 0) {
-                  const parts = embed.split('/v/');
-                  servers[normLang].push({ type: 'vidhide', code: parts[1] || '', url: embed, cyberlocker: 'vidhide', quality: s.quality || 'HD' });
+                if (isVidHideHost(embed)) {
+                  const code = extractVidHideCode(embed);
+                  servers[normLang].push({ type: 'vidhide', code: code, url: embed, cyberlocker: 'vidhide', quality: s.quality || 'HD' });
                 } else if (embed.indexOf('vidara.to/e/') >= 0) {
                   servers[normLang].push({ type: 'vidara', code: embed.split('/e/')[1], url: embed, cyberlocker: 'vidara', quality: s.quality || 'HD' });
                 } else if (embed.indexOf('streamwish') >= 0 || embed.indexOf('strwish') >= 0 || embed.indexOf('wish') >= 0) {
@@ -416,6 +514,95 @@ export function fetchLiveServers(slug, timeoutMs) {
       return null;
     }
   }).catch(() => null);
+}
+
+/** Indica si un descriptor de servidor tiene un stream resoluble directo en TeleLibre */
+export function isResolvableServer(server) {
+  if (!server) return false;
+  if (typeof server === 'string') {
+    if (server.indexOf('vidhide:') === 0 || server.indexOf('vidara:') === 0 || server.indexOf('streamwish:') === 0) return true;
+    if (server.indexOf('voe:') === 0) return server.slice(4).indexOf('http') === 0 || !!decodeVoePayload(server.slice(4));
+    if (server.indexOf('dood:') === 0) return server.slice(5).indexOf('/e/') < 0;
+    if (server.indexOf('http://') === 0 || server.indexOf('https://') === 0) {
+      if (server.indexOf('voe.sx') >= 0) return false;
+      if (server.indexOf('dood') >= 0 && server.indexOf('/e/') >= 0) return false;
+      return true;
+    }
+    return false;
+  }
+  if (typeof server !== 'object') return false;
+  const type = String(server.type || server.cyberlocker || '').toLowerCase();
+  const url = String(server.url || '');
+  if (isVidHideHost(type + ' ' + url)) return !!(server.code || url);
+  if (type === 'vidara') return !!(server.code || server.filecode);
+  if (type === 'streamwish') return !!(server.code || url);
+  if (type === 'voe' || type === 'voesx') {
+    if (server.hls || server.source) return true;
+    if (server.payload) {
+      const dec = decodeVoePayload(server.payload);
+      return !!(dec && (dec.source || dec.mp4));
+    }
+    return !!(url && (url.indexOf('.m3u8') >= 0 || url.indexOf('.mp4') >= 0));
+  }
+  if (type === 'dood' || type === 'doodstream') {
+    const u = url || server.code || '';
+    return !!u && u.indexOf('/e/') < 0;
+  }
+  if (url.indexOf('http://') === 0 || url.indexOf('https://') === 0) {
+    return isResolvableServer(url);
+  }
+  return false;
+}
+
+/** Busca el slug real en PoseidonHD cuando una ficha antigua (película, serie o episodio) no lo conserva */
+export function findSlugLive(item, timeoutMs) {
+  if (!item) return Promise.resolve('');
+  if (item.slug) return Promise.resolve(item.slug);
+  const isEp = item.type === 'episode';
+  const rawName = isEp ? (item.seriesName || String(item.name || '').split('·')[0].trim()) : item.name;
+  if (!rawName) return Promise.resolve('');
+  const keyStr = isEp ? String(item.seriesKey || '') : String(item.key || '');
+  const keyMatch = keyStr.match(/^poseidon:(?:serie:)?(\d+)$/);
+  const tmdbId = keyMatch ? keyMatch[1] : '';
+  const wantSeries = isEp || item.type === 'series';
+  const expectedName = normTitle(rawName);
+  const url = 'https://www.poseidonhd2.co/search?q=' + encodeURIComponent(rawName.trim());
+  return requestGetText(url, timeoutMs || 4500).then(html => {
+    if (!html) return '';
+    const match = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+    if (!match) return '';
+    try {
+      const data = JSON.parse(match[1]);
+      const list = (data.props && data.props.pageProps && data.props.pageProps.movies) || [];
+      let found = null;
+      if (tmdbId) {
+        found = list.filter(m => {
+          const id = String(m && (m.TMDbId || m.id) || '');
+          const slug = String(m && m.url && m.url.slug || '');
+          if (id !== tmdbId || !slug) return false;
+          return wantSeries ? slug.indexOf('serie') === 0 : slug.indexOf('serie') !== 0;
+        })[0] || list.filter(m => String(m && (m.TMDbId || m.id) || '') === tmdbId && m.url && m.url.slug)[0];
+      }
+      if (!found && expectedName) {
+        found = list.filter(m => {
+          const slug = String(m && m.url && m.url.slug || '');
+          if (!slug) return false;
+          const n = normTitle((m.titles && m.titles.name) || m.title || '');
+          return n === expectedName && (wantSeries ? slug.indexOf('serie') === 0 : slug.indexOf('serie') !== 0);
+        })[0];
+      }
+      if (found && found.url && found.url.slug) {
+        if (isEp) {
+          const baseSlug = found.url.slug.replace(/^serie\//, 'series/');
+          item.slug = baseSlug + '/seasons/' + (item.season || 1) + '/episodes/' + (item.number || 1);
+          return item.slug;
+        }
+        item.slug = found.url.slug;
+        return item.slug;
+      }
+    } catch (e) {}
+    return '';
+  }).catch(() => '');
 }
 
 /**
@@ -460,20 +647,23 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang) {
         primaryList = (sMap['latino'] || sMap['castellano'] || sMap['spanish'] || sMap['english'] || []).slice();
       }
 
-      // Priorizar en cascada: 1) VidHide (estable, 36h) -> 2) Vidara -> 3) StreamWish -> 4) Voe -> 5) Dood
+      // Priorizar HD sobre CAM, y luego en cascada: 1) VidHide -> 2) Vidara -> 3) StreamWish -> 4) Voe -> 5) Dood
       primaryList.sort((a, b) => {
+        function isCam(c) {
+          return (typeof c === 'object' && String(c.quality || '').toUpperCase() === 'CAM') ? 1 : 0;
+        }
         function getPriority(c) {
           const t = typeof c === 'object'
             ? ((c.type || '') + ' ' + (c.cyberlocker || '') + ' ' + (c.url || '')).toLowerCase()
             : (typeof c === 'string' ? c.toLowerCase() : '');
-          if (t.indexOf('vidhide') >= 0 || t.indexOf('callistanise') >= 0) return 0;
+          if (isVidHideHost(t)) return 0;
           if (t.indexOf('vidara') >= 0) return 1;
           if (t.indexOf('streamwish') >= 0) return 2;
           if (t.indexOf('voe') >= 0) return 3;
           if (t.indexOf('dood') >= 0) return 4;
           return 5;
         }
-        return getPriority(a) - getPriority(b);
+        return (isCam(a) - isCam(b)) || (getPriority(a) - getPriority(b));
       });
       const isSpanish = lang === 'latino' || lang === 'castellano' || lang === 'spanish';
       const otherLangs = Object.keys(sMap).filter(k => k !== lang && isSpanish &&
@@ -508,14 +698,18 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang) {
     }
 
     return tryResolveFromMap(serversMap).catch(() => {
-      // Reintento en vivo si los servidores cacheados fallaron
-      if (rawSlug && !needsLiveFetch) {
-        return fetchLiveServers(rawSlug, 5000).then(fresh => {
-          if (fresh && Object.keys(fresh).length > 0) {
-            movieOrServers.servers = fresh;
-            return tryResolveFromMap(fresh);
-          }
-          throw new Error('Servidores frescos vacíos');
+      // Reintento en vivo si los servidores cacheados fallaron (o recuperando el slug si faltaba)
+      if (!needsLiveFetch && typeof movieOrServers === 'object') {
+        const slugPromise = rawSlug ? Promise.resolve(rawSlug) : findSlugLive(movieOrServers, 4500);
+        return slugPromise.then(slug => {
+          if (!slug) throw new Error('Sin slug para reintento');
+          return fetchLiveServers(slug, 5000).then(fresh => {
+            if (fresh && Object.keys(fresh).length > 0) {
+              movieOrServers.servers = fresh;
+              return tryResolveFromMap(fresh);
+            }
+            throw new Error('Servidores frescos vacíos');
+          });
         });
       }
       throw new Error('Sin slug para reintento');
@@ -547,8 +741,12 @@ export function resolvePoseidon(movieOrServers, preferredLang) {
 
 // Tras un fallo real del reproductor, obtener tokens nuevos aunque el código del locker sea el mismo.
 export function refreshPoseidonUrls(item, preferredLang) {
-  if (!item || !item.slug) return Promise.reject(new Error('Sin ruta para recuperar el video'));
-  return fetchLiveServers(item.slug, 5000).then(fresh => {
+  if (!item || (!item.slug && !item.name && !item.seriesName)) return Promise.reject(new Error('Sin ruta para recuperar el video'));
+  const slugPromise = item.slug ? Promise.resolve(item.slug) : findSlugLive(item, 4500);
+  return slugPromise.then(slug => {
+    if (!slug) throw new Error('Sin ruta para recuperar el video');
+    return fetchLiveServers(slug, 5000);
+  }).then(fresh => {
     const hasServers = fresh && Object.keys(fresh).some(lang => Array.isArray(fresh[lang]) && fresh[lang].length);
     if (!hasServers) throw new Error('Sin servidores nuevos');
     const old = item.servers || {};
@@ -558,8 +756,9 @@ export function refreshPoseidonUrls(item, preferredLang) {
         const kind = server.type || server.cyberlocker;
         const code = server.code || server.filecode;
         if (!code) return;
-        if (kind === 'vidhide') delete cache['vh_' + code];
-        else if (kind === 'vidara' || kind === 'streamwish') delete cache[code];
+        if (kind === 'vidhide' || isVidHideHost(server.url)) delete cache['vh_' + extractVidHideCode(code)];
+        else if (kind === 'vidara') delete cache[code];
+        else if (kind === 'streamwish') { delete cache[code]; delete cache['sw_' + code]; }
       });
     });
     return resolvePoseidonUrls({ servers: fresh }, preferredLang).then(urls => {
