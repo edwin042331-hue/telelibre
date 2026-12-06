@@ -1836,7 +1836,7 @@ export function loadPoseidonLatestEpisodes(page) {
 let liveFeedCache = null;
 let liveFeedAt = 0;
 let liveFeedPending = null;
-const LIVE_FEED_TTL = 30 * 60 * 1000;
+const LIVE_FEED_TTL = 15 * 60 * 1000;
 
 function enrichLiveItem(raw) {
   const item = liveListingItem(raw);
@@ -1860,7 +1860,7 @@ function enrichLiveItem(raw) {
 }
 
 export function parsePoseidonHomeMovies(html) {
-  const empty = { latestMovies: [], trendingMovies: [], premierMovies: [] };
+  const empty = { latestMovies: [], trendingMovies: [], premierMovies: [], latestSeries: [] };
   if (!html || typeof html !== 'string') return empty;
   const match = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
   if (!match) return empty;
@@ -1870,7 +1870,8 @@ export function parsePoseidonHomeMovies(html) {
     return {
       latestMovies: (Array.isArray(pp.tabLastMovies) ? pp.tabLastMovies : []).map(enrichLiveItem).filter(Boolean).slice(0, 24),
       trendingMovies: (Array.isArray(pp.tabTopMovies) ? pp.tabTopMovies : []).map(enrichLiveItem).filter(Boolean).slice(0, 20),
-      premierMovies: (Array.isArray(pp.tabLastReleasedMovies) ? pp.tabLastReleasedMovies : []).map(enrichLiveItem).filter(Boolean).slice(0, 20)
+      premierMovies: (Array.isArray(pp.tabLastReleasedMovies) ? pp.tabLastReleasedMovies : []).map(enrichLiveItem).filter(Boolean).slice(0, 20),
+      latestSeries: (Array.isArray(pp.series) ? pp.series : []).map(enrichLiveItem).filter(Boolean).slice(0, 20)
     };
   } catch (e) {
     return empty;
@@ -2033,22 +2034,38 @@ export function loadPoseidonLiveUpdates(force) {
   }
   if (!force && liveFeedPending) return liveFeedPending;
   liveFeedPending = Promise.all([
-    getText('https://www.poseidonhd2.co/', 7000).then(parsePoseidonHomeMovies).catch(() => ({ latestMovies: [], trendingMovies: [], premierMovies: [] })),
+    getText('https://www.poseidonhd2.co/', 7000).then(parsePoseidonHomeMovies).catch(() => ({ latestMovies: [], trendingMovies: [], premierMovies: [], latestSeries: [] })),
     loadPoseidonLatestEpisodes(1).then(r => r.items).catch(() => []),
-    loadPoseidonBrowsePage('series/tendencias/semana', 1).then(r => r.items).catch(() => [])
-  ]).then(([homeMovies, episodes, trendingSeries]) => {
+    loadPoseidonBrowsePage('series/tendencias/semana', 1).then(r => r.items).catch(() => []),
+    loadPoseidonBrowsePage('series', 1).then(r => r.items).catch(() => [])
+  ]).then(([homeMovies, episodes, trendingSeries, browseSeries]) => {
     liveFeedPending = null;
     const latestMovies = (homeMovies && homeMovies.latestMovies) || [];
     const trendingMovies = (homeMovies && homeMovies.trendingMovies) || [];
     const premierMovies = (homeMovies && homeMovies.premierMovies) || [];
-    if (latestMovies.length || trendingMovies.length || premierMovies.length || episodes.length || trendingSeries.length) {
-      liveFeedCache = { latestMovies, trendingMovies, premierMovies, episodes, trendingSeries };
+    const seenSeries = {};
+    const latestSeries = [];
+    ((homeMovies && homeMovies.latestSeries) || []).concat(browseSeries || []).forEach(s => {
+      if (s && s.key && !seenSeries[s.key]) {
+        seenSeries[s.key] = true;
+        latestSeries.push(s);
+      }
+    });
+    if (latestMovies.length || trendingMovies.length || premierMovies.length || latestSeries.length || episodes.length || trendingSeries.length) {
+      liveFeedCache = {
+        latestMovies,
+        trendingMovies,
+        premierMovies,
+        latestSeries: latestSeries.slice(0, 24),
+        episodes,
+        trendingSeries
+      };
       liveFeedAt = Date.now();
     }
-    return liveFeedCache || { latestMovies: [], trendingMovies: [], premierMovies: [], episodes: [], trendingSeries: [] };
+    return liveFeedCache || { latestMovies: [], trendingMovies: [], premierMovies: [], latestSeries: [], episodes: [], trendingSeries: [] };
   }).catch(() => {
     liveFeedPending = null;
-    return liveFeedCache || { latestMovies: [], trendingMovies: [], premierMovies: [], episodes: [], trendingSeries: [] };
+    return liveFeedCache || { latestMovies: [], trendingMovies: [], premierMovies: [], latestSeries: [], episodes: [], trendingSeries: [] };
   });
   return liveFeedPending;
 }
@@ -2139,8 +2156,11 @@ export function refreshPoseidonSeriesSeasons(series) {
 }
 
 export const EDWIN_GENRES = [
-  { id: 'all', label: '🎬 Todos' },
-  { id: '2026', label: '🔥 Estrenos 2026' },
+  { id: 'all', label: '🎬 Inicio' },
+  { id: 'latest', label: '🆕 Últimas' },
+  { id: 'trending', label: '🔥 Tendencias' },
+  { id: 'estrenos', label: '⭐ Estrenos' },
+  { id: 'series', label: '📺 Series' },
   { id: 'accion', label: '💥 Acción' },
   { id: 'terror', label: '👻 Terror' },
   { id: 'scifi', label: '🚀 Ciencia Ficción' },
@@ -2149,7 +2169,6 @@ export const EDWIN_GENRES = [
   { id: 'familia', label: '👨‍👩‍👧 Familiar' },
   { id: 'drama', label: '🎭 Drama' },
   { id: 'romance', label: '💘 Romance' },
-  { id: 'series', label: '📺 Series' },
   { id: 'sagas', label: '🕷️ Sagas' },
   { id: 'hd', label: '💎 Solo HD' }
 ];
@@ -2207,8 +2226,44 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
 
   // Si se filtra por un género específico dentro de Películas Edwin
   if (genre !== 'all') {
-    if (genre === '2026') {
-      const y2026 = list.filter(m => m.year === 2026 && m.type !== 'series');
+    if (genre === 'latest') {
+      const fallbackLatest = list.filter(m => m.type !== 'series').slice(0, 30);
+      const latestMovies = (liveFeed && Array.isArray(liveFeed.latestMovies) && liveFeed.latestMovies.length >= 2)
+        ? liveFeed.latestMovies
+        : fallbackLatest;
+      if (latestMovies.length) {
+        rows.push({ id: 'ps:tab_latest_movies', title: '🆕 Últimas películas subidas', items: latestMovies, browseSection: 'peliculas' });
+      }
+      if (liveFeed && Array.isArray(liveFeed.episodes) && liveFeed.episodes.length >= 2) {
+        rows.push({ id: 'ps:tab_latest_eps', title: '🆕 Últimos episodios estrenados', items: liveFeed.episodes, browseSection: 'episodios' });
+      }
+      if (liveFeed && Array.isArray(liveFeed.latestSeries) && liveFeed.latestSeries.length >= 2) {
+        rows.push({ id: 'ps:tab_latest_series', title: '📺 Últimas series agregadas', items: liveFeed.latestSeries, browseSection: 'series' });
+      }
+      return rows;
+    }
+
+    if (genre === 'trending') {
+      if (liveFeed && Array.isArray(liveFeed.trendingMovies) && liveFeed.trendingMovies.length >= 2) {
+        rows.push({ id: 'ps:tab_trending_movies', title: '🔥 Películas en tendencia hoy', items: liveFeed.trendingMovies, browseSection: 'peliculas/tendencias/semana' });
+      }
+      if (liveFeed && Array.isArray(liveFeed.trendingSeries) && liveFeed.trendingSeries.length >= 2) {
+        rows.push({ id: 'ps:tab_trending_series', title: '📈 Series en tendencia hoy', items: liveFeed.trendingSeries, browseSection: 'series/tendencias/semana' });
+      }
+      const featured = list.filter(m => typeof m.featuredRank === 'number' && m.featuredRank > 0)
+        .sort((a, b) => a.featuredRank - b.featuredRank).slice(0, 20);
+      const cartela = featured.length ? featured : list.filter(m => m.type !== 'series').slice(0, 20);
+      if (cartela.length) {
+        rows.push({ id: 'ps:tab_trending_featured', title: '⭐ Cartelera Estelar Edwin', items: cartela });
+      }
+      return rows;
+    }
+
+    if (genre === '2026' || genre === 'estrenos') {
+      if (genre === 'estrenos' && liveFeed && Array.isArray(liveFeed.premierMovies) && liveFeed.premierMovies.length >= 2) {
+        rows.push({ id: 'ps:tab_estrenos_live', title: '🎬 Estrenos recientes en vivo', items: liveFeed.premierMovies, browseSection: 'peliculas/estrenos' });
+      }
+      const y2026 = list.filter(m => m.year >= 2026 && m.type !== 'series');
       const hd2026 = y2026.filter(m => (m.quality || '').toUpperCase() === 'HD');
       const acc2026 = y2026.filter(m => (m.genres || []).indexOf('accion') >= 0);
       const ter2026 = y2026.filter(m => (m.genres || []).indexOf('terror') >= 0 || (m.genres || []).indexOf('suspenso') >= 0);
@@ -2307,6 +2362,9 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     if (genre === 'series') {
       if (liveFeed && Array.isArray(liveFeed.episodes) && liveFeed.episodes.length >= 2) {
         rows.push({ id: 'ps:latest_eps', title: '🆕 Últimos episodios estrenados (' + liveFeed.episodes.length + ')', items: liveFeed.episodes, browseSection: 'episodios' });
+      }
+      if (liveFeed && Array.isArray(liveFeed.latestSeries) && liveFeed.latestSeries.length >= 2) {
+        rows.push({ id: 'ps:latest_series', title: '🆕 Últimas series agregadas (' + liveFeed.latestSeries.length + ')', items: liveFeed.latestSeries, browseSection: 'series' });
       }
       if (liveFeed && Array.isArray(liveFeed.trendingSeries) && liveFeed.trendingSeries.length >= 2) {
         rows.push({ id: 'ps:trending_series', title: '🔥 Series en tendencia hoy (' + liveFeed.trendingSeries.length + ')', items: liveFeed.trendingSeries, browseSection: 'series/tendencias/semana' });

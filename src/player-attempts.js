@@ -17,9 +17,11 @@ export function attemptsFor(urls, opts) {
     const forceHls = preferHls ||
       url.indexOf('97bf1') >= 0 ||
       url.indexOf('s1q2105') >= 0 ||
+      url.indexOf('virelios') >= 0 ||
+      url.indexOf('streamix') >= 0 ||
       url.indexOf('.woff') >= 0 ||
       url.indexOf('vidara') >= 0 ||
-      /\/hls\/[A-Za-z0-9_-]+\/master\.m3u8\?token=/i.test(url);
+      /\/hls2?\/[A-Za-z0-9_-]+\/master\.m3u8\?token=/i.test(url);
     if (forceHls || !tv) {
       out.push({ url, engine: 'hls' }, { url, engine: 'native' });
     } else {

@@ -1,5 +1,22 @@
 # Cambios
 
+## 1.8.0 (2026-12-06): Rescate Sistémico Anti-502 Multi-Servidor, Barra de Géneros Fluida y Auto-Sincronización Continua
+
+- **Motor Inteligente Auto-Reparable y Auto-Explicativo (`src/engine.js`, `src/ui/detail-screen.js`, `src/ui/show-screen.js`, `src/ui/player.js`, `src/main.js`)**:
+  - Sonda ligera `probePoseidonHealth` que clasifica enlaces directos (`VidHide`/`Vidara`/`StreamWish`) frente a enlaces protegidos externos (`voesx`/`doodstream`/`netu`), y guarda la causa real si un servidor falla.
+  - Explica claramente dentro de la ficha de cada película, episodio y al mantener **OK → Diagnóstico del motor** por qué está en `CAM`, solo `Subtitulado (Inglés)`, o sin servidor directo en TV, y permite re-verificar en vivo al instante.
+  - Al abrir o verificar películas en `CAM` o solo subtituladas, busca automáticamente versiones `HD` y audio `Español Latino`, las promueve y avisa en pantalla.
+- **Rescate Sistémico Anti-502 y Anti-521 Multi-Servidor (`src/resolvers.js`, `src/player-attempts.js`)**:
+  - Sonda de salud también en `Vidara`: si un nodo rotativo (`97bf1.com`, `streamix.so` HTTP 521, timeout) no devuelve `#EXTM3U`, se rechaza sin cachearlo y salta automáticamente a `StreamWish` / `VidHide`.
+  - Cuando un servidor VidHide entrega `hls2` caído (HTTP 502/timeout) junto a `hls3` (sin `hls4` disponible), ahora se descarta al instante en lugar de entregar un enlace roto al reproductor, forzando el salto automático a **Vidara** o **StreamWish** (*Monarch* T1:E7 y episodios afectados).
+  - Deduplicación de peticiones concurrentes en `fetchLiveServers`, soporte `virelios` / `streamix` / `hls2` en `attemptsFor` y bloqueo de guardado de progreso falso (`hasPlayed`) antes de iniciar la reproducción real.
+- **Rediseño Fluido de Películas Edwin (`src/ui/poseidon-screen.js`, `src/poseidon.js`, `src/styles.css`)**:
+  - Barra horizontal centrada estilo Netflix / Apple TV+ con degradados laterales, vista previa instantánea al desplazarse con `◀ ▶`, pestañas limpias (`Inicio`, `Últimas`, `Tendencias`, `Estrenos`, `Series` y géneros) y menú único **Explorar todo**.
+- **Actualización Continua en Vivo (`src/poseidon.js`, `src/main.js`)**:
+  - Nuevas filas y pestañas con **Últimas series agregadas** (`/series` + portada), sondeo cada 45 min y auto-sincronización silenciosa al encender o volver a la app.
+- **Filtro Automático Pre-Publicación (`scripts/verify-live.mjs`, `package.json`)**:
+  - Scripts `npm run verify` (tests + build + verificación ES5) y `npm run verify:live` para comprobar reproducción real `#EXTM3U`, audio fiel y feeds en vivo antes de publicar.
+
 ## 1.7.0 (2026-12-06): UX Premium de Series, Audio 100% Fiel, Últimas/Tendencias/Estrenos en Vivo y Auto-Upgrade CAM → HD
 
 - **Filas y Pestañas en Vivo desde Portada (`src/poseidon.js`, `src/main.js`, `src/ui/poseidon-screen.js`)**:

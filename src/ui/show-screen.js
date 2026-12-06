@@ -7,7 +7,7 @@ import { formatTime, formatDuration, ratingLabel, formatLanguagesSummary } from 
 import { getProgress, isWatched, lastEpisodeOf, isFavorite, toggleFavorite } from '../store.js';
 import { loadSeasons } from '../pluto.js';
 import { loadPoseidonSeasons, refreshPoseidonSeriesSeasons } from '../poseidon.js';
-import { probePoseidonLanguages } from '../resolvers.js';
+import { inspectMediaStatus, inspectEpisodeLive } from '../engine.js';
 
 export function createShowScreen(app) {
   const bg = h('div', { class: 'detail-bg' });
@@ -17,6 +17,7 @@ export function createShowScreen(app) {
   const summary = h('p', { class: 'show-summary' });
   const actions = h('div', { class: 'actions' });
   const seasonsEl = h('div', { class: 'show-seasons-bar', 'data-scroll': 'x', 'data-scroll-pad': '60' });
+  const epEngineNote = h('div', { class: 'show-engine-note' });
   const episodesEl = h('div', { class: 'show-episodes' });
   const episodesScroll = h('div', { class: 'show-episodes-scroll', 'data-scroll': 'y', 'data-scroll-pad': '16' }, episodesEl);
   const status = h('div', { class: 'show-status' });
@@ -24,6 +25,7 @@ export function createShowScreen(app) {
     bg, h('div', { class: 'detail-shade' }),
     h('div', { class: 'show-top' }, [poster, h('div', { class: 'show-info' }, [title, tags, summary, actions])]),
     seasonsEl,
+    epEngineNote,
     episodesScroll,
     status
   ]);
@@ -120,12 +122,28 @@ export function createShowScreen(app) {
   }
 
   function buildEpMeta(ep, p, done) {
+    const st = series && series.src === 'poseidon' ? inspectMediaStatus(ep) : null;
+    const warnBit = st && st.totalCount > 0 && st.directCount === 0 ? '⚠ Sin enlace directo' : '';
     return [
       formatDuration(ep.runtime),
       ep.quality ? ep.quality.toUpperCase() : '',
       formatLanguagesSummary(ep.languages),
+      warnBit,
       done ? '✓ Visto' : p ? 'Vas en ' + formatTime(p.t) : ''
     ].filter(Boolean).join('  ·  ');
+  }
+
+  function updateEpEngineNote(ep) {
+    if (!series || series.src !== 'poseidon' || !ep) {
+      epEngineNote.style.display = 'none';
+      epEngineNote.textContent = '';
+      epEngineNote.className = 'show-engine-note';
+      return;
+    }
+    const st = inspectMediaStatus(ep);
+    epEngineNote.style.display = '';
+    epEngineNote.className = 'show-engine-note ' + st.tone;
+    epEngineNote.textContent = 'T' + ep.season + ':E' + ep.number + '  ·  ' + st.headline + ' — ' + st.reason;
   }
 
   function probeEpisodeMeta(row) {
@@ -136,13 +154,10 @@ export function createShowScreen(app) {
     const myProbe = ++epProbeToken;
     epProbeTimer = setTimeout(() => {
       if (myProbe !== epProbeToken || myLoad !== token || !el.classList.contains('active')) return;
-      probePoseidonLanguages(ep.slug, 4500).then(res => {
+      inspectEpisodeLive(ep).then(() => {
         if (myProbe !== epProbeToken || myLoad !== token || !el.classList.contains('active')) return;
-        ep._langsProbed = true;
-        if (!res) return;
-        if (Array.isArray(res.languages) && res.languages.length) ep.languages = res.languages;
-        if (res.quality) ep.quality = res.quality;
         if (row._metaEl) row._metaEl.textContent = buildEpMeta(ep, getProgress(ep.key), isWatched(ep.key));
+        if (getFocused() === row) updateEpEngineNote(ep);
       }).catch(() => {});
     }, 450);
   }
@@ -324,6 +339,7 @@ export function createShowScreen(app) {
       clear(actions);
       clear(seasonsEl);
       clear(episodesEl);
+      updateEpEngineNote(null);
       screen.lastFocus = null;
       load();
     },
@@ -382,7 +398,10 @@ export function createShowScreen(app) {
       }
       clearTimeout(seasonTimer);
       if (episodesEl.contains(elFocused)) {
-        if (elFocused._item) seasonLastEp[current] = elFocused._item.key;
+        if (elFocused._item) {
+          seasonLastEp[current] = elFocused._item.key;
+          updateEpEngineNote(elFocused._item);
+        }
         loadVisibleImages(el);
         probeEpisodeMeta(elFocused);
       }

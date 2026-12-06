@@ -8,6 +8,7 @@ import { recordPlayback, isDead, learnFrom } from '../smart.js';
 import { nowNext } from '../epg.js';
 import { refreshPoseidonUrls, isResolvableServer } from '../resolvers.js';
 import { attemptsFor } from '../player-attempts.js';
+import { inspectMediaStatus } from '../engine.js';
 
 export { attemptsFor };
 
@@ -74,6 +75,7 @@ export function createPlayer(app) {
   let startAt = 0;
   let recoveryTried = false;
   let recovering = false;
+  let hasPlayed = false;
   let subtitlesOn = true;
   // Momento en que empezó a verse el contenido actual (para aprender gustos por tiempo visto).
   let watchedSince = 0;
@@ -155,11 +157,16 @@ export function createPlayer(app) {
     teardown();
     setState('error');
     const isEp = mode === 'movie' && item && item.type === 'episode';
-    errorBox.textContent = mode === 'movie'
-      ? (isEp
-        ? 'No se pudo reproducir este episodio ahora. Prueba otro episodio o intenta más tarde.'
-        : 'No se pudo reproducir esta película ahora. Prueba más tarde o elige otra.')
-      : 'Este canal no está disponible ahora (la emisora lo cambió o lo limita por país). Usa ▲ ▼ para probar otro.';
+    if (mode === 'movie' && item && item.src === 'poseidon') {
+      const diag = inspectMediaStatus(item);
+      errorBox.textContent = (isEp ? 'No se pudo reproducir este episodio: ' : 'No se pudo reproducir esta película: ') + diag.reason;
+    } else {
+      errorBox.textContent = mode === 'movie'
+        ? (isEp
+          ? 'No se pudo reproducir este episodio ahora. Prueba otro episodio o intenta más tarde.'
+          : 'No se pudo reproducir esta película ahora. Prueba más tarde o elige otra.')
+        : 'Este canal no está disponible ahora (la emisora lo cambió o lo limita por país). Usa ▲ ▼ para probar otro.';
+    }
     showOsd(true);
   }
 
@@ -268,6 +275,7 @@ export function createPlayer(app) {
   }
 
   video.addEventListener('playing', () => {
+    hasPlayed = true;
     if (!watchedSince) watchedSince = Date.now();
     clearTimeout(watchdog);
     clearTimeout(stallTimer);
@@ -392,13 +400,13 @@ export function createPlayer(app) {
 
   // Guarda la posición para "Continuar viendo" (también se llama al pausar, salir o apagar la TV).
   function persist() {
-    if (mode !== 'movie' || !item || !video.currentTime) return;
+    if (mode !== 'movie' || !item || !hasPlayed || !video.currentTime || el.classList.contains('error')) return;
     lastSave = Date.now();
     saveProgress(item, video.currentTime, duration());
   }
 
   function seekBy(dir, step) {
-    if (mode !== 'movie' || el.classList.contains('error')) return;
+    if (mode !== 'movie' || el.classList.contains('error') || !hasPlayed) return;
     if (seekTarget == null) { seekTarget = video.currentTime; seekPresses = 0; }
     seekPresses++;
     const s = step || (seekPresses > 8 ? 60 : seekPresses > 3 ? 30 : 10);
@@ -524,6 +532,7 @@ export function createPlayer(app) {
     startAt = (opts && opts.startAt) || 0;
     recoveryTried = false;
     recovering = false;
+    hasPlayed = false;
     attempts = buildAttempts(item._urls || item.urls || []);
     attempt = 0;
     open = true;

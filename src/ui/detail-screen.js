@@ -5,8 +5,8 @@ import { focus, getFocused } from './focus.js';
 import { itemTags, formatTime, formatAudioLabel } from './format.js';
 import { getProgress, isFavorite, toggleFavorite } from '../store.js';
 import { resolveMovie } from '../vod.js';
-import { hasPoseidonSource, getPoseidonMoviesSync, searchPoseidonLive, syncPoseidonCatalogItem } from '../poseidon.js';
-import { fetchLiveServers } from '../resolvers.js';
+import { hasPoseidonSource, getPoseidonMoviesSync, searchPoseidonLive } from '../poseidon.js';
+import { inspectMediaStatus, healPoseidonItem } from '../engine.js';
 
 export function createDetailScreen(app) {
   const bg = h('div', { class: 'detail-bg' });
@@ -17,9 +17,10 @@ export function createDetailScreen(app) {
   const progressBar = h('div', { class: 'progress big' }, h('div', { class: 'progress-fill' }));
   const progressText = h('div', { class: 'detail-progress-text' });
   const actions = h('div', { class: 'actions' });
+  const engineNote = h('div', { class: 'engine-note' });
   const el = h('section', { class: 'screen detail-screen' }, [
     bg, h('div', { class: 'detail-shade' }),
-    h('div', { class: 'detail-body' }, [poster, h('div', { class: 'detail-info' }, [title, tags, progressBar, progressText, actions, desc])])
+    h('div', { class: 'detail-body' }, [poster, h('div', { class: 'detail-info' }, [title, tags, progressBar, progressText, actions, engineNote, desc])])
   ]);
 
   let movie = null;
@@ -52,6 +53,19 @@ export function createDetailScreen(app) {
   function renderTags() {
     clear(tags);
     itemTags(movie).forEach(t => tags.appendChild(h('span', { class: 'tag', text: t })));
+  }
+
+  function renderEngineNote() {
+    if (!movie || movie.src !== 'poseidon') {
+      engineNote.style.display = 'none';
+      engineNote.textContent = '';
+      engineNote.className = 'engine-note';
+      return;
+    }
+    const st = inspectMediaStatus(movie);
+    engineNote.style.display = '';
+    engineNote.className = 'engine-note ' + st.tone;
+    engineNote.textContent = st.headline + '  ·  ' + st.reason;
   }
 
   function preserveFocusAndRender() {
@@ -157,34 +171,20 @@ export function createDetailScreen(app) {
   }
 
   function refreshPoseidonLive(selected, my) {
-    if (!selected || !selected.slug) return;
-    if (selected._liveCheckedAt && Date.now() - selected._liveCheckedAt < 10 * 60 * 1000) return;
-    const langsNow = getAvailableLangs();
-    const prevLangsKey = langsNow.join(',');
-    const wasCam = (selected.quality || '').toUpperCase() === 'CAM';
-    const needsUpgrade = langsNow.length === 0 || wasCam || langsNow.indexOf('latino') < 0;
-    if (!needsUpgrade) return;
-    fetchLiveServers(selected.slug, 5500).then(fresh => {
+    healPoseidonItem(selected).then(res => {
       if (my !== token || movie !== selected) return;
-      selected._liveCheckedAt = Date.now();
-      if (!fresh || typeof fresh !== 'object') return;
-      const freshKeys = Object.keys(fresh).filter(k => Array.isArray(fresh[k]) && fresh[k].length > 0);
-      if (!freshKeys.length) return;
-      const merged = Object.assign({}, selected.servers || {});
-      freshKeys.forEach(k => { merged[k] = fresh[k]; });
-      selected.servers = merged;
-      const syncRes = syncPoseidonCatalogItem(selected);
       const mergedLangs = getAvailableLangs();
-      if (!userPickedLang) {
-        selectedLang = mergedLangs.indexOf('latino') >= 0 ? 'latino' : (mergedLangs[0] || selectedLang);
+      if (!userPickedLang && mergedLangs.length) {
+        selectedLang = mergedLangs.indexOf('latino') >= 0 ? 'latino' : mergedLangs[0];
       }
-      if (syncRes.upgradedToHd || syncRes.changed || mergedLangs.join(',') !== prevLangsKey) {
-        app.markDirty();
-      }
-      if (wasCam && (selected.quality || '').toUpperCase() === 'HD') {
-        app.toast('Calidad actualizada automáticamente a HD', 4000);
+      if (res.changed) app.markDirty();
+      if (res.upgradedToHd) {
+        app.toast('✨ El motor actualizó esta película automáticamente a HD', 4200);
+      } else if (res.upgradedToLatino) {
+        app.toast('✨ El motor encontró audio Español Latino disponible', 4200);
       }
       renderTags();
+      renderEngineNote();
       preserveFocusAndRender();
     }).catch(() => {});
   }
@@ -210,6 +210,7 @@ export function createDetailScreen(app) {
       title.textContent = movie.name;
       renderTags();
       renderActions();
+      renderEngineNote();
       // Poseidon: catálogo de estrenos HD con sinopsis precargada.
       if (movie.src === 'tmdb') {
         desc.textContent = movie.overview || 'Ficha informativa de TMDB. Comprobando disponibilidad en Películas Edwin…';
@@ -250,6 +251,7 @@ export function createDetailScreen(app) {
       if (movie) {
         renderTags();
         renderActions();
+        renderEngineNote();
       }
     },
     firstFocus() {

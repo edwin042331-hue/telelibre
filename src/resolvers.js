@@ -212,7 +212,7 @@ export function checkStreamHealth(url, timeoutMs) {
     .catch(() => false);
 }
 
-/** Resuelve stream de Vidara (HLS .m3u8 maestro) */
+/** Resuelve stream de Vidara (HLS .m3u8 maestro) validando que el CDN esté sano */
 export function resolveVidara(filecode, timeoutMs) {
   const now = Date.now();
   if (cache[filecode] && cache[filecode].expiresAt > now) {
@@ -225,9 +225,12 @@ export function resolveVidara(filecode, timeoutMs) {
   }, null, timeoutMs || 6000).then(res => {
     const stream = res && res.streaming_url;
     if (!stream) throw new Error('Vidara: No se encontró URL de stream');
-    // Token dura ~8h -> cache de 4 horas
-    cache[filecode] = { streamUrl: stream, expiresAt: now + 4 * 3600 * 1000 };
-    return stream;
+    return probeHlsMaster(stream, 2600).then(ok => {
+      if (!ok) throw new Error('Vidara: CDN sin respuesta');
+      // Token dura ~8h -> cache de 4 horas solo si el CDN respondió #EXTM3U
+      cache[filecode] = { streamUrl: stream, expiresAt: Date.now() + 4 * 3600 * 1000 };
+      return stream;
+    });
   });
 }
 
@@ -236,6 +239,7 @@ const altStreamMap = {};
 function extractPackedHlsCandidates(unpacked, mirrorOrigin) {
   const hls2Match = unpacked.match(/["']hls2["']\s*:\s*["']([^"']+)["']/);
   const hls4Match = unpacked.match(/["']hls4["']\s*:\s*["']([^"']+)["']/);
+  const hasHls3 = /["']hls3["']\s*:\s*["'][^"']+["']/.test(unpacked);
   const fileMatch = unpacked.match(/file["']?\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/);
   const anyM3u8 = unpacked.match(/https?:\/\/[^"'\s]+\.m3u8[^"'\s]*/);
   const hls2 = (hls2Match && hls2Match[1]) || (fileMatch && fileMatch[1]) || (anyM3u8 && anyM3u8[0]) || '';
@@ -245,12 +249,12 @@ function extractPackedHlsCandidates(unpacked, mirrorOrigin) {
   }
   const primary = hls2 || hls4 || '';
   const fallback = (hls4 && hls4 !== primary) ? hls4 : '';
-  return { primary, fallback };
+  return { primary, fallback, hasAltMarker: !!(fallback || hasHls3) };
 }
 
 function probeHlsMaster(url, timeoutMs) {
   if (!url) return Promise.resolve(false);
-  return requestGetText(url, timeoutMs || 2200).then(txt => {
+  return requestGetText(url, timeoutMs || 2400).then(txt => {
     return typeof txt === 'string' && txt.indexOf('#EXTM3U') >= 0;
   }).catch(() => false);
 }
@@ -258,14 +262,21 @@ function probeHlsMaster(url, timeoutMs) {
 function selectBestPackedUrls(unpacked, mirrorOrigin) {
   const cands = extractPackedHlsCandidates(unpacked, mirrorOrigin);
   if (!cands.primary) return Promise.resolve([]);
-  if (!cands.fallback) return Promise.resolve([cands.primary]);
-  return probeHlsMaster(cands.primary, 2200).then(ok => {
+  if (!cands.fallback && !cands.hasAltMarker) return Promise.resolve([cands.primary]);
+  return probeHlsMaster(cands.primary, 2400).then(ok => {
     if (ok) {
-      altStreamMap[cands.primary] = cands.fallback;
-      return [cands.primary, cands.fallback];
+      if (cands.fallback) {
+        altStreamMap[cands.primary] = cands.fallback;
+        return [cands.primary, cands.fallback];
+      }
+      return [cands.primary];
     }
-    altStreamMap[cands.fallback] = cands.primary;
-    return [cands.fallback, cands.primary];
+    if (cands.fallback) {
+      altStreamMap[cands.fallback] = cands.primary;
+      return [cands.fallback, cands.primary];
+    }
+    // hls2 devolvió 502/timeout y no hay hls4: rechazar este locker para pasar al siguiente servidor.
+    return [];
   });
 }
 
@@ -538,8 +549,13 @@ function syncItemMetaFromServers(target, sMap) {
   if (hasHd) target.quality = 'HD';
 }
 
-/** Sondea en una sola petición qué idiomas y calidades existen en PoseidonHD sin tocar player.php */
-export function probePoseidonLanguages(slug, timeoutMs) {
+function isDirectCyberlockerName(name) {
+  const clean = String(name || '').toLowerCase();
+  return clean === 'vidara' || clean === 'streamwish' || isVidHideHost(clean);
+}
+
+/** Sonda completa en una sola petición: idiomas, calidad y enlaces directos vs protegidos sin tocar player.php */
+export function probePoseidonHealth(slug, timeoutMs) {
   const parsed = normalizePoseidonSlug(slug);
   if (!parsed) return Promise.resolve(null);
   const url = 'https://www.poseidonhd2.co/' + parsed.cleanPath;
@@ -554,24 +570,46 @@ export function probePoseidonLanguages(slug, timeoutMs) {
       const vids = (mediaObj && mediaObj.videos) || {};
       const langKeys = ['latino', 'spanish', 'english', 'subtitulado'];
       const languages = [];
+      const blockedLockers = [];
+      const byLang = {};
       let hasHd = false;
       let hasCam = false;
+      let totalServers = 0;
+      let directCount = 0;
+
       for (let i = 0; i < langKeys.length; i++) {
         const lk = langKeys[i];
         const list = vids[lk];
         if (!Array.isArray(list) || !list.length) continue;
         const norm = normalizePoseidonLang(lk);
         if (languages.indexOf(norm) < 0) languages.push(norm);
+        if (!byLang[norm]) byLang[norm] = { total: 0, direct: 0, hasHd: false };
         for (let j = 0; j < list.length; j++) {
-          const q = String((list[j] && list[j].quality) || '');
-          if (/(?:HD|1080|720|4K)/i.test(q) && !/CAM/i.test(q)) hasHd = true;
+          const entry = list[j] || {};
+          const locker = String(entry.cyberlocker || 'externo').toLowerCase();
+          const q = String(entry.quality || '');
+          const isHd = /(?:HD|1080|720|4K)/i.test(q) && !/CAM/i.test(q);
+          if (isHd) hasHd = true;
           else if (/CAM|\bTS\b/i.test(q)) hasCam = true;
+          totalServers++;
+          byLang[norm].total++;
+          if (isHd) byLang[norm].hasHd = true;
+          if (isDirectCyberlockerName(locker)) {
+            directCount++;
+            byLang[norm].direct++;
+          } else if (blockedLockers.indexOf(locker) < 0) {
+            blockedLockers.push(locker);
+          }
         }
       }
       return {
         languages,
         quality: hasHd ? 'HD' : (hasCam ? 'CAM' : ''),
-        hasHd
+        hasHd,
+        totalServers,
+        directCount,
+        blockedLockers,
+        byLang
       };
     } catch (e) {
       return null;
@@ -579,12 +617,27 @@ export function probePoseidonLanguages(slug, timeoutMs) {
   }).catch(() => null);
 }
 
+/** Sondea en una sola petición qué idiomas y calidades existen en PoseidonHD sin tocar player.php */
+export function probePoseidonLanguages(slug, timeoutMs) {
+  return probePoseidonHealth(slug, timeoutMs).then(h => {
+    if (!h) return null;
+    return {
+      languages: h.languages,
+      quality: h.quality,
+      hasHd: h.hasHd
+    };
+  });
+}
+
+const inFlightLiveServers = {};
+
 /** Extrae servidores en vivo para películas o episodios encontrados en búsquedas de PoseidonHD */
 export function fetchLiveServers(slug, timeoutMs) {
   const parsed = normalizePoseidonSlug(slug);
   if (!parsed) return Promise.resolve(null);
+  if (inFlightLiveServers[parsed.cleanPath]) return inFlightLiveServers[parsed.cleanPath];
   const url = 'https://www.poseidonhd2.co/' + parsed.cleanPath;
-  return requestGetText(url, timeoutMs || 5000).then(html => {
+  const req = requestGetText(url, timeoutMs || 5000).then(html => {
     if (!html) return null;
     const match = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
     if (!match) return null;
@@ -638,6 +691,9 @@ export function fetchLiveServers(slug, timeoutMs) {
       return null;
     }
   }).catch(() => null);
+  const cleanup = res => { delete inFlightLiveServers[parsed.cleanPath]; return res; };
+  inFlightLiveServers[parsed.cleanPath] = req.then(cleanup, err => { delete inFlightLiveServers[parsed.cleanPath]; throw err; });
+  return inFlightLiveServers[parsed.cleanPath];
 }
 
 /** Indica si un descriptor de servidor tiene un stream resoluble directo en TeleLibre */
@@ -811,7 +867,7 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang) {
       let p = Promise.reject(new Error('Sin servidor inicial'));
       let primaryIndex = -1;
       primaryList.forEach((candidate, i) => {
-        p = p.catch(() => resolveSingleDescriptor(candidate, 3800).then(url => {
+        p = p.catch(() => resolveSingleDescriptor(candidate, 5000).then(url => {
           primaryIndex = i;
           return url;
         }));
@@ -820,6 +876,7 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang) {
       return p.then(primaryUrl => {
         if (typeof movieOrServers === 'object') {
           const winner = primaryList[primaryIndex];
+          movieOrServers._lastError = '';
           movieOrServers._actualLang = chosenLang;
           movieOrServers._actualQuality = (winner && typeof winner === 'object' && winner.quality)
             ? String(winner.quality).toUpperCase()
@@ -838,7 +895,7 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang) {
 
         let altP = Promise.reject(new Error('Sin alt'));
         altCandidates.forEach(cand => {
-          altP = altP.catch(() => resolveSingleDescriptor(cand, 2500));
+          altP = altP.catch(() => resolveSingleDescriptor(cand, 4000));
         });
         return altP.then(altUrl => {
           if (altUrl && out.indexOf(altUrl) < 0 && out.length < 3) out.push(altUrl);
@@ -883,6 +940,7 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang) {
         });
         return fallbackP.then(fallbackUrl => {
           if (typeof movieOrServers === 'object') {
+            movieOrServers._lastError = '';
             movieOrServers._actualLang = fbLang;
             movieOrServers._actualQuality = (fbCand && typeof fbCand === 'object' && fbCand.quality)
               ? String(fbCand.quality).toUpperCase()
@@ -895,11 +953,24 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang) {
     }).catch(() => {
       const direct = movieOrServers.stream || movieOrServers.url;
       if (direct) return resolveSingleDescriptor(direct, 4500).then(u => {
-        if (typeof movieOrServers === 'object' && !movieOrServers._actualLang) {
-          movieOrServers._actualLang = (Array.isArray(movieOrServers.languages) && movieOrServers.languages[0]) || normalizePoseidonLang(preferredLang || 'latino');
+        if (typeof movieOrServers === 'object') {
+          movieOrServers._lastError = '';
+          if (!movieOrServers._actualLang) {
+            movieOrServers._actualLang = (Array.isArray(movieOrServers.languages) && movieOrServers.languages[0]) || normalizePoseidonLang(preferredLang || 'latino');
+          }
         }
         return [u];
       });
+      if (typeof movieOrServers === 'object') {
+        const map = movieOrServers.servers && typeof movieOrServers.servers === 'object' ? movieOrServers.servers : {};
+        const entries = Object.keys(map).reduce((acc, k) => acc.concat(Array.isArray(map[k]) ? map[k] : []), []);
+        const resolvable = entries.some(isResolvableServer);
+        movieOrServers._lastError = entries.length > 0 && !resolvable
+          ? 'El proveedor solo tiene enlaces protegidos externos que no abren directo en TV'
+          : (entries.length > 0
+            ? 'Los servidores directos del proveedor no respondieron (caídos o error 502)'
+            : 'Sin enlaces de video disponibles en el proveedor ahora');
+      }
       return Promise.reject(new Error('Ningún servidor respondió'));
     });
   });

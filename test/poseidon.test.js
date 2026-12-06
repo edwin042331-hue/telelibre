@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, refreshPoseidonSeriesSeasons, parsePoseidonHomeMovies, syncPoseidonCatalogItem } from '../src/poseidon.js';
-import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidHide, resolveStreamWish, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer } from '../src/resolvers.js';
+import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer } from '../src/resolvers.js';
+import { inspectMediaStatus, healPoseidonItem } from '../src/engine.js';
 import { attemptsFor } from '../src/player-attempts.js';
 import { normalizeGenres, parseStreamTarget, needsCatalogRefresh, mergeCatalogEntry } from '../scripts/upgrade-poseidon-catalog.mjs';
 import { buildMovieRows } from '../src/vod.js';
@@ -724,4 +725,194 @@ test('Poseidon: parsePoseidonHomeMovies, filas en vivo (Últimas/Tendencias/Estr
   const noDowngrade = syncPoseidonCatalogItem(camItem);
   assert.equal(noDowngrade.upgradedToHd, false);
   assert.equal(camItem.quality, 'HD', 'HD no debe degradarse nunca a CAM');
+});
+
+test('Resolvers: VidHide 502 con hls3 sin hls4 se descarta y failover salta a StreamWish', async () => {
+  const oldFetch = globalThis.fetch;
+  const deadHls2 = 'https://dramiyos-dead.example/hls2/master.m3u8';
+  const deadHls3 = 'https://dead-hls3.example/hls3/master.txt';
+  const swAlive = 'https://cdn-centaurus.example/hls2/master.m3u8';
+  const packedDead = "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\",\"2\":\"3\"}',4,4,'hls2|" + deadHls2 + "|hls3|" + deadHls3 + "'.split('|')))";
+  const packedSw = "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\"}',2,2,'hls2|" + swAlive + "'.split('|')))";
+
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('vidhidepre.com/v/deadvh502')) return { ok: true, text: async () => packedDead };
+    if (u === deadHls2) return { ok: false, status: 502, text: async () => 'Bad Gateway' };
+    if (u.includes('cdnwish.com/e/alive502sw')) return { ok: true, text: async () => packedSw };
+    if (u === swAlive) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
+    throw new Error('Unexpected fetch: ' + u);
+  };
+  try {
+    const ep = {
+      key: 'poseidon:ep:monarch17',
+      type: 'episode',
+      servers: {
+        latino: [
+          { type: 'vidhide', code: 'deadvh502', quality: 'HD' },
+          { type: 'streamwish', code: 'alive502sw', quality: 'HD' }
+        ]
+      }
+    };
+    const urls = await resolvePoseidonUrls(ep, 'latino');
+    assert.deepEqual(urls, [swAlive]);
+    assert.equal(ep._actualLang, 'latino');
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('Poseidon: pestañas latest, trending, estrenos y latestSeries en buildPoseidonRows', () => {
+  const sampleFeed = {
+    latestMovies: [{ key: 'poseidon:m1', type: 'movie', name: 'M1' }, { key: 'poseidon:m2', type: 'movie', name: 'M2' }, { key: 'poseidon:m3', type: 'movie', name: 'M3' }],
+    trendingMovies: [{ key: 'poseidon:t1', type: 'movie', name: 'T1' }, { key: 'poseidon:t2', type: 'movie', name: 'T2' }, { key: 'poseidon:t3', type: 'movie', name: 'T3' }],
+    premierMovies: [{ key: 'poseidon:p1', type: 'movie', name: 'P1' }, { key: 'poseidon:p2', type: 'movie', name: 'P2' }, { key: 'poseidon:p3', type: 'movie', name: 'P3' }],
+    latestSeries: [{ key: 'poseidon:serie:1', type: 'series', name: 'S1' }, { key: 'poseidon:serie:2', type: 'series', name: 'S2' }, { key: 'poseidon:serie:3', type: 'series', name: 'S3' }],
+    episodes: [{ key: 'poseidon:ep:1', type: 'episode', name: 'E1' }, { key: 'poseidon:ep:2', type: 'episode', name: 'E2' }, { key: 'poseidon:ep:3', type: 'episode', name: 'E3' }],
+    trendingSeries: [{ key: 'poseidon:serie:4', type: 'series', name: 'TS1' }, { key: 'poseidon:serie:5', type: 'series', name: 'TS2' }, { key: 'poseidon:serie:6', type: 'series', name: 'TS3' }]
+  };
+
+  const latestRows = buildPoseidonRows(INITIAL_POSEIDON_MOVIES, 'latest', '', [], sampleFeed);
+  assert.deepEqual(latestRows.map(r => r.id), ['ps:tab_latest_movies', 'ps:tab_latest_eps', 'ps:tab_latest_series']);
+
+  const trendingRows = buildPoseidonRows(INITIAL_POSEIDON_MOVIES, 'trending', '', [], sampleFeed);
+  assert.deepEqual(trendingRows.map(r => r.id), ['ps:tab_trending_movies', 'ps:tab_trending_series', 'ps:tab_trending_featured']);
+
+  const estrenosRows = buildPoseidonRows(INITIAL_POSEIDON_MOVIES, 'estrenos', '', [], sampleFeed);
+  assert.equal(estrenosRows[0].id, 'ps:tab_estrenos_live');
+  assert.equal(estrenosRows[1].id, 'ps:y2026_all');
+
+  const seriesRows = buildPoseidonRows(INITIAL_POSEIDON_MOVIES, 'series', '', [], sampleFeed);
+  assert.ok(seriesRows.some(r => r.id === 'ps:latest_series'));
+});
+
+test('Motor inteligente: probePoseidonHealth, inspectMediaStatus y healPoseidonItem explican y curan CAM/subtitulada', async () => {
+  const camDiag = inspectMediaStatus({
+    key: 'poseidon:cam1',
+    type: 'movie',
+    src: 'poseidon',
+    quality: 'CAM',
+    languages: ['latino'],
+    _liveCheckedAt: Date.now(),
+    servers: { latino: [{ type: 'vidhide', code: 'x1', quality: 'CAM' }] }
+  });
+  assert.equal(camDiag.tone, 'info');
+  assert.match(camDiag.headline, /CAM/i);
+  assert.match(camDiag.reason, /HD/i);
+
+  const subOnlyDiag = inspectMediaStatus({
+    key: 'poseidon:ep:rookie7x1',
+    type: 'episode',
+    src: 'poseidon',
+    quality: 'HD',
+    languages: ['english'],
+    servers: { english: [{ type: 'vidhide', code: 'r1', quality: 'HD' }] }
+  });
+  assert.equal(subOnlyDiag.tone, 'info');
+  assert.match(subOnlyDiag.headline, /Subtitulado/i);
+  assert.match(subOnlyDiag.reason, /Latino/i);
+
+  const blockedDiag = inspectMediaStatus({
+    key: 'poseidon:ep:blocked1',
+    type: 'episode',
+    src: 'poseidon',
+    quality: 'HD',
+    languages: ['latino'],
+    servers: {
+      latino: [
+        { type: 'voe', url: 'https://voe.sx/e/abc', cyberlocker: 'voesx' },
+        { type: 'dood', url: 'https://doodstream.com/e/xyz', cyberlocker: 'doodstream' }
+      ]
+    }
+  });
+  assert.equal(blockedDiag.tone, 'warn');
+  assert.equal(blockedDiag.directCount, 0);
+  assert.match(blockedDiag.headline, /Sin servidor directo/i);
+  assert.match(blockedDiag.reason, /voesx|doodstream/i);
+
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.endsWith('/pelicula/999/pelicula-cam')) {
+      return {
+        ok: true,
+        text: async () => '<script id="__NEXT_DATA__">' + JSON.stringify({
+          props: { pageProps: { thisMovie: { videos: {
+            latino: [
+              { cyberlocker: 'vidhide', quality: 'HD', result: 'https://player.poseidonhd2.co/player.php?h=lat_hd' },
+              { cyberlocker: 'netu', quality: 'HD', result: 'https://player.poseidonhd2.co/player.php?h=netu1' }
+            ]
+          } } } }
+        }) + '</script>'
+      };
+    }
+    if (u.endsWith('h=lat_hd')) return { ok: true, text: async () => 'var url = "https://vidhidepre.com/v/hdlat999";' };
+    if (u.endsWith('h=netu1')) return { ok: true, text: async () => 'var url = "https://waaw.to/e/netu1";' };
+    throw new Error('Unexpected fetch: ' + u);
+  };
+  try {
+    const health = await probePoseidonHealth('movies/999/pelicula-cam');
+    assert.equal(health.hasHd, true);
+    assert.equal(health.directCount, 1);
+    assert.deepEqual(health.blockedLockers, ['netu']);
+
+    const camMovie = {
+      key: 'poseidon:999',
+      type: 'movie',
+      src: 'poseidon',
+      name: 'Película Curada',
+      slug: 'movies/999/pelicula-cam',
+      quality: 'CAM',
+      languages: ['english'],
+      servers: { english: [{ type: 'dood', url: 'https://doodstream.com/e/oldcam', quality: 'CAM' }] }
+    };
+    const healed = await healPoseidonItem(camMovie);
+    assert.equal(healed.upgradedToHd, true);
+    assert.equal(healed.upgradedToLatino, true);
+    assert.equal(camMovie.quality, 'HD');
+    assert.equal(healed.status.tone, 'ok');
+    assert.match(healed.status.headline, /Actualizada a HD/i);
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('Resolvers: Vidara con nodo 521/caído no se cachea y salta automáticamente a StreamWish', async () => {
+  const oldFetch = globalThis.fetch;
+  const deadVidaraStream = 'https://streamix.so/hls2/dead521/master.m3u8?token=bad';
+  const swAlive = 'https://cdn-alive.example/hls2/master.m3u8';
+  const packedSw = "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\"}',2,2,'hls2|" + swAlive + "'.split('|')))";
+  let vidaraCalls = 0;
+
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('vidara.to/api/stream')) {
+      vidaraCalls++;
+      return { ok: true, status: 200, json: async () => ({ streaming_url: deadVidaraStream }) };
+    }
+    if (u === deadVidaraStream) return { ok: false, status: 521, text: async () => 'Origin Down' };
+    if (u.includes('cdnwish.com/e/swfallback521')) return { ok: true, status: 200, text: async () => packedSw };
+    if (u === swAlive) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
+    throw new Error('Unexpected fetch: ' + u);
+  };
+  try {
+    const movie = {
+      key: 'poseidon:521test',
+      type: 'movie',
+      servers: {
+        latino: [
+          { type: 'vidara', code: 'vidara521dead', quality: 'HD' },
+          { type: 'streamwish', code: 'swfallback521', quality: 'HD' }
+        ]
+      }
+    };
+    const urls = await resolvePoseidonUrls(movie, 'latino');
+    assert.deepEqual(urls, [swAlive]);
+    assert.equal(movie._actualLang, 'latino');
+    assert.equal(vidaraCalls, 1);
+    await assert.rejects(resolveVidara('vidara521dead'));
+    assert.equal(vidaraCalls, 2, 'Un nodo Vidara con error 521 no debe quedar en caché');
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
 });

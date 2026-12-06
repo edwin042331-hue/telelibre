@@ -26,7 +26,8 @@ export function createPoseidonScreen(app) {
     h('div', { class: 'hero-text' }, [heroKicker, heroTitle, heroTags, heroHint])
   ]);
 
-  const genreBar = h('div', { class: 'genre-bar', 'data-scroll': 'x' });
+  const genreBar = h('div', { class: 'genre-bar' });
+  const genreBarWrap = h('div', { class: 'genre-bar-wrap' }, genreBar);
   const rowsEl = h('div', { class: 'rows', 'data-scroll': 'y', 'data-scroll-pad': '0' });
   const empty = h('div', { class: 'empty', text: 'Cargando Películas Edwin…' });
 
@@ -59,7 +60,7 @@ export function createPoseidonScreen(app) {
 
   const el = h('section', { class: 'screen rows-screen poseidon-screen' }, [
     hero,
-    genreBar,
+    genreBarWrap,
     rowsEl,
     empty,
     searchModal
@@ -69,10 +70,48 @@ export function createPoseidonScreen(app) {
   let searchQuery = '';
   let liveResults = [];
   let liveSearchTimer = null;
+  let genrePreviewTimer = null;
   let heroTimer = null;
   let heroKey = null;
   let searchKeyboard = null;
   let tmdbSections = [];
+
+  function centerPill(pill) {
+    if (!pill || !genreBar.contains(pill)) return;
+    const target = pill.offsetLeft - Math.round((genreBar.clientWidth - pill.offsetWidth) / 2);
+    const maxScroll = Math.max(0, genreBar.scrollWidth - genreBar.clientWidth);
+    genreBar.scrollLeft = Math.max(0, Math.min(maxScroll, target));
+  }
+
+  function updateActivePillClasses() {
+    const pills = toArray(genreBar.querySelectorAll('.genre-pill[data-genre]'));
+    for (let i = 0; i < pills.length; i++) {
+      const p = pills[i];
+      p.classList.toggle('active', !searchQuery && p.getAttribute('data-genre') === activeGenre);
+    }
+    const searchPill = genreBar.querySelector('.genre-search span');
+    if (searchPill) searchPill.textContent = searchQuery ? 'Buscar: "' + searchQuery + '"' : 'Buscar';
+  }
+
+  function openExploreMenu() {
+    const items = [
+      { label: '🆕 Últimos episodios estrenados', icon: 'live', action: () => app.openPoseidonBrowse('episodios', '🆕 Últimos episodios estrenados') },
+      { label: '🎬 Todas las películas (800+ págs)', icon: 'movie', action: () => app.openPoseidonBrowse('peliculas', '🎬 Todas las películas') },
+      { label: '🔥 Películas en tendencia semanal', icon: 'movie', action: () => app.openPoseidonBrowse('peliculas/tendencias/semana', '🔥 Películas en tendencia') },
+      { label: '⭐ Estrenos recientes', icon: 'movie', action: () => app.openPoseidonBrowse('peliculas/estrenos', '⭐ Estrenos recientes') },
+      { label: '📺 Todas las series', icon: 'series', action: () => app.openPoseidonBrowse('series', '📺 Todas las series') },
+      { label: '📈 Series en tendencia semanal', icon: 'series', action: () => app.openPoseidonBrowse('series/tendencias/semana', '📈 Series en tendencia') },
+      { label: '🎌 Anime y animación', icon: 'anime', action: () => app.openPoseidonBrowse('genero/animacion', '🎌 Anime y animación') }
+    ];
+    tmdbSections.forEach(entry => {
+      items.push({ label: '🌐 ' + entry.title, icon: 'globe', action: () => app.openTmdbBrowse(entry.id, entry.title) });
+    });
+    app.menu.open({
+      title: 'Explorar catálogos completos',
+      subtitle: 'Navega páginas completas en vivo desde PoseidonHD y TMDB',
+      items
+    });
+  }
 
   function doLiveSearch(q) {
     clearTimeout(liveSearchTimer);
@@ -246,26 +285,6 @@ export function createPoseidonScreen(app) {
     searchPill._onEnter = openSearchModal;
     genreBar.appendChild(searchPill);
 
-    [
-      ['peliculas', '🆕 Últimas películas'],
-      ['peliculas/tendencias/semana', '🔥 Tendencias'],
-      ['peliculas/estrenos', '🎬 Estrenos'],
-      ['episodios', '🆕 Últimos episodios'],
-      ['series/tendencias/semana', '📈 Series en tendencia'],
-      ['series', '📺 Todas las series'],
-      ['genero/animacion', '🎌 Anime y animación']
-    ].forEach(entry => {
-      const pill = h('div', { class: 'genre-pill focusable', tabindex: '-1' }, h('span', { text: entry[1] }));
-      pill._onEnter = () => app.openPoseidonBrowse(entry[0], entry[1]);
-      genreBar.appendChild(pill);
-    });
-
-    tmdbSections.forEach(entry => {
-      const pill = h('div', { class: 'genre-pill focusable', tabindex: '-1' }, h('span', { text: entry.title }));
-      pill._onEnter = () => app.openTmdbBrowse(entry.id, entry.title);
-      genreBar.appendChild(pill);
-    });
-
     EDWIN_GENRES.forEach(g => {
       const isActive = (g.id === activeGenre && !searchQuery);
       const pill = h('div', {
@@ -277,16 +296,62 @@ export function createPoseidonScreen(app) {
       ]);
 
       pill._onEnter = () => {
-        searchQuery = '';
-        activeGenre = g.id;
-        buildGenrePills();
-        render();
+        clearTimeout(genrePreviewTimer);
+        if (searchQuery || activeGenre !== g.id) {
+          searchQuery = '';
+          activeGenre = g.id;
+          updateActivePillClasses();
+          renderRowsOnly(false);
+        }
         const firstCard = rowsEl.querySelector('.focusable');
         if (firstCard) focus(firstCard);
       };
 
       genreBar.appendChild(pill);
     });
+
+    const explorePill = h('div', { class: 'genre-pill genre-explore focusable', tabindex: '-1' }, [
+      icon('globe'),
+      h('span', { text: 'Explorar todo' })
+    ]);
+    explorePill._onEnter = openExploreMenu;
+    genreBar.appendChild(explorePill);
+  }
+
+  function renderRowsOnly(restoreRowFocus) {
+    const prev = restoreRowFocus ? screen.lastFocus : null;
+    const prevRow = prev && !genreBar.contains(prev) && prev._row ? prev._row.id : null;
+    const prevKey = prev && !genreBar.contains(prev) && prev._item ? prev._item.key : null;
+
+    const rows = buildPoseidonRows(getPoseidonMoviesSync(), activeGenre, searchQuery, liveResults, {
+      latestMovies: app.data.liveLatestMovies,
+      trendingMovies: app.data.liveTrendingMovies,
+      premierMovies: app.data.livePremierMovies,
+      latestSeries: app.data.liveLatestSeries,
+      episodes: app.data.liveEpisodes,
+      trendingSeries: app.data.liveTrendingSeries
+    });
+    clear(rowsEl);
+    rowsEl.scrollTop = 0;
+    rows.forEach(r => rowsEl.appendChild(renderRow(r)));
+    el.classList.toggle('is-empty', !rows.length);
+    fillAround(rowsEl.firstChild);
+
+    let keptCard = null;
+    if (restoreRowFocus && prevRow) {
+      const rowEl = rowsEl.querySelector('[data-row="' + prevRow + '"]');
+      if (rowEl) {
+        fillAround(rowEl);
+        const cards = toArray(rowEl.querySelectorAll('.focusable'));
+        keptCard = cards.filter(c => c._item && c._item.key === prevKey)[0] || cards[0] || null;
+        if (keptCard) screen.lastFocus = keptCard;
+      }
+    }
+
+    heroKey = null;
+    const first = rows[0] && rows[0].items[0];
+    setHero(keptCard ? keptCard._item : first, keptCard && keptCard._row ? keptCard._row : rows[0]);
+    loadVisibleImages(el);
   }
 
   function render() {
@@ -296,40 +361,17 @@ export function createPoseidonScreen(app) {
     const prevInBar = !!(prev && genreBar.contains(prev));
     const prevGenre = prevInBar ? prev.getAttribute('data-genre') : null;
     const prevBarIdx = prevInBar ? toArray(genreBar.querySelectorAll('.genre-pill.focusable')).indexOf(prev) : -1;
-    const prevRow = !prevInBar && prev && prev._row ? prev._row.id : null;
-    const prevKey = !prevInBar && prev && prev._item ? prev._item.key : null;
 
     buildGenrePills();
-    const rows = buildPoseidonRows(getPoseidonMoviesSync(), activeGenre, searchQuery, liveResults, {
-      latestMovies: app.data.liveLatestMovies,
-      trendingMovies: app.data.liveTrendingMovies,
-      premierMovies: app.data.livePremierMovies,
-      episodes: app.data.liveEpisodes,
-      trendingSeries: app.data.liveTrendingSeries
-    });
-    clear(rowsEl);
-    rows.forEach(r => rowsEl.appendChild(renderRow(r)));
-    el.classList.toggle('is-empty', !rows.length);
-    fillAround(rowsEl.firstChild);
+    renderRowsOnly(true);
 
-    screen.lastFocus = null;
     if (prevInBar) {
       const pills = toArray(genreBar.querySelectorAll('.genre-pill.focusable'));
       screen.lastFocus = (prevGenre && genreBar.querySelector('[data-genre="' + prevGenre + '"]')) ||
         (prevBarIdx >= 0 ? pills[Math.min(prevBarIdx, pills.length - 1)] : null);
-    } else if (prevRow) {
-      const rowEl = rowsEl.querySelector('[data-row="' + prevRow + '"]');
-      if (rowEl) {
-        fillAround(rowEl);
-        const cards = toArray(rowEl.querySelectorAll('.focusable'));
-        screen.lastFocus = cards.filter(c => c._item && c._item.key === prevKey)[0] || cards[0] || null;
-      }
+      if (screen.lastFocus) centerPill(screen.lastFocus);
     }
 
-    heroKey = null;
-    const first = rows[0] && rows[0].items[0];
-    const kept = screen.lastFocus && screen.lastFocus._item ? screen.lastFocus : null;
-    setHero(kept ? kept._item : first, kept && kept._row ? kept._row : rows[0]);
     if (keepLiveFocus) {
       const restore = screen.lastFocus || screen.firstFocus();
       if (restore) focus(restore);
@@ -349,13 +391,7 @@ export function createPoseidonScreen(app) {
       if (!tmdbSections.length) loadTmdbManifest().then(manifest => {
         if (!manifest) return;
         const available = TMDB_SECTIONS.filter(entry => manifest.sections[entry.id] && manifest.sections[entry.id].pages > 0);
-        if (!available.length || tmdbSections.length) return;
-        tmdbSections = available;
-        const current = getFocused();
-        const wasInBar = current && genreBar.contains(current);
-        const selectedGenre = wasInBar && current.getAttribute('data-genre');
-        buildGenrePills();
-        if (wasInBar) focus(selectedGenre ? genreBar.querySelector('[data-genre="' + selectedGenre + '"]') : genreBar.querySelector('.genre-search'));
+        if (available.length && !tmdbSections.length) tmdbSections = available;
       });
     },
     refresh() {
@@ -378,6 +414,14 @@ export function createPoseidonScreen(app) {
           return toArray(genreBar.querySelectorAll('.genre-pill.focusable'));
         }
         if (dir === 'down') {
+          const gId = current.getAttribute('data-genre');
+          if (gId && (gId !== activeGenre || searchQuery)) {
+            clearTimeout(genrePreviewTimer);
+            searchQuery = '';
+            activeGenre = gId;
+            updateActivePillClasses();
+            renderRowsOnly(false);
+          }
           const firstRow = rowsEl.firstChild;
           if (firstRow) {
             fillAround(firstRow);
@@ -419,12 +463,21 @@ export function createPoseidonScreen(app) {
     },
     onFocus(elFocused) {
       if (genreBar.contains(elFocused)) {
-        // Asegurar que la píldora enfocada quede centrada en pantalla
-        if (typeof elFocused.scrollIntoView === 'function') {
-          try { elFocused.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' }); } catch (e) {}
+        centerPill(elFocused);
+        const gId = elFocused.getAttribute('data-genre');
+        if (gId && (gId !== activeGenre || searchQuery)) {
+          clearTimeout(genrePreviewTimer);
+          genrePreviewTimer = setTimeout(() => {
+            if (!el.classList.contains('active')) return;
+            searchQuery = '';
+            activeGenre = gId;
+            updateActivePillClasses();
+            renderRowsOnly(false);
+          }, 180);
         }
         return;
       }
+      clearTimeout(genrePreviewTimer);
 
       const rowEl = closest(elFocused, '.row');
       if (rowEl) {

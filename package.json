@@ -1,6 +1,6 @@
 {
   "name": "telelibre",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "private": true,
   "description": "TeleLibre: TV gratis y legal estilo streaming para Samsung (Tizen) y LG (webOS)",
   "type": "module",
@@ -13,7 +13,9 @@
     "package:webos": "vite build && node scripts/package-webos.mjs",
     "package:tizen": "vite build && node scripts/package-tizen.mjs",
     "package": "vite build && node scripts/package-webos.mjs && node scripts/package-tizen.mjs",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "verify": "npm test && npm run build && node scripts/check-es5.mjs",
+    "verify:live": "node scripts/verify-live.mjs"
   },
   "dependencies": {
     "hls.js": "1.7.3"
