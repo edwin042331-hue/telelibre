@@ -250,3 +250,72 @@ test('streaming adaptativo: buildHlsConfig ajusta buffers y bitrate según TV li
     { url: u2, engine: 'native' }
   ]);
 });
+
+test('OTA Samsung/LG: valida ruta, descarga segura, huella SHA-256 y limpieza', async () => {
+  const { createHash } = await import('node:crypto');
+  const { validateOtaEntry, downloadAndStageOta, clearOtaUpdate } = await import('../src/remote.js');
+
+  assert.equal(validateOtaEntry('assets/index-legacy-AbC123_-.js'), true);
+  assert.equal(validateOtaEntry('https://evil.com/x.js'), false);
+  assert.equal(validateOtaEntry('../index.js'), false);
+  assert.equal(validateOtaEntry('assets/index.html'), false);
+  assert.equal(validateOtaEntry(''), false);
+
+  const bigJs = 'System.register([],function(){return{execute:function(){}}});//' + 'x'.repeat(60000);
+  const sha = createHash('sha256').update(bigJs, 'utf8').digest('hex');
+
+  globalThis.window = { location: { protocol: 'file:', hostname: '' } };
+  const oldFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async u => {
+      if (String(u).includes('version.json')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ version: '1.11.0', build: 200, entry: 'assets/index-legacy-AbC123_-.js', entrySha256: sha }) };
+      }
+      if (String(u).includes('assets/index-legacy-AbC123_-.js')) {
+        return { ok: true, status: 200, text: async () => bigJs };
+      }
+      throw new Error('Unexpected fetch: ' + u);
+    };
+
+    clearOtaUpdate();
+    const res = await downloadAndStageOta('1.10.0', 100);
+    assert.equal(res.version, '1.11.0');
+    assert.equal(res.entry, 'assets/index-legacy-AbC123_-.js');
+    const staged = JSON.parse(globalThis.localStorage.getItem('telelibre:ota'));
+    assert.equal(staged.version, '1.11.0');
+    assert.equal(staged.build, 200);
+    assert.equal(staged.entry, 'assets/index-legacy-AbC123_-.js');
+    assert.equal(staged.sha256, sha);
+    assert.equal(globalThis.localStorage.getItem('telelibre:ota:justUpdated'), '1');
+    assert.equal(globalThis.localStorage.getItem('telelibre:ota:fails'), '0');
+
+    clearOtaUpdate();
+    assert.equal(globalThis.localStorage.getItem('telelibre:ota'), null);
+    assert.equal(globalThis.localStorage.getItem('telelibre:ota:justUpdated'), null);
+    assert.equal(globalThis.localStorage.getItem('telelibre:ota:fails'), null);
+
+    // Rechaza HTML 404 disfrazado
+    globalThis.fetch = async u => {
+      if (String(u).includes('version.json')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ version: '1.11.0', build: 200, entry: 'assets/index-legacy-AbC123_-.js' }) };
+      }
+      return { ok: true, status: 200, text: async () => '<!doctype html>' + ' '.repeat(60000) };
+    };
+    await assert.rejects(() => downloadAndStageOta('1.10.0', 100), /incompleto o inválido/i);
+    assert.equal(globalThis.localStorage.getItem('telelibre:ota'), null);
+
+    // Rechaza SHA-256 distinto
+    globalThis.fetch = async u => {
+      if (String(u).includes('version.json')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ version: '1.11.0', build: 200, entry: 'assets/index-legacy-AbC123_-.js', entrySha256: '0'.repeat(64) }) };
+      }
+      return { ok: true, status: 200, text: async () => bigJs };
+    };
+    await assert.rejects(() => downloadAndStageOta('1.10.0', 100), /integridad/i);
+    assert.equal(globalThis.localStorage.getItem('telelibre:ota'), null);
+  } finally {
+    clearOtaUpdate();
+    globalThis.fetch = oldFetch;
+    delete globalThis.window;
+  }
+});

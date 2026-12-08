@@ -26,7 +26,7 @@ import { resolvePoseidon, resolvePoseidonUrls } from './resolvers.js';
 import { applyFilters, buildRows, buildEnglishRows, buildWorldRows, sortChannels, indexByKey, resolveSaved, mergeChannels } from './catalog.js';
 import { orderForTime, recommendations, rankByHealth, isDead, greeting, resolveTheme, surprise, reloadTaste } from './smart.js';
 import { createProfilesScreen, createNewProfileScreen } from './ui/profiles-screen.js';
-import { loadVerified, checkUpdate } from './remote.js';
+import { loadVerified, checkUpdate, downloadAndStageOta, clearOtaUpdate } from './remote.js';
 import { dueReminders } from './reminders.js';
 import { installErrorCapture } from './diag.js';
 
@@ -48,8 +48,9 @@ app.canVoice = (function () {
   try { return !!(window.TeleLibreNative && window.TeleLibreNative.canListen && window.TeleLibreNative.canListen()); } catch (e) { return false; }
 })();
 
-// La APK 1.3+ sabe descargarse e instalarse sola; las anteriores siguen con Downloader.
-app.canSelfUpdate = !!(window.TeleLibreNative && window.TeleLibreNative.installUpdate);
+// Android (APK) y Samsung/LG (OTA) permiten actualizar desde el botón dentro de la app.
+app.canWebOta = platform === 'tizen' || platform === 'webos';
+app.canSelfUpdate = !!(window.TeleLibreNative && window.TeleLibreNative.installUpdate) || app.canWebOta;
 
 // ---------- Estructura ----------
 const root = document.getElementById('app');
@@ -605,15 +606,63 @@ app.voiceSearch = function () {
   nativeCall('listen');
 };
 
-// Actualizar desde la misma TV: Java descarga la APK, comprueba que tenga la llave de TeleLibre y abre el instalador.
+// Actualizar desde la misma TV: Android descarga APK; Tizen/webOS descargan el bundle OTA verificado y reinician.
 const APK_URL = 'https://edwin042331-hue.github.io/telelibre/TeleLibre.apk';
 let updating = false;
 app.installUpdate = function () {
-  if (!app.canSelfUpdate) { app.toast('Abre Downloader y vuelve a instalar desde edwin042331-hue.github.io/telelibre/TeleLibre.apk', 8000); return; }
-  if (updating) { app.toast('Ya se está descargando la actualización'); return; }
-  updating = true;
-  app.toast('Descargando la actualización…');
-  nativeCall('installUpdate', APK_URL);
+  if (native && native.installUpdate) {
+    if (updating) { app.toast('Ya se está descargando la actualización'); return; }
+    updating = true;
+    app.toast('Descargando la actualización…');
+    nativeCall('installUpdate', APK_URL);
+    return;
+  }
+  if (app.canWebOta) {
+    if (updating) { app.toast('Ya se está descargando la actualización'); return; }
+    updating = true;
+    app.toast('Descargando actualización…');
+    const localBuild = typeof __APP_BUILD__ !== 'undefined' ? __APP_BUILD__ : 0;
+    downloadAndStageOta(__APP_VERSION__, localBuild).then(res => {
+      updating = false;
+      app.toast('Actualización ' + res.version + ' lista · reiniciando TeleLibre…', 4000);
+      setTimeout(() => location.reload(), 900);
+    }, err => {
+      updating = false;
+      app.toast('No se pudo actualizar: ' + (err && err.message ? err.message : 'sin respuesta'), 6500);
+    });
+    return;
+  }
+  app.toast('Abre Downloader y vuelve a instalar desde edwin042331-hue.github.io/telelibre/TeleLibre.apk', 8000);
+};
+
+app.checkForUpdateNow = function () {
+  app.toast('Buscando actualizaciones…');
+  checkUpdate(__APP_VERSION__, typeof __APP_BUILD__ !== 'undefined' ? __APP_BUILD__ : 0).then(v => {
+    if (!v) {
+      app.toast('Ya tienes la última versión (' + __APP_VERSION__ + ')');
+      return;
+    }
+    app.data.update = v;
+    if (current() === screens.settings) screens.settings.refresh();
+    if (app.canSelfUpdate) {
+      menu.open({
+        title: 'Hay una versión nueva: ' + v,
+        subtitle: 'Tienes la ' + __APP_VERSION__ + '. Se actualiza sin borrar Mi lista ni lo que dejaste a medias.',
+        items: [
+          { label: 'Actualizar ahora', icon: 'restart', action: () => app.installUpdate() },
+          { label: 'Después', icon: 'clock' }
+        ]
+      });
+    } else {
+      app.toast('Hay una versión nueva (' + v + ')', 6000);
+    }
+  });
+};
+
+app.resetOta = function () {
+  clearOtaUpdate();
+  app.toast('Restaurando versión base del TV…');
+  setTimeout(() => location.reload(), 700);
 };
 
 window.__telelibreUpdate = function (stateName, percent, message) {
@@ -817,10 +866,14 @@ app.reload = function (force) {
     publish();
     const firstRun = !started;
     started = true;
+    if (typeof window.__telelibreBootOk === 'function') window.__telelibreBootOk();
     app.rebuild();
     // Con más de un perfil, primero "¿Quién está viendo?".
     if (firstRun) { if (profiles.list.length > 1) show('profiles'); else { profileChosen = true; show('home'); } }
     if (firstRun) { publishWatchNext(); setTimeout(() => window.__telelibreCheckOpen(), 300); }
+    if (firstRun && window.__telelibreOta && window.__telelibreOta.justUpdated) {
+      setTimeout(() => app.toast('TeleLibre actualizada a la versión ' + __APP_VERSION__, 5000), 1800);
+    }
     if (full) {
       splashFill.style.width = '100%';
       splashStatus.textContent = app.data.channels.length.toLocaleString('es') + ' canales y ' + app.data.movies.length.toLocaleString('es') + ' películas listos';

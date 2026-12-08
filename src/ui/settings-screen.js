@@ -63,9 +63,11 @@ export function createSettingsScreen(app) {
 
     if (app.data.update) {
       section('Actualización disponible');
-      if (platform === 'android' && app.canSelfUpdate) {
-        list.appendChild(item('Actualizar ahora a la ' + app.data.update + ' (tienes ' + __APP_VERSION__ + ')',
-          'Se descarga, se comprueba la firma y abre el instalador de Android. Conserva Mi lista y el progreso.', () => app.installUpdate()));
+      if (app.canSelfUpdate) {
+        const subTxt = platform === 'android'
+          ? 'Se descarga, se comprueba la firma y abre el instalador de Android. Conserva Mi lista y el progreso.'
+          : 'Descarga la versión nueva directo en el TV y reinicia TeleLibre sin usar PC. Conserva Mi lista y el progreso.';
+        list.appendChild(item('Actualizar ahora a la ' + app.data.update + ' (tienes ' + __APP_VERSION__ + ')', subTxt, () => app.installUpdate()));
       }
       const how = app.canSelfUpdate ? '' : {
         android: 'Abre Downloader y vuelve a instalar desde edwin042331-hue.github.io/telelibre/TeleLibre.apk',
@@ -160,6 +162,12 @@ export function createSettingsScreen(app) {
     list.appendChild(item('Esconder canales que nunca funcionan en esta TV', onOff(s.hideDead !== false), () => { s.hideDead = s.hideDead === false; saveSettings(); app.rebuild(); }));
 
     section('Mantenimiento');
+    if (platform !== 'web') {
+      list.appendChild(item('Buscar actualizaciones ahora', 'Comprueba si hay una versión nueva disponible', () => app.checkForUpdateNow()));
+    }
+    if (window.__telelibreOta && window.__telelibreOta.active) {
+      list.appendChild(item('Restaurar versión base del TV', 'Vuelve a la versión ' + (window.__telelibreOta.localVersion || '') + ' instalada en el TV', () => app.resetOta()));
+    }
     list.appendChild(item('Actualizar canales y películas ahora', 'Descarga las listas de nuevo', () => app.reload(true)));
     const v = load('verified', null);
     list.appendChild(item('Revisión nocturna de canales', v ? v.keys.length + ' canales funcionaron (' + new Date(v.t).toLocaleDateString('es') + ')' : 'Sin datos todavía', () => {}));
@@ -169,7 +177,8 @@ export function createSettingsScreen(app) {
     section('Diagnóstico (para soporte)');
     const mb = n => (n / 1048576).toFixed(1) + ' MB';
     const use = storageUsage();
-    list.appendChild(item('Versión y equipo', 'TeleLibre ' + __APP_VERSION__ + ' · ' + platformLabel + ' · ' + window.innerWidth + '×' + window.innerHeight + ' @' + (window.devicePixelRatio || 1) + 'x', () => {}));
+    const otaLabel = window.__telelibreOta && window.__telelibreOta.active ? ' (OTA)' : '';
+    list.appendChild(item('Versión y equipo', 'TeleLibre ' + __APP_VERSION__ + otaLabel + ' · ' + platformLabel + ' · ' + window.innerWidth + '×' + window.innerHeight + ' @' + (window.devicePixelRatio || 1) + 'x', () => {}));
     list.appendChild(item('Memoria local', mb(use.total) + ' usados (' + mb(use.caches) + ' son cachés que se pueden borrar)', () => {}));
     const failing = Object.keys(app.data.sourceErrors || {});
     list.appendChild(item('Fuentes con problemas', failing.length ? failing.length + ': ' + failing.map(id => app.data.sourceErrors[id]).join(' · ') : 'Ninguna', () => {}));
