@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, refreshPoseidonSeriesSeasons, parsePoseidonHomeMovies, syncPoseidonCatalogItem } from '../src/poseidon.js';
 import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer } from '../src/resolvers.js';
 import { inspectMediaStatus, healPoseidonItem } from '../src/engine.js';
+import { itemTags } from '../src/ui/format.js';
 import { attemptsFor } from '../src/player-attempts.js';
 import { normalizeGenres, parseStreamTarget, needsCatalogRefresh, mergeCatalogEntry } from '../scripts/upgrade-poseidon-catalog.mjs';
 import { buildMovieRows } from '../src/vod.js';
@@ -915,4 +916,41 @@ test('Resolvers: Vidara con nodo 521/caído no se cachea y salta automáticament
   } finally {
     globalThis.fetch = oldFetch;
   }
+});
+
+test('UI format: itemTags devuelve siempre strings incluso con año numérico', () => {
+  const movieTags = itemTags({
+    type: 'movie',
+    src: 'poseidon',
+    year: 2026,
+    rating: 7.5,
+    quality: 'HD',
+    runtime: 5400,
+    genres: ['accion'],
+    languages: ['latino', 'english']
+  });
+  const seriesTags = itemTags({
+    type: 'series',
+    src: 'poseidon',
+    year: 2025,
+    rating: 8.1,
+    seasons: 3
+  });
+  const epTags = itemTags({
+    type: 'episode',
+    src: 'poseidon',
+    season: 7,
+    number: 1,
+    title: 'Pilot',
+    quality: 'HD',
+    runtime: 2600,
+    _actualLang: 'english'
+  });
+  [movieTags, seriesTags, epTags].forEach(arr => {
+    assert.ok(arr.length > 0);
+    arr.forEach(t => {
+      assert.equal(typeof t, 'string', 'Cada etiqueta debe ser string');
+      assert.doesNotThrow(() => t.indexOf('Latino'));
+    });
+  });
 });

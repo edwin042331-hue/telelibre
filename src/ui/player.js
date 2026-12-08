@@ -122,7 +122,10 @@ export function createPlayer(app) {
       sub.textContent = [item.title, item.quality ? item.quality.toUpperCase() : '', formatDuration(item.runtime), epAudio].filter(Boolean).join(' · ');
     } else if (isMovie && item.src === 'poseidon') {
       const actualAudio = item._actualLang ? formatAudioLabel(item._actualLang, false) : '';
-      const baseTags = itemTags(item).filter(t => !actualAudio || (t !== 'Latino' && t !== 'Castellano' && t !== 'Subtitulado (Inglés)' && t.indexOf('Latino ·') < 0));
+      const baseTags = itemTags(item).filter(t => {
+        const s = String(t);
+        return !actualAudio || (s !== 'Latino' && s !== 'Castellano' && s !== 'Subtitulado (Inglés)' && s.indexOf('Latino ·') < 0 && s.indexOf('Castellano ·') < 0);
+      });
       if (actualAudio) baseTags.push(actualAudio);
       sub.textContent = baseTags.join(' · ');
     } else {

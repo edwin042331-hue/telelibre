@@ -363,7 +363,7 @@ app.playMovie = function (movie, list, index, resolved, startAt, preferredLang) 
       if (preferredLang) movie._preferredLang = preferredLang;
       notifyAudioFallback(movie, preferredLang);
       player.playMovie(movie, { urls: urls, subtitles: [], duration: movie.runtime || movie.duration || 7200 }, startAt);
-    }).catch(() => {
+    }, () => {
       app.toast('El servidor de video no respondió. Intenta de nuevo.');
     });
     return;
@@ -393,7 +393,7 @@ app.playEpisode = function (ep, list, index, startAt, preferredLang) {
         epList: list,
         epIndex: index
       });
-    }).catch(() => {
+    }, () => {
       app.toast('El servidor de video no respondió. Intenta de nuevo.');
     });
     return;

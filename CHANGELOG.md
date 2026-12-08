@@ -1,6 +1,15 @@
 # Cambios
 
-## 1.8.0 (2026-12-06): Rescate Sistémico Anti-502 Multi-Servidor, Barra de Géneros Fluida y Auto-Sincronización Continua
+## 1.8.1 (2026-12-07): Corrección Crítica en Reproductor de Películas y Verificación Real en Chromium
+
+- **Corrección crítica en reproductor (`src/ui/format.js`, `src/ui/player.js`)**:
+  - `itemTags(item)` devolvía `item.year` como número (`2026`) y al filtrar el idioma en el OSD de películas (`t.indexOf(...)`), lanzaba `TypeError: t.indexOf is not a function` en **todas las películas con año**. Ahora `itemTags()` devuelve exclusivamente cadenas y `player.js` convierte cada elemento con `String(t)`.
+- **Separación de errores de red vs reproductor (`src/main.js`)**:
+  - `app.playMovie` y `app.playEpisode` separan el error del resolutor de los errores al iniciar el reproductor, evitando que cualquier fallo interno se enmascare como *«El servidor de video no respondió»*.
+- **Tolerancia Wi-Fi Smart TV (`src/resolvers.js`) y prueba E2E real en navegador (`scripts/verify-browser.mjs`)**:
+  - Ajuste de sondas (`3500 ms` / `6500 ms`) para redes Wi-Fi de TV y nuevo script `npm run verify:browser` que arranca `dist/index.html` en Chromium headless (`file://`) y valida reproducción real `<video>` de películas y episodios con 0 excepciones JS.
+
+## 1.8.0 (2026-12-06): Rescate Sistémico Anti-502/521, Motor Inteligente, Barra Fluida y Validador en Vivo
 
 - **Motor Inteligente Auto-Reparable y Auto-Explicativo (`src/engine.js`, `src/ui/detail-screen.js`, `src/ui/show-screen.js`, `src/ui/player.js`, `src/main.js`)**:
   - Sonda ligera `probePoseidonHealth` que clasifica enlaces directos (`VidHide`/`Vidara`/`StreamWish`) frente a enlaces protegidos externos (`voesx`/`doodstream`/`netu`), y guarda la causa real si un servidor falla.

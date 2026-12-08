@@ -70,21 +70,21 @@ export function itemTags(item) {
   if (item.type === 'series') {
     const sCount = Array.isArray(item.seasons) ? item.seasons.length : (item.seasons || 0);
     const srcTag = item.src === 'poseidon' ? 'Películas Edwin' : item.src === 'tmdb' ? 'TMDB · ficha informativa' : 'Pluto TV';
-    return [item.year, ratingLabel(item.rating), item.genre, sCount ? sCount + (sCount === 1 ? ' temporada' : ' temporadas') : '', srcTag].filter(Boolean);
+    return [item.year, ratingLabel(item.rating), item.genre, sCount ? sCount + (sCount === 1 ? ' temporada' : ' temporadas') : '', srcTag].filter(Boolean).map(String);
   }
   if (item.type === 'episode') {
     const audioTag = item._actualLang ? formatAudioLabel(item._actualLang, false) : formatLanguagesSummary(item.languages);
-    return ['T' + item.season + ':E' + item.number, item.title, item.quality ? item.quality.toUpperCase() : '', formatDuration(item.runtime), audioTag].filter(Boolean);
+    return ['T' + item.season + ':E' + item.number, item.title, item.quality ? item.quality.toUpperCase() : '', formatDuration(item.runtime), audioTag].filter(Boolean).map(String);
   }
   if (item.type === 'movie') {
     const base = [item.year, ratingLabel(item.rating), item.quality ? item.quality.toUpperCase() : '', formatDuration(item.runtime)].concat((item.genres || []).slice(0, 3).map(genreLabel));
     if (item.src === 'poseidon') {
-      return base.concat([formatLanguagesSummary(item.languages)]).filter(Boolean);
+      return base.concat([formatLanguagesSummary(item.languages)]).filter(Boolean).map(String);
     }
     return base
       .concat(item.subs ? ['Subtitulada'] : []).concat(item.lang === 'en' ? ['Inglés'] : [])
-      .concat(item.src === 'tmdb' ? ['TMDB · ficha informativa'] : []).filter(Boolean);
+      .concat(item.src === 'tmdb' ? ['TMDB · ficha informativa'] : []).filter(Boolean).map(String);
   }
   return [countryName(item.country)].concat(item.cats.filter(c => c !== 'other').slice(0, 2).map(categoryLabel))
-    .concat(item.quality ? [item.quality.toUpperCase()] : []).concat(item.not247 ? ['No 24/7'] : []).filter(Boolean);
+    .concat(item.quality ? [item.quality.toUpperCase()] : []).concat(item.not247 ? ['No 24/7'] : []).filter(Boolean).map(String);
 }

@@ -225,7 +225,7 @@ export function resolveVidara(filecode, timeoutMs) {
   }, null, timeoutMs || 6000).then(res => {
     const stream = res && res.streaming_url;
     if (!stream) throw new Error('Vidara: No se encontró URL de stream');
-    return probeHlsMaster(stream, 2600).then(ok => {
+    return probeHlsMaster(stream, 3500).then(ok => {
       if (!ok) throw new Error('Vidara: CDN sin respuesta');
       // Token dura ~8h -> cache de 4 horas solo si el CDN respondió #EXTM3U
       cache[filecode] = { streamUrl: stream, expiresAt: Date.now() + 4 * 3600 * 1000 };
@@ -263,7 +263,7 @@ function selectBestPackedUrls(unpacked, mirrorOrigin) {
   const cands = extractPackedHlsCandidates(unpacked, mirrorOrigin);
   if (!cands.primary) return Promise.resolve([]);
   if (!cands.fallback && !cands.hasAltMarker) return Promise.resolve([cands.primary]);
-  return probeHlsMaster(cands.primary, 2400).then(ok => {
+  return probeHlsMaster(cands.primary, 3500).then(ok => {
     if (ok) {
       if (cands.fallback) {
         altStreamMap[cands.primary] = cands.fallback;
@@ -867,7 +867,7 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang) {
       let p = Promise.reject(new Error('Sin servidor inicial'));
       let primaryIndex = -1;
       primaryList.forEach((candidate, i) => {
-        p = p.catch(() => resolveSingleDescriptor(candidate, 5000).then(url => {
+        p = p.catch(() => resolveSingleDescriptor(candidate, 6500).then(url => {
           primaryIndex = i;
           return url;
         }));
