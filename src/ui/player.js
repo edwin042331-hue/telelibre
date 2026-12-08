@@ -1,13 +1,13 @@
 // Reproductor a pantalla completa para canales en vivo (HLS) y películas (MP4).
 import { h, clear } from './dom.js';
 import { icon } from './icons.js';
-import { isTV } from '../platform.js';
-import { pushRecent, saveProgress, toggleFavorite, isFavorite } from '../store.js';
+import { isTV, isLiteTV } from '../platform.js';
+import { pushRecent, saveProgress, toggleFavorite, isFavorite, state, saveSettings } from '../store.js';
 import { formatTime, formatClock, formatDuration, formatAudioLabel, itemTags } from './format.js';
 import { recordPlayback, isDead, learnFrom } from '../smart.js';
 import { nowNext } from '../epg.js';
 import { refreshPoseidonUrls, isResolvableServer } from '../resolvers.js';
-import { attemptsFor } from '../player-attempts.js';
+import { attemptsFor, buildHlsConfig, capLevelForSaver } from '../player-attempts.js';
 import { inspectMediaStatus } from '../engine.js';
 
 export { attemptsFor };
@@ -85,6 +85,24 @@ export function createPlayer(app) {
       isTV,
       preferHls: mode === 'movie' && !!item && item.src === 'poseidon'
     });
+  }
+
+  function qualityModeLabel(q) {
+    if (q === 'saver') return 'Ahorro de datos';
+    if (q === 'hd') return 'Máxima calidad';
+    return 'Inteligente';
+  }
+
+  function applyQualityModeToHls(hlsInst) {
+    if (!hlsInst) return;
+    const q = (state.settings && state.settings.qualityMode) || 'auto';
+    if (q === 'saver' && hlsInst.levels && hlsInst.levels.length > 1) {
+      const cap = capLevelForSaver(hlsInst.levels);
+      hlsInst.autoLevelCapping = cap;
+      if (cap >= 0 && hlsInst.currentLevel > cap) hlsInst.nextLevel = cap;
+    } else {
+      hlsInst.autoLevelCapping = -1;
+    }
   }
 
   function learn() {
@@ -218,7 +236,7 @@ export function createPlayer(app) {
     const a = attempts[attempt];
     setState('loading');
     const timeout = (attempt + 1 < attempts.length)
-      ? (mode === 'live' ? 9000 : 10000)
+      ? (mode === 'live' ? 9000 : 14000)
       : (mode === 'movie' ? MOVIE_TIMEOUT : LIVE_TIMEOUT);
     watchdog = setTimeout(() => { if (my === token) fail(); }, timeout);
 
@@ -241,20 +259,11 @@ export function createPlayer(app) {
     loadHls().then(Hls => {
       if (my !== token) return;
       if (!Hls.isSupported()) { fail(); return; }
-      const hlsConfig = {
-        enableWorker: true,
-        manifestLoadingTimeOut: 15000,
-        fragLoadingTimeOut: 25000,
-        backBufferLength: 15,
-        maxBufferLength: 60,
-        maxMaxBufferLength: 120,
-        maxBufferSize: 32 * 1000 * 1000,
-        lowLatencyMode: false
-      };
-      if (mode === 'live') {
-        hlsConfig.liveSyncDurationCount = 3;
-        hlsConfig.liveMaxLatencyDurationCount = 8;
-      }
+      const hlsConfig = buildHlsConfig({
+        mode,
+        qualityMode: (state.settings && state.settings.qualityMode) || 'auto',
+        isLiteTV
+      });
       hls = new Hls(hlsConfig);
       let recovered = false;
       hls.on(Hls.Events.ERROR, (evt, data) => {
@@ -273,7 +282,18 @@ export function createPlayer(app) {
       hls.attachMedia(video);
       const p = video.play();
       if (p && p.catch) p.catch(() => { /* esperar MANIFEST_PARSED */ });
-      hls.on(Hls.Events.MANIFEST_PARSED, () => { if (my === token) video.play(); });
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (my !== token) return;
+        clearTimeout(watchdog);
+        watchdog = setTimeout(() => { if (my === token) fail(); }, 15000);
+        applyQualityModeToHls(hls);
+        video.play();
+      });
+      hls.on(Hls.Events.FRAG_LOADED, () => {
+        if (my !== token || hasPlayed) return;
+        clearTimeout(watchdog);
+        watchdog = setTimeout(() => { if (my === token) fail(); }, 10000);
+      });
     }, () => fail());
   }
 
@@ -294,15 +314,21 @@ export function createPlayer(app) {
     if (video.paused || el.classList.contains('error') || recovering || stallTimer) return;
     const my = token;
     const stuckAt = video.currentTime || 0;
-    const waitMs = mode === 'live' ? 10000 : 15000;
+    const waitMs = mode === 'live' ? 8000 : 9000;
     stallTimer = setTimeout(() => {
       stallTimer = null;
       if (my !== token || !open || video.paused || recovering || el.classList.contains('error')) return;
       if (Math.abs((video.currentTime || 0) - stuckAt) > 0.25) return;
       if (hls && !stallSoftRetried) {
         stallSoftRetried = true;
+        if (hls.levels && hls.levels.length > 1 && hls.currentLevel > 0) {
+          const lower = hls.currentLevel - 1;
+          hls.autoLevelCapping = lower;
+          hls.nextLevel = lower;
+          app.toast('Red lenta · ajustando calidad para evitar cortes…', 3200);
+        }
         try { hls.startLoad(); } catch (e) {}
-        const secondMs = mode === 'live' ? 8000 : 10000;
+        const secondMs = mode === 'live' ? 7000 : 8000;
         stallTimer = setTimeout(() => {
           stallTimer = null;
           if (my !== token || !open || video.paused || recovering || el.classList.contains('error')) return;
@@ -590,9 +616,24 @@ export function createPlayer(app) {
       const nextLangName = availableLangs[nextLangIndex] || '';
       const nextLangDisplay = formatAudioLabel(nextLangName, true);
 
+      const qOrder = ['auto', 'saver', 'hd'];
+      const curQ = (state.settings && state.settings.qualityMode) || 'auto';
+      const qualityItem = {
+        label: 'Calidad / Red: ' + qualityModeLabel(curQ),
+        icon: 'gear',
+        action: () => {
+          const next = qOrder[(qOrder.indexOf(curQ) + 1) % qOrder.length];
+          state.settings.qualityMode = next;
+          saveSettings();
+          if (hls) applyQualityModeToHls(hls);
+          app.toast('Modo de red: ' + qualityModeLabel(next));
+        }
+      };
+
       const items = mode === 'live' ? [
         { label: 'Lista de canales', icon: 'live', action: openList },
         prevIndex >= 0 && list[prevIndex] ? { label: 'Canal anterior: ' + list[prevIndex].name, icon: 'prev', action: () => tune(prevIndex) } : null,
+        qualityItem,
         { label: fav ? 'Quitar de Mi lista' : 'Agregar a Mi lista', icon: fav ? 'check' : 'plus', action: () => this.onAction('red') },
         { label: 'Apagar en…', icon: 'clock', action: () => app.sleepMenu() },
         { label: 'Salir del canal', icon: 'home', action: close }
@@ -611,6 +652,7 @@ export function createPlayer(app) {
             }
           }
         } : null,
+        qualityItem,
         tracks ? { label: subtitlesOn ? 'Quitar subtítulos' : 'Poner subtítulos', icon: 'check', action: toggleSubtitles } : null,
         { label: item.type === 'episode' ? 'Volver al inicio del episodio' : 'Volver al inicio de la película', icon: 'restart', action: () => { try { video.currentTime = 0; } catch (e) { /* sin seek */ } } },
         { label: fav ? 'Quitar de Mi lista' : 'Agregar a Mi lista', icon: fav ? 'check' : 'plus', action: () => this.onAction('red') },

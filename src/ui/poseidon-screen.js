@@ -9,8 +9,10 @@ import { EDWIN_GENRES, buildPoseidonRows, getPoseidonMoviesSync, searchPoseidonL
 import { TMDB_SECTIONS, loadTmdbManifest } from '../tmdb.js';
 import { createKeyboard, handlePhysicalKey } from './keyboard.js';
 import { icon } from './icons.js';
+import { isLiteTV } from '../platform.js';
 
-const ROW_LIMIT = 30;
+const ROW_LIMIT = isLiteTV ? 18 : 30;
+const NEIGHBORS = isLiteTV ? 1 : 3;
 
 export function createPoseidonScreen(app) {
   const heroBg = h('div', { class: 'hero-bg' });
@@ -72,6 +74,7 @@ export function createPoseidonScreen(app) {
   let liveSearchTimer = null;
   let genrePreviewTimer = null;
   let heroTimer = null;
+  let imgTimer = null;
   let heroKey = null;
   let searchKeyboard = null;
   let tmdbSections = [];
@@ -201,7 +204,7 @@ export function createPoseidonScreen(app) {
     let up = rowEl;
     let down = rowEl;
     fillRow(rowEl);
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < NEIGHBORS; i++) {
       up = up && up.previousSibling;
       down = down && down.nextSibling;
       fillRow(up);
@@ -484,10 +487,11 @@ export function createPoseidonScreen(app) {
         rowEl._last = elFocused;
         fillAround(rowEl);
       }
-      loadVisibleImages(el);
+      clearTimeout(imgTimer);
+      imgTimer = setTimeout(() => { if (el.classList.contains('active')) loadVisibleImages(el); }, 120);
       if (!elFocused._item) return;
       clearTimeout(heroTimer);
-      heroTimer = setTimeout(() => setHero(elFocused._item, elFocused._row), 140);
+      heroTimer = setTimeout(() => setHero(elFocused._item, elFocused._row), isLiteTV ? 180 : 140);
     },
     onAction(action) {
       if (searchModal.classList.contains('open')) {

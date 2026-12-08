@@ -22,11 +22,24 @@ function tvCompat() {
     },
     async closeBundle() {
       const html = join(outDir, 'index.html');
-      if (existsSync(html)) writeFileSync(html, readFileSync(html, 'utf8').replace(/\s+crossorigin(="[^"]*")?/g, ''));
+      const assets = join(outDir, 'assets');
+      if (existsSync(html)) {
+        let doc = readFileSync(html, 'utf8').replace(/\s+crossorigin(="[^"]*")?/g, '');
+        // Tizen bloquea scripts inline por CSP (script-src 'self'): sacamos el arranque de SystemJS a un archivo .js externo.
+        doc = doc.replace(
+          /<script\b[^>]*id="vite-legacy-entry"[^>]*data-src="([^"]+)"[^>]*>[\s\S]*?<\/script>/,
+          (_, entrySrc) => {
+            if (existsSync(assets)) {
+              writeFileSync(join(assets, 'boot-legacy.js'), 'System.import(' + JSON.stringify(entrySrc) + ');\n');
+            }
+            return '<script id="vite-legacy-entry" src="./assets/boot-legacy.js"></script>';
+          }
+        );
+        writeFileSync(html, doc);
+      }
       // El JSON fuente sigue legible; el APK carga una copia compacta con idénticos datos.
       const catalog = join(outDir, 'poseidon.json');
       if (existsSync(catalog)) writeFileSync(catalog, JSON.stringify(JSON.parse(readFileSync(catalog, 'utf8'))));
-      const assets = join(outDir, 'assets');
       if (!existsSync(assets)) return;
       for (const name of readdirSync(assets).filter(f => f.endsWith('.js'))) {
         const file = join(assets, name);

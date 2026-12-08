@@ -119,7 +119,7 @@ export function renameProfile(id, name) {
   saveProfiles();
 }
 
-const DEFAULT_SETTINGS = { sources: {}, custom: [], hideGeo: true, hideNot247: false, english: true };
+const DEFAULT_SETTINGS = { sources: {}, custom: [], hideGeo: true, hideNot247: false, english: true, qualityMode: 'auto' };
 
 export const state = {
   settings: Object.assign({}, DEFAULT_SETTINGS, load('settings', {})),
@@ -188,7 +188,7 @@ function markWatched(key) {
 let lastAt = 0;
 
 export function saveProgress(item, t, d) {
-  if (!d || t < 30) return;
+  if (!d || t < 10) return;
   // Vista casi completa: sale de "Continuar viendo" (y un episodio queda marcado como visto).
   if (t > d * 0.95) {
     delete state.progress[item.key];
@@ -196,7 +196,8 @@ export function saveProgress(item, t, d) {
   } else {
     // Siempre creciente: dos guardados en el mismo milisegundo no deben empatar al ordenar.
     lastAt = Math.max(Date.now(), lastAt + 1);
-    state.progress[item.key] = { item: snapshot(item), t: Math.floor(t), d: Math.floor(d), at: lastAt };
+    const lang = (item && (item._actualLang || item._preferredLang)) || '';
+    state.progress[item.key] = { item: snapshot(item), t: Math.floor(t), d: Math.floor(d), lang: lang, at: lastAt };
   }
   const keys = Object.keys(state.progress).sort((a, b) => state.progress[b].at - state.progress[a].at);
   keys.slice(MAX_PROGRESS).forEach(k => { delete state.progress[k]; });

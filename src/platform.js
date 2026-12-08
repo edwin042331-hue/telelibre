@@ -10,6 +10,7 @@ function detect() {
 
 export const platform = detect();
 export const isTV = platform !== 'web';
+export const isLiteTV = platform === 'tizen' || platform === 'webos';
 
 // keyCode -> acción. Tizen y webOS comparten casi todo salvo Atrás y los canales.
 const KEYMAP = {

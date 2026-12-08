@@ -197,3 +197,56 @@ test('orden de filas de series: Series Latinas y novelas antes que "Cine Latino"
   const sorted = names.map((n, i) => [n, rowOrder(n, i)]).sort((a, b) => a[1] - b[1]).map(x => x[0]);
   assert.deepEqual(sorted, ['Series Latinas', 'Telenovelas', 'Series Drama', 'Anime Shōnen', 'Documentales', 'Cine Latino', 'Cine Terror']);
 });
+
+test('progreso guarda desde 10s con idioma elegido y se borra con clearProgress', async () => {
+  const store = await import('../src/store.js');
+  assert.equal(store.state.settings.qualityMode, 'auto');
+  store.saveProgress({ type: 'movie', key: 'mv:short', name: 'Corta' }, 5, 3600);
+  assert.equal(store.getProgress('mv:short'), null);
+  store.saveProgress({ type: 'movie', key: 'mv:ten', name: 'Peli 10s', _actualLang: 'latino' }, 15, 3600);
+  const p = store.getProgress('mv:ten');
+  assert.ok(p);
+  assert.equal(p.t, 15);
+  assert.equal(p.lang, 'latino');
+  store.saveProgress({ type: 'episode', key: 'ep:pref', seriesKey: 'ser:1', seriesName: 'Mi Serie', season: 2, number: 4, title: 'Cap 4', _preferredLang: 'english' }, 42, 2400);
+  assert.equal(store.getProgress('ep:pref').lang, 'english');
+  store.clearProgress('mv:ten');
+  assert.equal(store.getProgress('mv:ten'), null);
+  store.clearProgress('ep:pref');
+});
+
+test('streaming adaptativo: buildHlsConfig ajusta buffers y bitrate según TV liviana y modo de red', async () => {
+  const { buildHlsConfig, capLevelForSaver } = await import('../src/player-attempts.js');
+  const liteAuto = buildHlsConfig({ mode: 'movie', qualityMode: 'auto', isLiteTV: true });
+  const androidHd = buildHlsConfig({ mode: 'movie', qualityMode: 'hd', isLiteTV: false });
+  const saver = buildHlsConfig({ mode: 'live', qualityMode: 'saver', isLiteTV: true });
+
+  assert.equal(liteAuto.maxBufferLength, 18);
+  assert.equal(liteAuto.maxBufferSize, 16 * 1000 * 1000);
+  assert.equal(liteAuto.capLevelOnFPSDrop, true);
+  assert.equal(liteAuto.abrEwmaDefaultEstimate, 600000);
+
+  assert.equal(androidHd.maxBufferLength, 40);
+  assert.equal(androidHd.abrEwmaDefaultEstimate, 2500000);
+  assert.equal(androidHd.capLevelToPlayerSize, false);
+
+  assert.equal(saver.startLevel, 0);
+  assert.equal(saver.abrEwmaDefaultEstimate, 350000);
+  assert.equal(saver.maxBufferLength, 14);
+  assert.equal(saver.liveSyncDurationCount, 3);
+
+  assert.equal(capLevelForSaver([{ height: 360 }, { height: 480 }, { height: 720 }, { height: 1080 }]), 1);
+  assert.equal(capLevelForSaver([{ height: 720 }, { height: 1080 }]), 0);
+  assert.equal(capLevelForSaver([{ bitrate: 500000 }, { bitrate: 1500000 }]), 0);
+  assert.equal(capLevelForSaver([{ height: 1080 }]), -1);
+
+  const { attemptsFor } = await import('../src/player-attempts.js');
+  const u1 = 'https://cdn1.example.com/hls/a/master.m3u8';
+  const u2 = 'https://cdn2.example.com/hls/b/master.m3u8';
+  assert.deepEqual(attemptsFor([u1, u2], { isTV: true, preferHls: true }), [
+    { url: u1, engine: 'hls' },
+    { url: u2, engine: 'hls' },
+    { url: u1, engine: 'native' },
+    { url: u2, engine: 'native' }
+  ]);
+});

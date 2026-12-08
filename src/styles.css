@@ -807,3 +807,39 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
   border-color: rgba(0, 0, 0, 0.1);
   box-shadow: 0 20px 80px rgba(20, 24, 40, 0.25);
 }
+
+/* ---------- Continuar viendo estilo Netflix ---------- */
+.is-continue .progress { height: 9px; background: rgba(255, 255, 255, 0.28); }
+.is-continue .progress-fill { background: #e50914; }
+.resume-play-badge {
+  position: absolute; right: 12px; bottom: 20px; width: 46px; height: 46px; line-height: 46px;
+  border-radius: 50%; text-align: center; font-size: 22px; color: #fff;
+  background: rgba(229, 9, 20, 0.92); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.65);
+  padding-left: 3px;
+}
+.card.is-continue.focused .resume-play-badge { background: #e50914; }
+.card.is-continue .card-meta { color: #ff6b7a; font-weight: 600; }
+
+/* ---------- Modo liviano para Samsung Tizen y LG webOS ---------- */
+.platform-tizen .hero-bg, .platform-tizen .detail-bg,
+.platform-webos .hero-bg, .platform-webos .detail-bg {
+  -webkit-filter: none; filter: none; opacity: 0.22;
+}
+.platform-tizen .splash-bg .blob, .platform-webos .splash-bg .blob { display: none; }
+.platform-tizen .tile, .platform-tizen .poster,
+.platform-webos .tile, .platform-webos .poster {
+  -webkit-transition: none; transition: none;
+}
+.platform-tizen .card.focused .tile, .platform-tizen .card.focused .poster,
+.platform-webos .card.focused .tile, .platform-webos .card.focused .poster {
+  -webkit-transform: scale(1.06); transform: scale(1.06);
+  box-shadow: 0 0 0 4px #fff;
+}
+.platform-tizen .hero-movie .hero-art, .platform-tizen .detail-poster,
+.platform-webos .hero-movie .hero-art, .platform-webos .detail-poster {
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
+}
+.platform-tizen .sidebar, .platform-tizen .brand-name, .platform-tizen .nav-label,
+.platform-webos .sidebar, .platform-webos .brand-name, .platform-webos .nav-label {
+  -webkit-transition: none; transition: none;
+}

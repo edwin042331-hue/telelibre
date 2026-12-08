@@ -2,12 +2,13 @@
 import { h, clear, closest, toArray } from './dom.js';
 import { focus } from './focus.js';
 import { itemCard, moreCard, loadVisibleImages, isPosterItem } from './card.js';
-import { itemTags, formatTime } from './format.js';
+import { itemTags, formatTime, formatClock } from './format.js';
 import { getProgress } from '../store.js';
 import { nowNext } from '../epg.js';
-import { formatClock } from './format.js';
+import { isLiteTV } from '../platform.js';
 
-const ROW_LIMIT = 30;
+const ROW_LIMIT = isLiteTV ? 18 : 30;
+const NEIGHBORS = isLiteTV ? 1 : 3;
 
 export function createRowsScreen(app, name, getRows, emptyText) {
   const heroBg = h('div', { class: 'hero-bg' });
@@ -22,6 +23,7 @@ export function createRowsScreen(app, name, getRows, emptyText) {
   const el = h('section', { class: 'screen rows-screen' }, [hero, rowsEl, empty]);
 
   let heroTimer = null;
+  let imgTimer = null;
   let heroKey = null;
 
   function setHero(item, row) {
@@ -39,8 +41,13 @@ export function createRowsScreen(app, name, getRows, emptyText) {
     itemTags(item).forEach(t => heroTags.appendChild(h('span', { class: 'tag', text: t })));
     const p = isMovie && getProgress(item.key);
     const np = !isMovie && nowNext(item);
+    const isContinue = !!(row && row.id === 'continue');
     heroHint.textContent = np
       ? 'Ahora: ' + np.now.title + ' · hasta las ' + formatClock(new Date(np.now.stop)) + (np.next ? '   ·   Después: ' + np.next.title : '')
+      : isContinue && item.type === 'episode'
+      ? '▶ OK para reanudar T' + item.season + ':E' + item.number + (p ? ' desde ' + formatTime(p.t) : '') + ' · Mantén OK: episodios o quitar'
+      : isContinue && isMovie
+      ? '▶ OK para reanudar' + (p ? ' desde ' + formatTime(p.t) + ' (quedan ' + formatTime(Math.max(0, p.d - p.t)) + ')' : '') + ' · Mantén OK: detalles o empezar de cero'
       : item.type === 'series'
       ? 'OK para elegir temporada y episodios'
       : item.type === 'episode'
@@ -70,12 +77,13 @@ export function createRowsScreen(app, name, getRows, emptyText) {
     rowEl._filled = true;
     const row = rowEl._row;
     const track = rowEl.lastChild;
+    const isContinue = row.id === 'continue';
     track.className = track.className.replace(' pending', '');
     row.items.slice(0, ROW_LIMIT).forEach((item, i) => {
-      const card = itemCard(item);
+      const card = itemCard(item, { continueRow: isContinue });
       card._row = row;
       card._index = i;
-      card._onEnter = () => app.open(item, row.items, i);
+      card._onEnter = isContinue ? () => app.resumeItem(item) : () => app.open(item, row.items, i);
       track.appendChild(card);
     });
     if (row.items.length > ROW_LIMIT) {
@@ -95,7 +103,7 @@ export function createRowsScreen(app, name, getRows, emptyText) {
     let up = rowEl;
     let down = rowEl;
     fillRow(rowEl);
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < NEIGHBORS; i++) {
       up = up && up.previousSibling;
       down = down && down.nextSibling;
       fillRow(up);
@@ -152,11 +160,12 @@ export function createRowsScreen(app, name, getRows, emptyText) {
     onFocus(elFocused) {
       const rowEl = closest(elFocused, '.row');
       if (rowEl) { rowEl._last = elFocused; fillAround(rowEl); }
-      loadVisibleImages(el);
+      clearTimeout(imgTimer);
+      imgTimer = setTimeout(() => { if (el.classList.contains('active')) loadVisibleImages(el); }, 120);
       if (!elFocused._item) return;
       clearTimeout(heroTimer);
       // Pequeña espera: al recorrer rápido con el control no se repinta el panel en cada paso.
-      heroTimer = setTimeout(() => setHero(elFocused._item, elFocused._row), 140);
+      heroTimer = setTimeout(() => setHero(elFocused._item, elFocused._row), isLiteTV ? 180 : 140);
     },
     afterShow() {
       loadVisibleImages(el);

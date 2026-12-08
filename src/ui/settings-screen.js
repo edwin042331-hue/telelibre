@@ -69,7 +69,7 @@ export function createSettingsScreen(app) {
       }
       const how = app.canSelfUpdate ? '' : {
         android: 'Abre Downloader y vuelve a instalar desde edwin042331-hue.github.io/telelibre/TeleLibre.apk',
-        tizen: 'Vuelve a instalar TeleLibre-Samsung.wgt con Apps2Samsung',
+        tizen: 'Actualiza desde la PC con scripts\\instalar-samsung-tv.ps1 o Apps2Samsung',
         webos: 'Vuelve a instalar TeleLibre-LG.ipk con ares-install'
       }[platform] || '';
       if (how) list.appendChild(item('Versión ' + app.data.update + ' (tienes ' + __APP_VERSION__ + ')', how, () => app.toast(how, 8000)));
@@ -120,6 +120,21 @@ export function createSettingsScreen(app) {
     const likes = tasteSummary();
     list.appendChild(item('Te gusta', likes.length ? likes.join(' · ') : 'Todavía aprendiendo: mira algo un rato', () => {}));
     list.appendChild(item('Olvidar mis gustos', 'Empezar de cero las recomendaciones', () => { resetTaste(); app.rebuild(); app.toast('Gustos borrados'); screen.refresh(); }));
+
+    section('Reproducción y red');
+    const QUALITY_MODES = {
+      auto: 'Inteligente — se adapta a tu red',
+      saver: 'Ahorro de datos — ideal para redes lentas',
+      hd: 'Máxima calidad'
+    };
+    const qMode = s.qualityMode || 'auto';
+    list.appendChild(item('Calidad y consumo de internet', QUALITY_MODES[qMode] || QUALITY_MODES.auto, () => {
+      const qOrder = ['auto', 'saver', 'hd'];
+      s.qualityMode = qOrder[(qOrder.indexOf(qMode) + 1) % qOrder.length];
+      saveSettings();
+      app.toast('Modo de red: ' + QUALITY_MODES[s.qualityMode]);
+      screen.refresh();
+    }));
 
     section('Apariencia');
     const THEMES = { auto: 'Automático según la hora (claro de día, oscuro de noche)', dark: 'Siempre oscuro', light: 'Siempre claro' };

@@ -3,7 +3,7 @@ import { h } from './dom.js';
 import { icon } from './icons.js';
 import { isFavorite, getProgress } from '../store.js';
 import { nowNext } from '../epg.js';
-import { ratingLabel } from './format.js';
+import { ratingLabel, formatTime } from './format.js';
 
 function hash(str) {
   let x = 5381;
@@ -56,7 +56,7 @@ export function liveCard(ch) {
   return card;
 }
 
-export function movieCard(movie) {
+export function movieCard(movie, opts) {
   const poster = h('div', { class: 'poster has-img', style: 'background-color:' + tintFor(movie.key) }, [
     h('span', { class: 'poster-title', text: movie.name })
   ]);
@@ -64,7 +64,9 @@ export function movieCard(movie) {
   if (movie.quality) poster.appendChild(h('span', { class: 'badge ' + movie.quality.toLowerCase(), text: movie.quality.toUpperCase() }));
   if (isFavorite(movie.key)) poster.appendChild(icon('star', 'fav-mark'));
   const p = getProgress(movie.key);
+  const isContinue = !!(opts && opts.continueRow && p);
   if (p) poster.appendChild(h('div', { class: 'progress' }, h('div', { class: 'progress-fill', style: 'width:' + Math.round(100 * p.t / p.d) + '%' })));
+  if (isContinue) poster.appendChild(h('span', { class: 'resume-play-badge', text: '▶' }));
   const numSeasons = Array.isArray(movie.seasons) ? movie.seasons.length : (movie.seasons || 0);
   const rating = ratingLabel(movie.rating);
   let movieAudioTag = movie.subs ? 'Subtitulada' : '';
@@ -74,10 +76,15 @@ export function movieCard(movie) {
       : ((langs.indexOf('castellano') >= 0 || langs.indexOf('spanish') >= 0) ? 'Castellano'
       : ((langs.indexOf('english') >= 0 || langs.indexOf('subtitulado') >= 0) ? 'Subtitulado' : ''));
   }
-  const meta = movie.type === 'series' ? [rating, numSeasons ? numSeasons + (numSeasons === 1 ? ' temporada' : ' temporadas') : 'Serie'].filter(Boolean).join(' · ')
+  let meta = movie.type === 'series' ? [rating, numSeasons ? numSeasons + (numSeasons === 1 ? ' temporada' : ' temporadas') : 'Serie'].filter(Boolean).join(' · ')
     : movie.type === 'episode' ? 'T' + movie.season + ':E' + movie.number + ' · ' + movie.title
     : [movie.year, rating, movie.quality ? movie.quality.toUpperCase() : '', movieAudioTag].filter(Boolean).join(' · ');
-  const card = h('div', { class: 'card movie focusable', 'data-key': movie.key }, [
+  if (isContinue) {
+    meta = movie.type === 'episode'
+      ? '▶ T' + movie.season + ':E' + movie.number + ' · ' + formatTime(p.t)
+      : '▶ Reanudar · ' + formatTime(p.t);
+  }
+  const card = h('div', { class: 'card movie focusable' + (isContinue ? ' is-continue' : ''), 'data-key': movie.key }, [
     poster,
     h('div', { class: 'card-name', text: movie.type === 'episode' ? movie.seriesName : movie.name }),
     h('div', { class: 'card-meta', text: meta })
@@ -90,8 +97,8 @@ export function isPosterItem(item) {
   return !!item && (item.type === 'movie' || item.type === 'series' || item.type === 'episode');
 }
 
-export function itemCard(item) {
-  return isPosterItem(item) ? movieCard(item) : liveCard(item);
+export function itemCard(item, opts) {
+  return isPosterItem(item) ? movieCard(item, opts) : liveCard(item);
 }
 
 export function moreCard(count, kind, label) {

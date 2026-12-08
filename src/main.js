@@ -15,8 +15,8 @@ import { createPinScreen } from './ui/pin-screen.js';
 import { createShowScreen } from './ui/show-screen.js';
 import { createMenu } from './ui/menu.js';
 import { loadSeriesCatalog, episodeUrl, plutoApiMovies } from './pluto.js';
-import { keyAction, registerKeys, exitApp, platform } from './platform.js';
-import { state, toggleFavorite, continueWatching, isFavorite, profiles, activeProfile, useProfile, getProgress } from './store.js';
+import { keyAction, registerKeys, exitApp, platform, isLiteTV } from './platform.js';
+import { state, toggleFavorite, continueWatching, isFavorite, profiles, activeProfile, useProfile, getProgress, clearProgress } from './store.js';
 import { activeSources, loadSources } from './sources.js';
 import { loadMovies, buildMovieRows, buildAnimeMovieRows, resolveMovie, VOD_SOURCES, isVodSourceOn } from './vod.js';
 import { loadPoseidonCatalog, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, loadPoseidonLiveUpdates, resetLiveUpdatesCache, buildPoseidonRows, getPoseidonMoviesSync, refreshPoseidonRemote, hasPoseidonSource, autoUpgradeCamFromLiveFeed } from './poseidon.js';
@@ -34,7 +34,7 @@ import { installErrorCapture } from './diag.js';
 installErrorCapture();
 import { buildDominicanRows } from './dominican.js';
 import { loadEpg, loadPlutoEpg } from './epg.js';
-import { formatClock, formatAudioLabel } from './ui/format.js';
+import { formatClock, formatAudioLabel, formatTime } from './ui/format.js';
 
 const HTTPS_ONLY = location.protocol === 'https:';
 
@@ -157,7 +157,7 @@ function homeRows() {
     if (live[i]) mixed.push(live[i]);
     if (movies[i]) mixed.push(movies[i]);
   }
-  return rows.concat(orderForTime(mixed, new Date())).slice(0, 18);
+  return rows.concat(orderForTime(mixed, new Date())).slice(0, isLiteTV ? 12 : 18);
 }
 
 // Sección Anime: canales 24/7 (Naruto, One Piece, Dragon Ball, Crunchyroll…) y películas, español primero.
@@ -310,6 +310,47 @@ app.open = function (item, list, index) {
   }
   const live = list.filter(i => i.type !== 'movie');
   player.playLive(live, Math.max(0, live.indexOf(item)));
+};
+
+app.resumeItem = function (item) {
+  if (!item) return;
+  const p = getProgress(item.key);
+  const startAt = p ? p.t : 0;
+  const savedLang = (p && p.lang) || '';
+  if (item.type === 'episode') {
+    if (item.src === 'poseidon' && (item.slug || item.servers)) {
+      const parentSeries = (app.data.seriesByKey && app.data.seriesByKey[item.seriesKey]) ||
+        getPoseidonMoviesSync().filter(s => s.key === item.seriesKey)[0];
+      let epList = [item];
+      let epIdx = 0;
+      let epToPlay = item;
+      if (parentSeries && Array.isArray(parentSeries.seasons) && parentSeries.seasons.length) {
+        const flat = parentSeries.seasons.reduce((acc, s) => acc.concat(s.episodes || []), []);
+        const foundIdx = flat.findIndex(e => e.key === item.key);
+        if (foundIdx >= 0) {
+          epList = flat;
+          epIdx = foundIdx;
+          epToPlay = flat[foundIdx];
+        }
+      }
+      app.playEpisode(epToPlay, epList, epIdx, startAt, savedLang || 'latino');
+      return;
+    }
+    openEpisode(item, true);
+    return;
+  }
+  if (item.type === 'movie') {
+    const fresh = app.data.moviesByKey[item.key] || item;
+    if (fresh !== item && item.slug && !fresh.slug) fresh.slug = item.slug;
+    if (fresh !== item && item.servers && !fresh.servers) fresh.servers = item.servers;
+    if (fresh.direct && fresh.urls && !fresh.path) {
+      app.playMovie(fresh, [fresh], 0, { urls: fresh.urls, subtitles: [], duration: fresh.runtime || 0 }, startAt, savedLang || undefined);
+    } else {
+      app.playMovie(fresh, [fresh], 0, null, startAt, savedLang || undefined);
+    }
+    return;
+  }
+  app.open(item, [item], 0);
 };
 
 app.openGrid = function (title, items) {
@@ -818,17 +859,18 @@ app.reload = function (force) {
 };
 
 // La programación cambia: cada 10 minutos se rearma "Ahora en la TV dominicana" y el orden por hora del día.
-setInterval(() => { if (started) app.rebuild(true); }, 10 * 60 * 1000);
+setInterval(() => { if (started && !player.isOpen()) app.rebuild(true); }, 10 * 60 * 1000);
 
 // "Ahora:" en los canales de Pluto TV. Su API no permite CORS: solo en las apps de TV.
 function refreshPlutoGuide() {
-  if (platform === 'web') return;
-  loadPlutoEpg(app.raw || []).then(ok => { if (ok && started) app.rebuild(true); });
+  if (platform === 'web' || player.isOpen()) return;
+  loadPlutoEpg(app.raw || []).then(ok => { if (ok && started && !player.isOpen()) app.rebuild(true); });
 }
 setInterval(refreshPlutoGuide, 60 * 60 * 1000);
 
 // Sincronización automática silenciosa del catálogo Poseidon desde GitHub Pages
 function autoSyncPoseidon() {
+  if (player.isOpen()) return;
   refreshPoseidonRemote(newMovies => {
     if (newMovies && started) {
       mergeMovies();
@@ -836,12 +878,13 @@ function autoSyncPoseidon() {
     }
   });
 }
-setTimeout(autoSyncPoseidon, 2500);
+setTimeout(autoSyncPoseidon, 15000);
 setInterval(autoSyncPoseidon, 4 * 60 * 60 * 1000);
 
 let lastLiveSyncAt = 0;
 function syncPoseidonLiveFeed(force) {
   if (kidsOn() || state.settings.sources.poseidon === false) return;
+  if (!force && player.isOpen()) return;
   loadPoseidonLiveUpdates(force).then(feed => {
     if (!feed) return;
     lastLiveSyncAt = Date.now();
@@ -868,7 +911,7 @@ function syncPoseidonLiveFeed(force) {
     }).catch(() => {});
   }).catch(() => {});
 }
-setTimeout(() => syncPoseidonLiveFeed(false), 3500);
+setTimeout(() => syncPoseidonLiveFeed(false), 9000);
 setInterval(() => syncPoseidonLiveFeed(false), 45 * 60 * 1000);
 
 // Consulta las tendencias solo cuando se visita Anime y vuelve a hacerlo a las 12 horas.
@@ -949,10 +992,34 @@ function openContextMenu() {
     const fav = isFavorite(item.key);
     const isLive = item.type !== 'movie' && item.type !== 'series' && item.type !== 'episode';
     const isPoseidonMedia = item.src === 'poseidon' && (item.type === 'movie' || item.type === 'episode');
+    const prog = !isLive ? getProgress(item.key) : null;
     menu.open({
       title: item.name,
       items: [
-        { label: isLive ? 'Ver ahora' : 'Ver detalles', icon: 'play', action: () => { if (f._onEnter) f._onEnter(); } },
+        prog ? { label: '▶ Reanudar desde ' + formatTime(prog.t), icon: 'play', action: () => app.resumeItem(item) } : null,
+        prog ? {
+          label: 'Empezar desde el inicio',
+          icon: 'restart',
+          action: () => {
+            if (item.type === 'episode') openEpisode(item, false);
+            else app.playMovie(app.data.moviesByKey[item.key] || item, [item], 0, null, 0, prog.lang || undefined);
+          }
+        } : null,
+        {
+          label: isLive ? 'Ver ahora' : (prog ? (item.type === 'episode' ? 'Ver todos los episodios' : 'Ver detalles') : 'Ver detalles'),
+          icon: prog ? 'guide' : 'play',
+          action: () => app.open(item, (f._row && f._row.items) || [item], typeof f._index === 'number' ? f._index : 0)
+        },
+        prog ? {
+          label: 'Quitar de Continuar viendo',
+          icon: 'check',
+          action: () => {
+            clearProgress(item.key);
+            app.markDirty();
+            refreshCurrent();
+            app.toast('Quitado de Continuar viendo');
+          }
+        } : null,
         isPoseidonMedia ? {
           label: '🔍 Diagnóstico del motor',
           icon: 'search',
@@ -1228,8 +1295,8 @@ setInterval(() => {
 
 registerKeys();
 app.reload(false);
-// Las series se cargan en segundo plano poco después de abrir (no compiten con el arranque).
-setTimeout(() => app.loadSeries(), 20000);
+// Las series se cargan en segundo plano poco después de abrir (en TVs livianas, bajo demanda al entrar a Series).
+setTimeout(() => { if (!isLiteTV && !player.isOpen()) app.loadSeries(); }, 20000);
 
 // Señales del proyecto en GitHub Pages: canales verificados anoche y aviso de versión nueva en la TV.
 loadVerified().then(ok => { if (ok && started) app.rebuild(true); });
