@@ -160,7 +160,7 @@ function topKey(counts, skip) {
 export function tasteRows(channels, movies, seen) {
   const rows = [];
   topOf(taste.genres, 2).forEach(g => {
-    const items = movies.filter(m => m.genres.indexOf(g) >= 0 && !seen[m.key] && m.lang === 'es').slice(0, 30);
+    const items = movies.filter(m => m.genres.indexOf(g) >= 0 && !seen[m.key] && m.lang === 'es' && isPlayableShowcase(m)).slice(0, 30);
     if (items.length >= 4) rows.push({ id: 'taste:g:' + g, title: 'Para ti · ' + genreLabel(g), items });
   });
   topOf(taste.cats, 2).forEach(c => {
@@ -196,7 +196,7 @@ export function recommendations(channels, movies, recents, favorites, progress) 
     movieTaste.forEach(m => (m.genres || []).forEach(g => { counts[g] = (counts[g] || 0) + 1; }));
     const genre = topKey(counts, []);
     if (genre) {
-      const items = movies.filter(m => m.genres.indexOf(genre) >= 0 && !seen[m.key]).slice(0, 30);
+      const items = movies.filter(m => m.genres.indexOf(genre) >= 0 && !seen[m.key] && isPlayableShowcase(m)).slice(0, 30);
       const base = movieTaste.filter(m => (m.genres || []).indexOf(genre) >= 0)[0];
       if (items.length >= 3) rows.push({ id: 'smart:movies', title: 'Porque te gustó ' + base.name + ': más ' + genreLabel(genre).toLowerCase(), items });
     }
@@ -221,7 +221,7 @@ function pick(list) {
 export function surprise(channels, movies, d) {
   const part = daypart(d);
   const movieOdds = part === 'noche' || part === 'madrugada' ? 0.6 : 0.3;
-  const esMovies = movies.filter(m => m.lang === 'es');
+  const esMovies = movies.filter(m => m.lang === 'es' && isPlayableShowcase(m));
   if (esMovies.length && Math.random() < movieOdds) {
     const genres = topOf(taste.genres, 3);
     const pool = genres.length ? esMovies.filter(m => m.genres.some(g => genres.indexOf(g) >= 0)) : esMovies;
@@ -344,4 +344,47 @@ export function resolveTheme(setting, d) {
   if (setting === 'light' || setting === 'dark') return setting;
   const h = d.getHours();
   return h >= 7 && h < 19 ? 'light' : 'dark';
+}
+
+// ---------- Comandos de voz naturales en español ----------
+const VOICE_PLAY_RE = /^(?:dale\s+play|quiero\s+ver|vamos\s+a\s+ver|ponme|poner|pon|reproduce|reproducir|abre|abrir|ver|play)\b\s*/i;
+const VOICE_SEARCH_RE = /^(?:b[uú]scame|buscar|busca|encu[eé]ntrame|encuentra|mu[eé]strame|muestra)\b\s*/i;
+const VOICE_SUFFIX_RE = /\s+(?:en\s+pel[ií]culas\s+edwin|en\s+telelibre|en\s+la\s+app|por\s+favor)$/i;
+
+export function parseVoiceCommand(rawText) {
+  const raw = String(rawText || '').trim();
+  if (!raw) return { raw: '', query: '', autoplay: false, preferType: '' };
+  let text = raw.replace(/[?!.,;:¡¿]+$/g, '').replace(/\s+/g, ' ').trim();
+  while (VOICE_SUFFIX_RE.test(text)) {
+    text = text.replace(VOICE_SUFFIX_RE, '').trim();
+  }
+  let autoplay = false;
+  let hadVerb = false;
+  if (VOICE_PLAY_RE.test(text)) {
+    autoplay = true;
+    hadVerb = true;
+    text = text.replace(VOICE_PLAY_RE, '').trim();
+  } else if (VOICE_SEARCH_RE.test(text)) {
+    hadVerb = true;
+    text = text.replace(VOICE_SEARCH_RE, '').trim();
+  }
+  if (hadVerb) {
+    text = text.replace(/^a\s+/i, '').trim();
+  }
+  let preferType = '';
+  if (/^(?:la\s+|una\s+|las\s+)?(?:serie|miniserie)\s+(?:de\s+)?/i.test(text)) {
+    preferType = 'series';
+    text = text.replace(/^(?:la\s+|una\s+|las\s+)?(?:serie|miniserie)\s+(?:de\s+)?/i, '').trim();
+  } else if (/^(?:la\s+|una\s+)?(?:pel[ií]cula|peli)\s+(?:de\s+)?/i.test(text)) {
+    preferType = 'movie';
+    text = text.replace(/^(?:la\s+|una\s+)?(?:pel[ií]cula|peli)\s+(?:de\s+)?/i, '').trim();
+  } else if (/^(?:el\s+|un\s+)?(?:canal|emisora)\s+(?:de\s+)?/i.test(text)) {
+    preferType = 'live';
+    text = text.replace(/^(?:el\s+|un\s+)?(?:canal|emisora)\s+(?:de\s+)?/i, '').trim();
+  }
+  while (VOICE_SUFFIX_RE.test(text)) {
+    text = text.replace(VOICE_SUFFIX_RE, '').trim();
+  }
+  text = text.replace(/[?!.,;:¡¿]+$/g, '').trim();
+  return { raw, query: text || raw, autoplay, preferType };
 }

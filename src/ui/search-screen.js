@@ -20,6 +20,7 @@ export function createSearchScreen(app) {
   const resultsScroll = h('div', { class: 'grid-scroll', 'data-scroll': 'y', 'data-scroll-pad': '20' }, results);
   let timer = null;
   let remoteTimer = null;
+  let imgTimer = null;
   let token = 0;
 
   query._onEnter = () => {
@@ -131,6 +132,7 @@ export function createSearchScreen(app) {
       kb.setValue(v);
       query.value = v;
       run(v);
+      if (results.firstChild) focus(results.firstChild);
     },
     firstFocus() {
       return kb.el.querySelector('.focusable') || query;
@@ -158,8 +160,16 @@ export function createSearchScreen(app) {
       }
       return false;
     },
+    onAction(action, current) {
+      if (action === 'back' && closest(current, '.results')) {
+        focus(query);
+        return true;
+      }
+      return false;
+    },
     onFocus() {
-      loadVisibleImages(el);
+      clearTimeout(imgTimer);
+      imgTimer = setTimeout(() => { if (el.classList.contains('active')) loadVisibleImages(el); }, 100);
     }
   };
   return screen;

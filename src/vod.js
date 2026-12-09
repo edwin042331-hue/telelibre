@@ -19,6 +19,7 @@ const SUBTITLED = FEATURE_FILMS + ' AND (title:(VOSE OR subtitulada OR subtitula
 
 export const VOD_SOURCES = [
   { id: 'pluto-vod-do', kind: 'pluto', name: 'Pluto TV · Películas (República Dominicana)', url: PLUTO_VOD + 'DO.m3u', noCache: true },
+  { id: 'pluto-vod-es', kind: 'pluto', name: 'Pluto TV · Películas (España)', url: PLUTO_VOD + 'ES.m3u', noCache: true },
   { id: 'ia-es', kind: 'ia', name: 'Internet Archive · Cine en español', query: FEATURE_FILMS + ' AND language:(spa OR Spanish)' + NO_ADULT, rows: 600 },
   { id: 'ia-subs', kind: 'ia', name: 'Internet Archive · Subtituladas al español', query: SUBTITLED + NO_ADULT, rows: 400, lang: 'en', subs: true, anyGenre: true },
   { id: 'pluto-vod-us', kind: 'pluto', name: 'Pluto TV · Movies (inglés)', url: PLUTO_VOD + 'US.m3u', noCache: true, lang: 'en' },
@@ -107,8 +108,39 @@ export function plutoMovie(entry, source) {
     lang: group.indexOf('español') >= 0 ? 'es' : (source.lang || 'es'),
     // El póster original pesa ~750 KB; Pluto lo redimensiona con ?w=.
     direct: true,
+    path: '/stitch/hls/episode/' + m[1] + '/master.m3u8',
     poster: img + '?w=300',
     art: img + '?w=900',
+    urls: [entry.url],
+    src: source.id
+  };
+}
+
+export function customVodMovie(entry, source, index) {
+  if (!entry || !entry.name || !/^https?:\/\//i.test(entry.url || '')) return null;
+  const ym = /\(\s*((?:19|20)\d{2})\s*\)/.exec(entry.name);
+  const cleaned = cleanTitle(entry.name);
+  const genres = [];
+  (entry.groups || []).forEach(gr => {
+    const label = String(gr || '').trim();
+    if (!label) return;
+    const k = guessPlutoGenre(label) || genreOf(label.toLowerCase());
+    if (k && genres.indexOf(k) < 0) genres.push(k);
+  });
+  return {
+    type: 'movie',
+    key: 'customvod:' + source.id + ':' + index,
+    name: cleaned.title || entry.name,
+    year: cleaned.year || (ym ? ym[1] : ''),
+    genres,
+    regions: [],
+    runtime: 0,
+    subs: !!cleaned.subs,
+    lang: 'es',
+    direct: true,
+    customVod: true,
+    poster: entry.logo || '',
+    art: entry.logo || '',
     urls: [entry.url],
     src: source.id
   };
@@ -211,13 +243,14 @@ function searchUrl(query, rows) {
 
 function parseSource(source, text) {
   if (source.kind === 'pluto') return parseM3U(text).map(e => plutoMovie(e, source)).filter(Boolean);
+  if (source.kind === 'custom-vod') return parseM3U(text).map((e, i) => customVodMovie(e, source, i)).filter(Boolean);
   return JSON.parse(text).response.docs.map(d => toMovie(d, source)).filter(Boolean);
 }
 
 function fetchSource(source, force) {
   const cached = source.noCache ? null : load('vod:' + source.id, null);
   if (!force && cached && Date.now() - cached.t < CACHE_TTL) return Promise.resolve({ source, movies: cached.movies, fromCache: true });
-  const url = source.kind === 'pluto' ? source.url : searchUrl(source.query, source.rows);
+  const url = (source.kind === 'pluto' || source.kind === 'custom-vod') ? source.url : searchUrl(source.query, source.rows);
   return getText(url, 30000).then(text => {
     const movies = parseSource(source, text);
     if (!source.noCache) save('vod:' + source.id, { t: Date.now(), movies });
@@ -229,7 +262,10 @@ function fetchSource(source, force) {
 }
 
 export function loadMovies(settings, opts) {
-  const sources = VOD_SOURCES.filter(s => isVodSourceOn(s, settings));
+  const customVod = (settings && Array.isArray(settings.customVod) ? settings.customVod : [])
+    .filter(c => c && c.enabled)
+    .map(c => Object.assign({ kind: 'custom-vod', noCache: true }, c));
+  const sources = VOD_SOURCES.filter(s => isVodSourceOn(s, settings)).concat(customVod);
   return Promise.all(sources.map(s => fetchSource(s, opts && opts.force).then(r => {
     if (opts && opts.onProgress) opts.onProgress(r);
     return r;
@@ -279,6 +315,8 @@ function isFrom(prefix) {
 // Orden: lo nuevo en español, subtituladas, cine por país y género; al final, la sección en inglés.
 export function buildMovieRows(movies) {
   const rows = [];
+  const customVod = movies.filter(isFrom('customvod:'));
+  if (customVod.length) rows.push({ id: 'mv:custom', title: 'Mis películas (M3U propio)', items: customVod });
   const es = movies.filter(m => m.lang === 'es');
   const en = movies.filter(m => m.lang === 'en');
   const subtitled = movies.filter(m => m.subs);

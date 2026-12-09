@@ -94,16 +94,54 @@ test('películas: duración, títulos y filtro de contenido sin género', () => 
   assert.deepEqual(rows.map(r => r.id), ['mv:top', 'mv:r:mexicano', 'mv:g:drama', 'mv:g:musical']);
 });
 
-test('Pluto VOD: id del episodio, género y póster liviano', async () => {
+test('Pluto VOD: id del episodio, path de stitcher vivo, género y póster liviano', async () => {
   const { plutoMovie } = await import('../src/vod.js');
   const [entry] = parseM3U(`#EXTM3U
 #EXTINF:-1 group-title="Cine Acción" tvg-name="Avalancha",Avalancha
 https://cfd.prd.pluto.tv/v2/stitch/hls/episode/63d414b6200a670013670138/master.m3u8?jwt=abc`);
   const m = plutoMovie(entry, { id: 'pluto-vod-do' });
   assert.equal(m.key, 'pluto:63d414b6200a670013670138');
+  assert.equal(m.path, '/stitch/hls/episode/63d414b6200a670013670138/master.m3u8');
   assert.deepEqual(m.genres, ['accion']);
   assert.equal(m.direct, true);
   assert.match(m.poster, /poster\.jpg\?w=300$/);
+});
+
+test('customVodMovie y buildMovieRows: lista M3U VOD propia y filtrado seguro', async () => {
+  const { customVodMovie, buildMovieRows } = await import('../src/vod.js');
+  const m3u = `#EXTM3U
+#EXTINF:-1 group-title="Cine Acción" tvg-logo="https://nas.local/p1.jpg",Misión Rescate (2024)
+https://nas.local/movies/rescate.mp4
+#EXTINF:-1 group-title="Drama",Sin Logo - VOSE
+http://192.168.1.10/video.mkv
+#EXTINF:-1,Insegura
+ftp://nas.local/bad.mp4`;
+  const src = { id: 'customvod-1', kind: 'custom-vod', enabled: true };
+  const items = parseM3U(m3u).map((e, i) => customVodMovie(e, src, i)).filter(Boolean);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].key, 'customvod:customvod-1:0');
+  assert.equal(items[0].name, 'Misión Rescate');
+  assert.equal(items[0].year, '2024');
+  assert.deepEqual(items[0].genres, ['accion']);
+  assert.equal(items[0].customVod, true);
+  assert.equal(items[1].subs, true);
+  assert.equal(items[1].poster, '');
+  const rows = buildMovieRows(items);
+  assert.equal(rows[0].id, 'mv:custom');
+  assert.equal(rows[0].title, 'Mis películas (M3U propio)');
+  assert.equal(rows[0].items.length, 2);
+});
+
+test('FAST nuevas: Tubi TV y Pluto TV Chile se clasifican correctamente', () => {
+  const tubiSrc = { id: 'tubi-us', country: 'us', groupMode: 'none', category: 'tubi', lang: 'en' };
+  const clSrc = { id: 'pluto-cl', country: 'cl' };
+  const tubi = toChannel({ name: 'Tubi Cinema', tvgId: '', groups: ['Fast Tubi'], url: 'https://tubi.example/live.m3u8', logo: '', country: '' }, tubiSrc);
+  const cl = toChannel({ name: 'Pluto Cine Chile', tvgId: '62e9.cl', groups: ['Películas'], url: 'https://pluto.example/cl.m3u8', logo: '', country: '' }, clSrc);
+  assert.deepEqual(tubi.cats, ['tubi']);
+  assert.equal(tubi.lang, 'en');
+  assert.equal(cl.country, 'cl');
+  assert.equal(cl.lang, 'es');
+  assert.deepEqual(cl.cats, ['movies']);
 });
 
 test('idioma y anime: listas multilingües por país, variantes regionales y gaming fuera', () => {

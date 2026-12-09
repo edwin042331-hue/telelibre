@@ -45,6 +45,11 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="telelibre" android:host="open" />
             </intent-filter>
+            <!-- Búsqueda dirigida a TeleLibre desde el sistema / teclado / control -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>

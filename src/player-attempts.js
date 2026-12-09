@@ -47,6 +47,13 @@ export function buildHlsConfig(opts) {
     capLevelOnFPSDrop: q !== 'hd' || lite,
     startLevel: q === 'saver' ? 0 : -1,
     abrEwmaDefaultEstimate: q === 'saver' ? 350000 : (q === 'hd' ? 2500000 : (lite ? 600000 : 1000000)),
+    abrBandWidthFactor: 0.85,
+    abrBandWidthUpFactor: 0.7,
+    abrMaxWithRealBitrate: true,
+    maxStarvationDelay: 4,
+    maxLoadingDelay: 4,
+    nudgeMaxRetry: 5,
+    nudgeOffset: 0.15,
     backBufferLength: q === 'saver' ? 8 : (lite ? 10 : 12),
     maxBufferLength: q === 'saver' ? 14 : (q === 'hd' ? (lite ? 24 : 40) : (lite ? 18 : 30)),
     maxMaxBufferLength: q === 'saver' ? 24 : (q === 'hd' ? (lite ? 45 : 80) : (lite ? 36 : 60)),
@@ -72,4 +79,90 @@ export function capLevelForSaver(levels) {
     if (h > 0 && h <= 720) best = i;
   }
   return best >= 0 ? best : 0;
+}
+
+/** Controlador ABR bidireccional: baja rápido si la red se congela y vuelve a subir cuando el búfer y el ancho de banda son estables. */
+export function createAbrController() {
+  let capLevel = -1;
+  let stallCount = 0;
+  let smoothSec = 0;
+  let saverCap = -1;
+
+  function cooldownFor(stalls) {
+    if (stalls <= 1) return 25;
+    if (stalls === 2) return 40;
+    return 60;
+  }
+
+  return {
+    reset(qualityMode, levels) {
+      stallCount = 0;
+      smoothSec = 0;
+      saverCap = (qualityMode === 'saver' && Array.isArray(levels) && levels.length > 1)
+        ? capLevelForSaver(levels)
+        : -1;
+      capLevel = saverCap;
+      return capLevel;
+    },
+    onStall(levels, currentLevel, qualityMode) {
+      smoothSec = 0;
+      stallCount++;
+      if (!Array.isArray(levels) || levels.length <= 1 || qualityMode === 'hd') {
+        return { action: 'switch', capLevel, height: 0 };
+      }
+      const hasCur = typeof currentLevel === 'number' && currentLevel >= 0;
+      const base = capLevel >= 0
+        ? (hasCur ? Math.min(capLevel, currentLevel) : capLevel)
+        : (hasCur ? currentLevel : levels.length - 1);
+      if (base <= 0) {
+        return {
+          action: 'switch',
+          capLevel: 0,
+          height: (levels[0] && levels[0].height) || 0
+        };
+      }
+      capLevel = base - 1;
+      return {
+        action: 'stepDown',
+        capLevel,
+        height: (levels[capLevel] && levels[capLevel].height) || 0
+      };
+    },
+    onTick(dtSec, info) {
+      if (!dtSec || dtSec <= 0 || capLevel < 0 || !info) return null;
+      const levels = info.levels;
+      if (!Array.isArray(levels) || levels.length <= 1) return null;
+      if (info.qualityMode === 'saver') return null;
+
+      if ((info.bufferAheadSec || 0) >= 10) {
+        smoothSec += dtSec;
+      } else {
+        smoothSec = Math.max(0, smoothSec - dtSec * 0.5);
+      }
+      if (smoothSec < cooldownFor(stallCount)) return null;
+
+      const nextIdx = capLevel + 1;
+      if (nextIdx >= levels.length) {
+        capLevel = -1;
+        smoothSec = 0;
+        const topLv = levels[levels.length - 1];
+        return { action: 'stepUp', capLevel: -1, height: (topLv && topLv.height) || 0 };
+      }
+      const nextLv = levels[nextIdx];
+      const nextBitrate = nextLv && nextLv.bitrate;
+      const bw = info.bandwidthEstimate || 0;
+      if (nextBitrate > 0 && bw > 0 && bw < nextBitrate * 1.35) return null;
+
+      capLevel = nextIdx >= levels.length - 1 ? -1 : nextIdx;
+      smoothSec = 0;
+      return {
+        action: 'stepUp',
+        capLevel,
+        height: (nextLv && nextLv.height) || 0
+      };
+    },
+    getState() {
+      return { capLevel, stallCount, smoothSec };
+    }
+  };
 }

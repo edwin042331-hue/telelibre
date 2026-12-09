@@ -5,7 +5,7 @@ import { itemCard, moreCard, loadVisibleImages, isPosterItem } from './card.js';
 import { itemTags, formatTime, formatClock, formatLanguagesSummary } from './format.js';
 import { getProgress } from '../store.js';
 import { nowNext } from '../epg.js';
-import { EDWIN_GENRES, buildPoseidonRows, getPoseidonMoviesSync, searchPoseidonLive } from '../poseidon.js';
+import { EDWIN_GENRES, buildPoseidonRows, getPoseidonMoviesSync, searchPoseidonLive, hasDirectPoseidonServer } from '../poseidon.js';
 import { TMDB_SECTIONS, loadTmdbManifest } from '../tmdb.js';
 import { createKeyboard, handlePhysicalKey } from './keyboard.js';
 import { icon } from './icons.js';
@@ -128,6 +128,28 @@ export function createPoseidonScreen(app) {
     });
   }
 
+  function normSearchQuery(value) {
+    return String(value || '').trim().toLowerCase()
+      .replace(/[áàäâ]/g, 'a').replace(/[éèëê]/g, 'e')
+      .replace(/[íìïî]/g, 'i').replace(/[óòöô]/g, 'o')
+      .replace(/[úùüû]/g, 'u');
+  }
+
+  function countLocalMatches(query) {
+    const q = normSearchQuery(query);
+    if (!q) return 0;
+    const list = getPoseidonMoviesSync() || [];
+    let count = 0;
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      const n = normSearchQuery(m.name);
+      const o = normSearchQuery(m.overview || m.summary);
+      const y = String(m.year || '');
+      if (n.indexOf(q) >= 0 || o.indexOf(q) >= 0 || y === q) count++;
+    }
+    return count;
+  }
+
   function doLiveSearch(q) {
     clearTimeout(liveSearchTimer);
     liveResults = [];
@@ -138,8 +160,17 @@ export function createPoseidonScreen(app) {
         const localKeys = {};
         (getPoseidonMoviesSync() || []).forEach(m => { localKeys[m.key] = true; });
         liveResults = (results || []).filter(m => !localKeys[m.key]);
+        if (searchModal.classList.contains('open')) {
+          const n = countLocalMatches(searchQuery);
+          searchStatus.textContent = liveResults.length
+            ? (n + ' en catálogo + ' + liveResults.length + ' en vivo · pulsa Ver resultados')
+            : (n + ' en catálogo para "' + searchQuery.trim() + '"');
+          return;
+        }
         if (liveResults.length) {
-          render();
+          const cur = getFocused();
+          renderRowsOnly(true);
+          if (!cur || genreBar.contains(cur) || !rowsEl.contains(getFocused())) focusAfterSearch();
         }
       }).catch(() => {});
     }, 400);
@@ -165,10 +196,13 @@ export function createPoseidonScreen(app) {
       heroHint.textContent = 'OK para elegir temporada y episodios';
     } else if (item.type === 'episode') {
       heroHint.textContent = 'T' + item.season + ':E' + item.number + ' · OK para abrir serie y ver';
+    } else if (!hasDirectPoseidonServer(item)) {
+      heroHint.textContent = '⚠ Sin servidor directo para TV · OK para comprobar enlaces en vivo';
     } else {
       const audioSummary = formatLanguagesSummary(item.languages);
+      const q = String(item.quality || '').toUpperCase();
       const bits = [];
-      if (item.quality) bits.push('Calidad: ' + item.quality);
+      if (q) bits.push('Calidad: ' + (q === 'CAM' ? 'En cámara (CAM)' : q));
       if (audioSummary) bits.push('Audio: ' + audioSummary);
       heroHint.textContent = bits.length ? bits.join(' · ') + ' · OK para ver detalles' : 'OK para ver detalles';
     }
@@ -237,43 +271,45 @@ export function createPoseidonScreen(app) {
     if (app.showKeyboard) app.showKeyboard();
   };
 
-  searchInputVal.addEventListener('input', () => {
-    searchQuery = searchInputVal.value;
-    if (searchKeyboard) searchKeyboard.setValue(searchQuery);
-    searchStatus.textContent = searchQuery ? 'Filtrando por "' + searchQuery + '"' : 'Escribe para filtrar el catálogo';
+  function updateTypingSearch(val) {
+    searchQuery = val;
+    if (searchQuery && searchQuery.trim()) {
+      const n = countLocalMatches(searchQuery);
+      searchStatus.textContent = n + ' en catálogo para "' + searchQuery.trim() + '" · buscando en vivo…';
+    } else {
+      searchStatus.textContent = 'Escribe para filtrar el catálogo de Películas Edwin';
+    }
     doLiveSearch(searchQuery);
-    render();
+    if (!searchModal.classList.contains('open')) renderRowsOnly(false);
+  }
+
+  function applySearchAndFocus() {
+    if (app.hideKeyboard) app.hideKeyboard();
+    closeSearchModal();
+    updateActivePillClasses();
+    renderRowsOnly(false);
+    focusAfterSearch();
+  }
+
+  searchInputVal.addEventListener('input', () => {
+    if (searchKeyboard) searchKeyboard.setValue(searchInputVal.value);
+    updateTypingSearch(searchInputVal.value);
   });
 
   searchInputVal.addEventListener('keydown', e => {
-    if (e.keyCode === 13) {
-      if (app.hideKeyboard) app.hideKeyboard();
-      closeSearchModal();
-      render();
-      focusAfterSearch();
-    }
+    if (e.keyCode === 13) applySearchAndFocus();
   });
 
   const confirmBtn = searchActions.firstChild;
-  if (confirmBtn) {
-    confirmBtn._onEnter = () => {
-      if (app.hideKeyboard) app.hideKeyboard();
-      closeSearchModal();
-      render();
-      focusAfterSearch();
-    };
-  }
+  if (confirmBtn) confirmBtn._onEnter = applySearchAndFocus;
 
   function openSearchModal() {
     searchModal.classList.add('open');
     searchInputVal.value = searchQuery || '';
     if (!searchKeyboard) {
       searchKeyboard = createKeyboard('search', val => {
-        searchQuery = val;
         searchInputVal.value = val;
-        searchStatus.textContent = val ? 'Filtrando por "' + val + '"' : 'Escribe para filtrar el catálogo';
-        doLiveSearch(searchQuery);
-        render();
+        updateTypingSearch(val);
       });
       searchBox.appendChild(searchKeyboard.el);
     } else {
@@ -298,6 +334,15 @@ export function createPoseidonScreen(app) {
     ]);
     searchPill._onEnter = openSearchModal;
     genreBar.appendChild(searchPill);
+
+    if (app.canVoice) {
+      const voicePill = h('div', { class: 'genre-pill genre-voice focusable', tabindex: '-1' }, [
+        icon('mic'),
+        h('span', { text: 'Hablar' })
+      ]);
+      voicePill._onEnter = () => app.voiceSearch();
+      genreBar.appendChild(voicePill);
+    }
 
     EDWIN_GENRES.forEach(g => {
       const isActive = (g.id === activeGenre && !searchQuery);
@@ -363,8 +408,16 @@ export function createPoseidonScreen(app) {
     }
 
     heroKey = null;
-    const first = rows[0] && rows[0].items[0];
-    setHero(keptCard ? keptCard._item : first, keptCard && keptCard._row ? keptCard._row : rows[0]);
+    let firstRow = null;
+    let firstItem = null;
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].items && rows[i].items.length) {
+        firstRow = rows[i];
+        firstItem = rows[i].items[0];
+        break;
+      }
+    }
+    setHero(keptCard ? keptCard._item : firstItem, keptCard && keptCard._row ? keptCard._row : firstRow);
     loadVisibleImages(el);
   }
 
@@ -536,6 +589,19 @@ export function createPoseidonScreen(app) {
           if (searchPill) focus(searchPill);
           return true;
         }
+      } else if (action === 'back' && searchQuery) {
+        clearTimeout(liveSearchTimer);
+        searchQuery = '';
+        liveResults = [];
+        if (searchInputVal) searchInputVal.value = '';
+        if (searchKeyboard) searchKeyboard.setValue('');
+        updateActivePillClasses();
+        renderRowsOnly(false);
+        const firstCard = rowsEl.querySelector('.focusable');
+        const activePill = genreBar.querySelector('.genre-pill.active') || genreBar.querySelector('.genre-pill.focusable');
+        if (firstCard) focus(firstCard);
+        else if (activePill) { centerPill(activePill); focus(activePill); }
+        return true;
       }
       return false;
     },
@@ -547,11 +613,13 @@ export function createPoseidonScreen(app) {
       if (searchInputVal) searchInputVal.value = text;
       if (searchKeyboard) searchKeyboard.setValue(text);
       closeSearchModal();
+      updateActivePillClasses();
       doLiveSearch(searchQuery);
-      render();
+      renderRowsOnly(false);
       focusAfterSearch();
     },
     onRawKey(e) {
+      if (document.activeElement === searchInputVal) return false;
       if (searchModal.classList.contains('open') && searchKeyboard) {
         return handlePhysicalKey(e, searchKeyboard);
       }

@@ -1,7 +1,7 @@
 // Catálogo y filas para la sección Poseidon (Estrenos de Cine HD y CAM)
 import { getText } from './net.js';
 import { state, continueWatching } from './store.js';
-import { findSlugLive, probePoseidonLanguages, fetchLiveServers, isVidHideHost, deriveQualityFromServers } from './resolvers.js';
+import { findSlugLive, probePoseidonLanguages, fetchLiveServers, isVidHideHost, deriveQualityFromServers, isResolvableServer } from './resolvers.js';
 
 function smallImage(url, size) {
   if (typeof url !== 'string' || !/^https:\/\/image\.tmdb\.org\/t\/p\/(original|w[0-9]+)\/[A-Za-z0-9._-]+$/.test(url)) return '';
@@ -68,6 +68,35 @@ export function hasPoseidonSource(item) {
   if (item.slug) return true;
   if (item.servers && Object.keys(item.servers).some(k => Array.isArray(item.servers[k]) && item.servers[k].length > 0)) return true;
   return !!((item.stream && item.stream.length > 5) || (item.url && item.url.length > 5));
+}
+
+// Indica si el título tiene al menos un servidor reproducible directo en TV (evita falsos positivos con solo voe/dood/netu).
+export function hasDirectPoseidonServer(item) {
+  if (!item || item.src !== 'poseidon' || item.type !== 'movie') return true;
+  const map = item.servers;
+  if (!map || typeof map !== 'object') return true;
+  const keys = Object.keys(map);
+  let total = 0;
+  for (let i = 0; i < keys.length; i++) {
+    const list = map[keys[i]];
+    if (!Array.isArray(list) || !list.length) continue;
+    total += list.length;
+    for (let j = 0; j < list.length; j++) {
+      if (isResolvableServer(list[j])) return true;
+    }
+  }
+  return total === 0;
+}
+
+function prioritizePlayable(arr) {
+  if (!Array.isArray(arr) || arr.length <= 1) return arr;
+  const ok = [];
+  const blocked = [];
+  for (let i = 0; i < arr.length; i++) {
+    if (hasDirectPoseidonServer(arr[i])) ok.push(arr[i]);
+    else blocked.push(arr[i]);
+  }
+  return blocked.length ? ok.concat(blocked) : arr;
 }
 
 // Catálogo base de estrenos con servidores reales y calidades verificadas (HD / CAM)
@@ -2207,12 +2236,12 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
   // Búsqueda por texto dentro de Películas Edwin
   if (searchQuery && typeof searchQuery === 'string' && searchQuery.trim()) {
     const q = searchText(searchQuery.trim());
-    const matches = list.filter(m => {
+    const matches = prioritizePlayable(list.filter(m => {
       const n = searchText(m.name);
       const o = searchText(m.overview || m.summary);
       const y = String(m.year || '');
       return n.indexOf(q) >= 0 || o.indexOf(q) >= 0 || y === q;
-    });
+    }));
     if (matches.length > 0 || !(Array.isArray(extraLiveItems) && extraLiveItems.length > 0)) {
       rows.push({
         id: 'ps:search',
@@ -2229,7 +2258,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
       });
     }
 
-    const extra2026 = list.filter(m => m.year === 2026 && matches.indexOf(m) < 0).slice(0, 15);
+    const extra2026 = prioritizePlayable(list.filter(m => m.year === 2026 && matches.indexOf(m) < 0)).slice(0, 15);
     if (extra2026.length) {
       rows.push({
         id: 'ps:search_suggestions',
@@ -2281,8 +2310,8 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
       if (genre === 'estrenos' && liveFeed && Array.isArray(liveFeed.premierMovies) && liveFeed.premierMovies.length >= 2) {
         rows.push({ id: 'ps:tab_estrenos_live', title: '🎬 Estrenos recientes en vivo', items: liveFeed.premierMovies, browseSection: 'peliculas/estrenos' });
       }
-      const y2026 = list.filter(m => m.year >= 2026 && m.type !== 'series');
-      const hd2026 = y2026.filter(m => (m.quality || '').toUpperCase() === 'HD');
+      const y2026 = prioritizePlayable(list.filter(m => m.year >= 2026 && m.type !== 'series'));
+      const hd2026 = y2026.filter(m => (m.quality || '').toUpperCase() === 'HD' && hasDirectPoseidonServer(m));
       const acc2026 = y2026.filter(m => (m.genres || []).indexOf('accion') >= 0);
       const ter2026 = y2026.filter(m => (m.genres || []).indexOf('terror') >= 0 || (m.genres || []).indexOf('suspenso') >= 0);
       const com2026 = y2026.filter(m => (m.genres || []).indexOf('comedia') >= 0);
@@ -2298,9 +2327,9 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     }
 
     if (genre === 'accion') {
-      const items = list.filter(m => ((m.genres || []).indexOf('accion') >= 0 || (m.genres || []).indexOf('aventura') >= 0) && m.type !== 'series');
+      const items = prioritizePlayable(list.filter(m => ((m.genres || []).indexOf('accion') >= 0 || (m.genres || []).indexOf('aventura') >= 0) && m.type !== 'series'));
       const y26 = items.filter(m => m.year === 2026);
-      const hd = items.filter(m => (m.quality || '').toUpperCase() === 'HD');
+      const hd = items.filter(m => (m.quality || '').toUpperCase() === 'HD' && hasDirectPoseidonServer(m));
       if (y26.length) rows.push({ id: 'ps:acc_26', title: '🔥 Estrenos 2026 de Acción y Aventura (' + y26.length + ')', items: y26 });
       if (hd.length) rows.push({ id: 'ps:acc_hd', title: '💎 Acción en HD 1080p (' + hd.length + ')', items: hd });
       rows.push({ id: 'ps:acc_all', title: '💥 Catálogo Completo de Acción (' + items.length + ')', items: items });
@@ -2308,9 +2337,9 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     }
 
     if (genre === 'terror') {
-      const items = list.filter(m => ((m.genres || []).indexOf('terror') >= 0 || (m.genres || []).indexOf('suspenso') >= 0) && m.type !== 'series');
+      const items = prioritizePlayable(list.filter(m => ((m.genres || []).indexOf('terror') >= 0 || (m.genres || []).indexOf('suspenso') >= 0) && m.type !== 'series'));
       const y26 = items.filter(m => m.year === 2026);
-      const hd = items.filter(m => (m.quality || '').toUpperCase() === 'HD');
+      const hd = items.filter(m => (m.quality || '').toUpperCase() === 'HD' && hasDirectPoseidonServer(m));
       if (y26.length) rows.push({ id: 'ps:ter_26', title: '🔥 Estrenos 2026 de Terror y Suspenso (' + y26.length + ')', items: y26 });
       if (hd.length) rows.push({ id: 'ps:ter_hd', title: '💎 Terror en HD 1080p (' + hd.length + ')', items: hd });
       rows.push({ id: 'ps:ter_all', title: '👻 Catálogo Completo de Terror y Suspenso (' + items.length + ')', items: items });
@@ -2318,9 +2347,9 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     }
 
     if (genre === 'scifi') {
-      const items = list.filter(m => (m.genres || []).indexOf('scifi') >= 0 && m.type !== 'series');
+      const items = prioritizePlayable(list.filter(m => (m.genres || []).indexOf('scifi') >= 0 && m.type !== 'series'));
       const y26 = items.filter(m => m.year === 2026);
-      const hd = items.filter(m => (m.quality || '').toUpperCase() === 'HD');
+      const hd = items.filter(m => (m.quality || '').toUpperCase() === 'HD' && hasDirectPoseidonServer(m));
       if (y26.length) rows.push({ id: 'ps:sci_26', title: '🔥 Estrenos 2026 de Ciencia Ficción (' + y26.length + ')', items: y26 });
       if (hd.length) rows.push({ id: 'ps:sci_hd', title: '💎 Ciencia Ficción en HD 1080p (' + hd.length + ')', items: hd });
       rows.push({ id: 'ps:sci_all', title: '🚀 Toda la Ciencia Ficción y Futuro (' + items.length + ')', items: items });
@@ -2328,9 +2357,9 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     }
 
     if (genre === 'comedia') {
-      const items = list.filter(m => (m.genres || []).indexOf('comedia') >= 0 && m.type !== 'series');
+      const items = prioritizePlayable(list.filter(m => (m.genres || []).indexOf('comedia') >= 0 && m.type !== 'series'));
       const y26 = items.filter(m => m.year === 2026);
-      const hd = items.filter(m => (m.quality || '').toUpperCase() === 'HD');
+      const hd = items.filter(m => (m.quality || '').toUpperCase() === 'HD' && hasDirectPoseidonServer(m));
       if (y26.length) rows.push({ id: 'ps:com_26', title: '🔥 Estrenos 2026 de Comedia (' + y26.length + ')', items: y26 });
       if (hd.length) rows.push({ id: 'ps:com_hd', title: '💎 Comedias en HD 1080p (' + hd.length + ')', items: hd });
       rows.push({ id: 'ps:com_all', title: '😂 Todas las Comedias y Humor (' + items.length + ')', items: items });
@@ -2338,9 +2367,9 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     }
 
     if (genre === 'suspenso') {
-      const items = list.filter(m => ((m.genres || []).indexOf('suspenso') >= 0 || (m.genres || []).indexOf('crimen') >= 0) && m.type !== 'series');
+      const items = prioritizePlayable(list.filter(m => ((m.genres || []).indexOf('suspenso') >= 0 || (m.genres || []).indexOf('crimen') >= 0) && m.type !== 'series'));
       const y26 = items.filter(m => m.year === 2026);
-      const hd = items.filter(m => (m.quality || '').toUpperCase() === 'HD');
+      const hd = items.filter(m => (m.quality || '').toUpperCase() === 'HD' && hasDirectPoseidonServer(m));
       if (y26.length) rows.push({ id: 'ps:susp_26', title: '🔥 Estrenos 2026 de Suspenso y Misterio (' + y26.length + ')', items: y26 });
       if (hd.length) rows.push({ id: 'ps:susp_hd', title: '💎 Suspenso en HD 1080p (' + hd.length + ')', items: hd });
       rows.push({ id: 'ps:susp_all', title: '🔍 Todo Suspenso y Misterio (' + items.length + ')', items: items });
@@ -2348,9 +2377,9 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     }
 
     if (genre === 'familia') {
-      const items = list.filter(m => ((m.genres || []).indexOf('animacion') >= 0 || (m.genres || []).indexOf('familia') >= 0) && m.type !== 'series');
+      const items = prioritizePlayable(list.filter(m => ((m.genres || []).indexOf('animacion') >= 0 || (m.genres || []).indexOf('familia') >= 0) && m.type !== 'series'));
       const y26 = items.filter(m => m.year === 2026);
-      const hd = items.filter(m => (m.quality || '').toUpperCase() === 'HD');
+      const hd = items.filter(m => (m.quality || '').toUpperCase() === 'HD' && hasDirectPoseidonServer(m));
       if (y26.length) rows.push({ id: 'ps:fam_26', title: '🔥 Estrenos 2026 Animados y Familiares (' + y26.length + ')', items: y26 });
       if (hd.length) rows.push({ id: 'ps:fam_hd', title: '💎 Animación y Familiar en HD (' + hd.length + ')', items: hd });
       rows.push({ id: 'ps:fam_all', title: '👨‍👩‍👧 Todo Animación y Familiar (' + items.length + ')', items: items });
@@ -2358,9 +2387,9 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     }
 
     if (genre === 'drama') {
-      const items = list.filter(m => ((m.genres || []).indexOf('drama') >= 0 || (m.genres || []).indexOf('crimen') >= 0) && m.type !== 'series');
+      const items = prioritizePlayable(list.filter(m => ((m.genres || []).indexOf('drama') >= 0 || (m.genres || []).indexOf('crimen') >= 0) && m.type !== 'series'));
       const y26 = items.filter(m => m.year === 2026);
-      const hd = items.filter(m => (m.quality || '').toUpperCase() === 'HD');
+      const hd = items.filter(m => (m.quality || '').toUpperCase() === 'HD' && hasDirectPoseidonServer(m));
       if (y26.length) rows.push({ id: 'ps:dra_26', title: '🔥 Estrenos 2026 de Drama y Crimen (' + y26.length + ')', items: y26 });
       if (hd.length) rows.push({ id: 'ps:dra_hd', title: '💎 Dramas en HD 1080p (' + hd.length + ')', items: hd });
       rows.push({ id: 'ps:dra_all', title: '🎭 Todo Drama y Crimen (' + items.length + ')', items: items });
@@ -2368,9 +2397,9 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     }
 
     if (genre === 'romance') {
-      const items = list.filter(m => (m.genres || []).indexOf('romance') >= 0 && m.type !== 'series');
+      const items = prioritizePlayable(list.filter(m => (m.genres || []).indexOf('romance') >= 0 && m.type !== 'series'));
       const y26 = items.filter(m => m.year === 2026);
-      const hd = items.filter(m => (m.quality || '').toUpperCase() === 'HD');
+      const hd = items.filter(m => (m.quality || '').toUpperCase() === 'HD' && hasDirectPoseidonServer(m));
       if (y26.length) rows.push({ id: 'ps:rom_26', title: '🔥 Estrenos 2026 de Romance (' + y26.length + ')', items: y26 });
       if (hd.length) rows.push({ id: 'ps:rom_hd', title: '💎 Romance en HD 1080p (' + hd.length + ')', items: hd });
       rows.push({ id: 'ps:rom_all', title: '💘 Todo Romance y Pasión (' + items.length + ')', items: items });
@@ -2393,17 +2422,17 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     }
 
     if (genre === 'sagas') {
-      const sagas = list.filter(m => {
+      const sagas = prioritizePlayable(list.filter(m => {
         const n = (m.name || '').toLowerCase();
         return n.indexOf('spider') >= 0 || n.indexOf('hombre araña') >= 0 || n.indexOf('avenger') >= 0 ||
                n.indexOf('vengador') >= 0 || n.indexOf('batman') >= 0 || n.indexOf('deadpool') >= 0;
-      });
+      }));
       rows.push({ id: 'ps:sagas', title: '🕷️ Sagas y Superhéroes (' + sagas.length + ')', items: sagas });
       return rows;
     }
 
     if (genre === 'hd') {
-      const hd = list.filter(m => (m.quality || '').toUpperCase() === 'HD' && m.type !== 'series');
+      const hd = list.filter(m => (m.quality || '').toUpperCase() === 'HD' && m.type !== 'series' && hasDirectPoseidonServer(m));
       const hd26 = hd.filter(m => m.year === 2026);
       if (hd26.length) rows.push({ id: 'ps:hd_26', title: '🔥 Estrenos 2026 en HD 1080p (' + hd26.length + ')', items: hd26 });
       rows.push({ id: 'ps:hd_all', title: '💎 Todas las Películas en HD 1080p (' + hd.length + ')', items: hd });
@@ -2472,14 +2501,14 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     1283515  // Verity: La sombra de un engaño
   ];
   const dynamicFeatured = list
-    .filter(m => typeof m.featuredRank === 'number' && m.featuredRank > 0)
+    .filter(m => typeof m.featuredRank === 'number' && m.featuredRank > 0 && hasDirectPoseidonServer(m))
     .sort((a, b) => a.featuredRank - b.featuredRank)
     .slice(0, 20);
   const tendencias = dynamicFeatured.length >= 3 ? dynamicFeatured : [];
   if (!tendencias.length) {
     TOP_IDS.forEach(id => {
       const item = list.find(m => m.key === 'poseidon:' + id);
-      if (item && tendencias.indexOf(item) < 0) {
+      if (item && hasDirectPoseidonServer(item) && tendencias.indexOf(item) < 0) {
         tendencias.push(item);
       }
     });
@@ -2511,15 +2540,15 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
   }
 
   // Fila 1: Todos los estrenos de cine
-  const moviesOnly = list.filter(m => m.type !== 'series');
+  const moviesOnly = prioritizePlayable(list.filter(m => m.type !== 'series'));
   rows.push({
     id: 'ps:estrenos',
     title: '🔱 Todos los Estrenos de Cine (' + (moviesOnly.length || list.length) + ')',
-    items: moviesOnly.length ? moviesOnly : list
+    items: moviesOnly.length ? moviesOnly : prioritizePlayable(list)
   });
 
   // Fila 2+: Estrenos del año próximo (si existen) y 2026
-  const y2027 = list.filter(m => m.year >= 2027 && m.type !== 'series');
+  const y2027 = prioritizePlayable(list.filter(m => m.year >= 2027 && m.type !== 'series'));
   if (y2027.length >= 2) {
     rows.push({
       id: 'ps:y2027',
@@ -2527,7 +2556,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
       items: y2027
     });
   }
-  const y2026 = list.filter(m => m.year === 2026 && m.type !== 'series');
+  const y2026 = prioritizePlayable(list.filter(m => m.year === 2026 && m.type !== 'series'));
   if (y2026.length >= 2) {
     rows.push({
       id: 'ps:y2026',
@@ -2547,11 +2576,11 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
   }
 
   // Fila 4: Sagas y Superhéroes (Spider-Man, Avengers, Batman, Deadpool)
-  const sagas = list.filter(m => {
+  const sagas = prioritizePlayable(list.filter(m => {
     const n = (m.name || '').toLowerCase();
     return n.indexOf('spider') >= 0 || n.indexOf('hombre araña') >= 0 || n.indexOf('avenger') >= 0 ||
            n.indexOf('vengador') >= 0 || n.indexOf('batman') >= 0 || n.indexOf('deadpool') >= 0;
-  });
+  }));
   if (sagas.length >= 2) {
     rows.push({
       id: 'ps:sagas',
@@ -2561,7 +2590,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
   }
 
   // Fila 5: Lo Mejor de 2025
-  const y2025 = list.filter(m => m.year === 2025 && m.type !== 'series');
+  const y2025 = prioritizePlayable(list.filter(m => m.year === 2025 && m.type !== 'series'));
   if (y2025.length >= 2) {
     rows.push({
       id: 'ps:y2025',
@@ -2571,7 +2600,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
   }
 
   // Fila 6: Estrenos 2024
-  const y2024 = list.filter(m => m.year === 2024 && m.type !== 'series');
+  const y2024 = prioritizePlayable(list.filter(m => m.year === 2024 && m.type !== 'series'));
   if (y2024.length >= 2) {
     rows.push({
       id: 'ps:y2024',
@@ -2581,7 +2610,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
   }
 
   // Fila 7: Disponibles en HD 1080p
-  const hd = list.filter(m => (m.quality || '').toUpperCase() === 'HD' && m.type !== 'series');
+  const hd = list.filter(m => (m.quality || '').toUpperCase() === 'HD' && m.type !== 'series' && hasDirectPoseidonServer(m));
   if (hd.length >= 2) {
     rows.push({
       id: 'ps:hd',
@@ -2591,7 +2620,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
   }
 
   // Fila 8: Directo del Cine (CAM)
-  const cam = list.filter(m => (m.quality || '').toUpperCase() === 'CAM' && m.type !== 'series');
+  const cam = prioritizePlayable(list.filter(m => (m.quality || '').toUpperCase() === 'CAM' && m.type !== 'series'));
   if (cam.length >= 2) {
     rows.push({
       id: 'ps:cam',
@@ -2601,7 +2630,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
   }
 
   // Fila 9: Acción y Aventura
-  const accion = list.filter(m => ((m.genres || []).indexOf('accion') >= 0 || (m.genres || []).indexOf('aventura') >= 0) && m.type !== 'series');
+  const accion = prioritizePlayable(list.filter(m => ((m.genres || []).indexOf('accion') >= 0 || (m.genres || []).indexOf('aventura') >= 0) && m.type !== 'series'));
   if (accion.length >= 2) {
     rows.push({
       id: 'ps:accion',
@@ -2611,7 +2640,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
   }
 
   // Fila 10: Terror y Suspenso
-  const terror = list.filter(m => ((m.genres || []).indexOf('terror') >= 0 || (m.genres || []).indexOf('suspenso') >= 0) && m.type !== 'series');
+  const terror = prioritizePlayable(list.filter(m => ((m.genres || []).indexOf('terror') >= 0 || (m.genres || []).indexOf('suspenso') >= 0) && m.type !== 'series'));
   if (terror.length >= 2) {
     rows.push({
       id: 'ps:terror',
@@ -2621,7 +2650,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
   }
 
   // Fila 11: Ciencia Ficción y Fantasía
-  const scifi = list.filter(m => (m.genres || []).indexOf('scifi') >= 0 && m.type !== 'series');
+  const scifi = prioritizePlayable(list.filter(m => (m.genres || []).indexOf('scifi') >= 0 && m.type !== 'series'));
   if (scifi.length >= 2) {
     rows.push({
       id: 'ps:scifi',
@@ -2631,7 +2660,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
   }
 
   // Fila 12: Comedia y Humor
-  const comedia = list.filter(m => (m.genres || []).indexOf('comedia') >= 0 && m.type !== 'series');
+  const comedia = prioritizePlayable(list.filter(m => (m.genres || []).indexOf('comedia') >= 0 && m.type !== 'series'));
   if (comedia.length >= 2) {
     rows.push({
       id: 'ps:comedia',
@@ -2641,7 +2670,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
   }
 
   // Fila 13: Animación y Familiar
-  const familia = list.filter(m => ((m.genres || []).indexOf('animacion') >= 0 || (m.genres || []).indexOf('familia') >= 0) && m.type !== 'series');
+  const familia = prioritizePlayable(list.filter(m => ((m.genres || []).indexOf('animacion') >= 0 || (m.genres || []).indexOf('familia') >= 0) && m.type !== 'series'));
   if (familia.length >= 2) {
     rows.push({
       id: 'ps:familia',
@@ -2651,7 +2680,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
   }
 
   // Fila 14: Drama y Crimen
-  const drama = list.filter(m => ((m.genres || []).indexOf('drama') >= 0 || (m.genres || []).indexOf('crimen') >= 0) && m.type !== 'series');
+  const drama = prioritizePlayable(list.filter(m => ((m.genres || []).indexOf('drama') >= 0 || (m.genres || []).indexOf('crimen') >= 0) && m.type !== 'series'));
   if (drama.length >= 2) {
     rows.push({
       id: 'ps:drama',

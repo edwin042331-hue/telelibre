@@ -76,6 +76,7 @@ export const BUILTIN_SOURCES = [
     lang: 'multi'
   },
   { id: 'pluto-mx', name: 'Pluto TV · Latinoamérica', url: FAST + 'plutotv_mx.m3u', home: 'github.com/BuddyChewChew/app-m3u-generator', country: 'mx' },
+  { id: 'pluto-cl', name: 'Pluto TV · Chile', url: FAST + 'plutotv_cl.m3u', home: 'github.com/BuddyChewChew/app-m3u-generator', country: 'cl' },
   { id: 'pluto-es', name: 'Pluto TV · España', url: FAST + 'plutotv_es.m3u', home: 'github.com/BuddyChewChew/app-m3u-generator', country: 'es' },
   { id: 'plex-mx', name: 'Plex · canales gratis (México)', url: FAST + 'plex_mx.m3u', home: 'github.com/BuddyChewChew/app-m3u-generator', country: 'mx', groupMode: 'none', category: 'plex' },
   { id: 'plex-es', name: 'Plex · canales gratis (España)', url: FAST + 'plex_es.m3u', home: 'github.com/BuddyChewChew/app-m3u-generator', country: 'es', groupMode: 'none', category: 'plex', defaultOff: true },
@@ -84,6 +85,7 @@ export const BUILTIN_SOURCES = [
   { id: 'pluto-us', name: 'Pluto TV · USA (inglés)', url: FAST + 'plutotv_us.m3u', home: 'github.com/BuddyChewChew/app-m3u-generator', country: 'us', lang: 'en' },
   { id: 'samsung-us', name: 'Samsung TV Plus · USA (inglés)', url: FAST + 'samsungtvplus_us.m3u', home: 'github.com/BuddyChewChew/app-m3u-generator', country: 'us', lang: 'en' },
   { id: 'roku', name: 'The Roku Channel (inglés)', url: FAST + 'roku_all.m3u', home: 'github.com/BuddyChewChew/app-m3u-generator', country: 'us', lang: 'en' },
+  { id: 'tubi-us', name: 'Tubi TV · canales gratis (inglés)', url: FAST + 'tubi_all.m3u', home: 'github.com/BuddyChewChew/app-m3u-generator', country: 'us', groupMode: 'none', category: 'tubi', lang: 'en' },
   { id: 'plex-us', name: 'Plex · USA (inglés)', url: FAST + 'plex_us.m3u', home: 'github.com/BuddyChewChew/app-m3u-generator', country: 'us', groupMode: 'none', category: 'plex', lang: 'en', defaultOff: true }
 ];
 

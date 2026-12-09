@@ -6,7 +6,7 @@ import { itemTags, formatTime, formatAudioLabel } from './format.js';
 import { getProgress, isFavorite, toggleFavorite } from '../store.js';
 import { resolveMovie } from '../vod.js';
 import { hasPoseidonSource, getPoseidonMoviesSync, searchPoseidonLive } from '../poseidon.js';
-import { resolvePoseidonUrls } from '../resolvers.js';
+import { resolvePoseidonUrls, isResolvableServer } from '../resolvers.js';
 import { inspectMediaStatus, healPoseidonItem } from '../engine.js';
 
 export function createDetailScreen(app) {
@@ -54,6 +54,21 @@ export function createDetailScreen(app) {
     return ordered;
   }
 
+  function pickBestInitialLang(available) {
+    if (movie && movie.servers && typeof movie.servers === 'object') {
+      for (let i = 0; i < available.length; i++) {
+        const k = available[i];
+        const keys = k === 'castellano' ? ['castellano', 'spanish']
+          : (k === 'english' ? ['english', 'subtitulado'] : [k]);
+        for (let j = 0; j < keys.length; j++) {
+          const list = movie.servers[keys[j]];
+          if (Array.isArray(list) && list.some(isResolvableServer)) return k;
+        }
+      }
+    }
+    return available.indexOf('latino') >= 0 ? 'latino' : (available.length > 0 ? available[0] : 'latino');
+  }
+
   function scheduleWarmResolve(selected, my) {
     clearTimeout(warmTimer);
     if (!selected || selected.src !== 'poseidon' || !hasPoseidonSource(selected)) return;
@@ -67,6 +82,7 @@ export function createDetailScreen(app) {
         if (my !== token || movie !== selected || selectedLang !== targetLang || !Array.isArray(urls) || !urls.length) return;
         resolved = { urls, subtitles: [], duration: selected.runtime || selected.duration || 7200 };
         resolvedLang = targetLang;
+        renderEngineNote();
       }).catch(() => {});
     }, 600);
   }
@@ -91,6 +107,13 @@ export function createDetailScreen(app) {
       engineNote.style.display = 'none';
       engineNote.textContent = '';
       engineNote.className = 'engine-note';
+      return;
+    }
+    if (resolved && resolvedLang === selectedLang && movie._actualLang && movie._actualLang !== selectedLang &&
+      (selectedLang === 'latino' || selectedLang === 'castellano') && movie._actualLang === 'english') {
+      engineNote.style.display = '';
+      engineNote.className = 'engine-note info';
+      engineNote.textContent = '💬 Audio ' + formatAudioLabel(selectedLang, true) + ' caído en proveedor  ·  Listo en Inglés (Subtitulado)';
       return;
     }
     const st = inspectMediaStatus(movie);
@@ -233,7 +256,7 @@ export function createDetailScreen(app) {
       if (my !== token || movie !== selected) return;
       const mergedLangs = getAvailableLangs();
       if (!userPickedLang && mergedLangs.length) {
-        selectedLang = mergedLangs.indexOf('latino') >= 0 ? 'latino' : mergedLangs[0];
+        selectedLang = pickBestInitialLang(mergedLangs);
       }
       if (res.changed) app.markDirty();
       if (res.upgradedToHd) {
@@ -263,11 +286,12 @@ export function createDetailScreen(app) {
       tmdbMatch = null;
       tmdbState = 'idle';
       const available = getAvailableLangs();
-      selectedLang = available.indexOf('latino') >= 0 ? 'latino' : (available.length > 0 ? available[0] : 'latino');
+      selectedLang = pickBestInitialLang(available);
       const my = ++token;
       const artUrl = movie.art || movie.poster;
       bg.style.backgroundImage = artUrl ? 'url("' + artUrl.replace(/"/g, '%22') + '")' : 'none';
-      poster.src = movie.poster;
+      poster.removeAttribute('src');
+      if (movie.poster) poster.src = movie.poster;
       title.textContent = movie.name;
       renderTags();
       renderActions();
@@ -291,10 +315,10 @@ export function createDetailScreen(app) {
         desc.textContent = movie.summary || 'Película gratuita con anuncios, cortesía de Pluto TV.';
         return;
       }
-      // Pluto (lista M3U) ya trae la URL de reproducción; Internet Archive necesita consultar la ficha.
+      // Pluto (lista M3U) o lista VOD propia ya trae la URL de reproducción; Internet Archive necesita consultar la ficha.
       if (movie.direct) {
         resolved = { urls: movie.urls, subtitles: [], description: '', duration: 0 };
-        desc.textContent = 'Película gratuita con anuncios, cortesía de Pluto TV.';
+        desc.textContent = movie.customVod ? (movie.summary || 'Película de tu lista M3U personal.') : 'Película gratuita con anuncios, cortesía de Pluto TV.';
         return;
       }
       desc.textContent = 'Cargando sinopsis…';

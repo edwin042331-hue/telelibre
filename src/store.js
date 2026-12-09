@@ -119,7 +119,7 @@ export function renameProfile(id, name) {
   saveProfiles();
 }
 
-const DEFAULT_SETTINGS = { sources: {}, custom: [], hideGeo: true, hideNot247: false, english: true, qualityMode: 'auto' };
+const DEFAULT_SETTINGS = { sources: {}, custom: [], customVod: [], hideGeo: true, hideNot247: false, english: true, qualityMode: 'auto' };
 
 export const state = {
   settings: Object.assign({}, DEFAULT_SETTINGS, load('settings', {})),
@@ -130,6 +130,8 @@ export const state = {
   // Episodios terminados (para la marca ✓ y para saber cuál sigue).
   watched: {}
 };
+if (!Array.isArray(state.settings.custom)) state.settings.custom = [];
+if (!Array.isArray(state.settings.customVod)) state.settings.customVod = [];
 
 function loadUserState() {
   state.favorites = load(userKey('favorites'), []);

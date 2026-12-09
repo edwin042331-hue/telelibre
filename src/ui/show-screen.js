@@ -7,7 +7,9 @@ import { formatTime, formatDuration, ratingLabel, formatLanguagesSummary } from 
 import { getProgress, isWatched, lastEpisodeOf, isFavorite, toggleFavorite } from '../store.js';
 import { loadSeasons } from '../pluto.js';
 import { loadPoseidonSeasons, refreshPoseidonSeriesSeasons } from '../poseidon.js';
-import { inspectMediaStatus, inspectEpisodeLive } from '../engine.js';
+import { inspectMediaStatus, inspectEpisodeLive, healPoseidonItem } from '../engine.js';
+import { resolvePoseidonUrls } from '../resolvers.js';
+import { isLiteTV } from '../platform.js';
 
 export function createShowScreen(app) {
   const bg = h('div', { class: 'detail-bg' });
@@ -39,6 +41,7 @@ export function createShowScreen(app) {
   let selectedLang = 'latino';
   let seasonTimer = null;
   let epProbeTimer = null;
+  let warmEpTimer = null;
   let epProbeToken = 0;
   let seasonLastEp = {};
   const POSEIDON_LANGS = ['latino', 'castellano', 'subtitulado'];
@@ -91,6 +94,23 @@ export function createShowScreen(app) {
   function play(ep, startAt) {
     const list = allEpisodes();
     if (series && series.src === 'poseidon') {
+      const st = inspectMediaStatus(ep);
+      if (st.totalCount > 0 && st.directCount === 0) {
+        const myLoad = token;
+        app.toast('Comprobando enlaces en vivo del episodio…');
+        healPoseidonItem(ep, { force: true }).then(res => {
+          if (myLoad !== token || !el.classList.contains('active')) return;
+          if (res.status.directCount > 0) {
+            app.playEpisode(ep, list, list.indexOf(ep), startAt, selectedLang);
+          } else {
+            app.toast('Este episodio solo tiene enlaces externos protegidos en el proveedor', 4500);
+          }
+        }).catch(() => {
+          if (myLoad !== token || !el.classList.contains('active')) return;
+          app.toast('No se pudo consultar el episodio ahora');
+        });
+        return;
+      }
       app.playEpisode(ep, list, list.indexOf(ep), startAt, selectedLang);
     } else {
       app.playEpisode(ep, list, list.indexOf(ep), startAt);
@@ -180,18 +200,36 @@ export function createShowScreen(app) {
     epEngineNote.textContent = 'T' + ep.season + ':E' + ep.number + '  ·  ' + st.headline + ' — ' + st.reason;
   }
 
+  function scheduleWarmEpisode(my) {
+    clearTimeout(warmEpTimer);
+    if (!series || series.src !== 'poseidon' || !seasons.length) return;
+    warmEpTimer = setTimeout(() => {
+      if (my !== token || !el.classList.contains('active')) return;
+      const last = lastEpisodeOf(series.key);
+      const ep = (last && allEpisodes().filter(e => e.key === last.item.key)[0]) || nextUnwatched();
+      if (!ep || inspectMediaStatus(ep).directCount === 0) return;
+      resolvePoseidonUrls(ep, selectedLang).catch(() => {});
+    }, isLiteTV ? 1200 : 800);
+  }
+
   function probeEpisodeMeta(row) {
     const ep = row && row._item;
     if (!series || series.src !== 'poseidon' || !ep || !ep.slug || ep._langsProbed) return;
     clearTimeout(epProbeTimer);
     const myLoad = token;
     const myProbe = ++epProbeToken;
+    const prevLangs = getSeriesLanguages().join(',');
     epProbeTimer = setTimeout(() => {
       if (myProbe !== epProbeToken || myLoad !== token || !el.classList.contains('active')) return;
       inspectEpisodeLive(ep).then(() => {
         if (myProbe !== epProbeToken || myLoad !== token || !el.classList.contains('active')) return;
         if (row._metaEl) row._metaEl.textContent = buildEpMeta(ep, getProgress(ep.key), isWatched(ep.key));
         if (getFocused() === row) updateEpEngineNote(ep);
+        if (getSeriesLanguages().join(',') !== prevLangs) {
+          const cur = getFocused();
+          renderActions();
+          if (cur && el.contains(cur)) focus(cur, { noScroll: true });
+        }
       }).catch(() => {});
     }, 450);
   }
@@ -200,6 +238,7 @@ export function createShowScreen(app) {
     const thumb = h('div', { class: 'ep-thumb' + (ep.poster ? ' has-img' : '') });
     if (ep.poster) {
       const img = h('img', { 'data-src': ep.poster, alt: '' });
+      img.decoding = 'async';
       img.onerror = () => thumb.classList.remove('has-img');
       img.onload = () => thumb.classList.add('img-ready');
       thumb.appendChild(img);
@@ -323,6 +362,10 @@ export function createShowScreen(app) {
       status.textContent = list.length ? '' : 'Esta serie no tiene episodios disponibles ahora.';
       // Abrir en la temporada del episodio a continuar (o del pedido desde "Continuar viendo").
       const last = lastEpisodeOf(series.key);
+      if (series.src === 'poseidon' && last && last.lang) {
+        const l = String(last.lang).toLowerCase();
+        selectedLang = l === 'spanish' ? 'castellano' : (l === 'english' ? 'subtitulado' : l);
+      }
       const target = resumeKey || (last && last.item.key);
       current = 0;
       seasons.forEach((s, i) => { if (s.episodes.some(e => e.key === target)) current = i; });
@@ -343,6 +386,8 @@ export function createShowScreen(app) {
         const ep = allEpisodes().filter(e => e.key === target)[0];
         const p = ep && getProgress(ep.key);
         if (ep) play(ep, p ? p.t : 0);
+      } else {
+        scheduleWarmEpisode(my);
       }
     }, err => {
       if (my !== token) return;
@@ -357,6 +402,7 @@ export function createShowScreen(app) {
     mount(params) {
       clearTimeout(seasonTimer);
       clearTimeout(epProbeTimer);
+      clearTimeout(warmEpTimer);
       epProbeToken++;
       series = params.series;
       resumeKey = params.resumeKey || null;
@@ -366,7 +412,8 @@ export function createShowScreen(app) {
       seasons = [];
       const artMount = series.art || series.poster;
       bg.style.backgroundImage = artMount ? 'url("' + artMount.replace(/"/g, '%22') + '")' : 'none';
-      poster.src = series.poster || '';
+      poster.removeAttribute('src');
+      if (series.poster) poster.src = series.poster;
       title.textContent = series.name;
       renderHeaderTags();
       summary.textContent = series.summary || series.overview || '';

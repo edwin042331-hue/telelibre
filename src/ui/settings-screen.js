@@ -106,7 +106,6 @@ export function createSettingsScreen(app) {
       s.sources['poseidon'] = !poseidonOn;
       saveSettings();
       app.rebuild();
-      render();
     }));
     VOD_SOURCES.forEach(src => {
       const on = isVodSourceOn(src, s);
@@ -117,6 +116,15 @@ export function createSettingsScreen(app) {
         app.reload(false);
       }));
     });
+    (s.customVod || []).forEach(c => {
+      const n = stats[c.id];
+      list.appendChild(item('Mi VOD · ' + c.name, onOff(c.enabled) + (c.enabled && n != null ? ' · ' + n + ' películas' : '') + ' (OK: activar · Rojo: quitar)', () => {
+        c.enabled = !c.enabled;
+        saveSettings();
+        app.reload(false);
+      }, 'custom-source')).__customVod = c;
+    });
+    list.appendChild(item('Agregar lista M3U de películas (VOD)', 'Conecta Jellyfin, Plex o una URL M3U de películas', () => app.push('addlist', { mode: 'vod' })));
 
     section('Tus gustos (la app aprende de lo que ves)');
     const likes = tasteSummary();
@@ -221,6 +229,13 @@ export function createSettingsScreen(app) {
         app.reload(false);
         return true;
       }
+      if (action === 'red' && current && current.__customVod) {
+        state.settings.customVod = (state.settings.customVod || []).filter(c => c !== current.__customVod);
+        saveSettings();
+        app.toast('Lista VOD eliminada');
+        app.reload(false);
+        return true;
+      }
       return false;
     }
   };
@@ -228,12 +243,15 @@ export function createSettingsScreen(app) {
 }
 
 export function createAddListScreen(app) {
+  let mode = 'live';
   const value = h('div', { class: 'search-query url-value' });
   const kb = createKeyboard('url', v => { value.textContent = v || ' '; });
   const save = h('div', { class: 'btn primary focusable' }, h('span', { text: 'Guardar lista' }));
+  const titleEl = h('h1', { class: 'screen-title', text: 'Agregar lista M3U' });
+  const hintEl = h('p', { class: 'hint', text: 'Escribe la dirección de una lista M3U pública (por ejemplo, de iptv-org para otro país). Con teclado físico puedes escribir directo.' });
   const el = h('section', { class: 'screen addlist-screen' }, [
-    h('h1', { class: 'screen-title', text: 'Agregar lista M3U' }),
-    h('p', { class: 'hint', text: 'Escribe la dirección de una lista M3U pública (por ejemplo, de iptv-org para otro país). Con teclado físico puedes escribir directo.' }),
+    titleEl,
+    hintEl,
     value, kb.el, h('div', { class: 'actions' }, save)
   ]);
 
@@ -243,11 +261,17 @@ export function createAddListScreen(app) {
     let name = url.replace(/^https?:\/\//i, '').split('/')[0];
     const file = url.split('/').pop();
     if (file) name += ' · ' + file;
-    state.settings.custom.push({ id: 'custom-' + Date.now(), name, url, enabled: true });
+    if (mode === 'vod') {
+      if (!Array.isArray(state.settings.customVod)) state.settings.customVod = [];
+      state.settings.customVod.push({ id: 'customvod-' + Date.now(), name, url, enabled: true });
+      app.toast('Lista de películas agregada, cargando…');
+    } else {
+      state.settings.custom.push({ id: 'custom-' + Date.now(), name, url, enabled: true });
+      app.toast('Lista agregada, cargando canales…');
+    }
     saveSettings();
     kb.setValue('');
     value.textContent = ' ';
-    app.toast('Lista agregada, cargando canales…');
     app.pop();
     app.reload(false);
   };
@@ -256,7 +280,15 @@ export function createAddListScreen(app) {
     name: 'addlist',
     el,
     lastFocus: null,
-    mount() { kb.setValue('https://'); value.textContent = 'https://'; },
+    mount(params) {
+      mode = (params && params.mode === 'vod') ? 'vod' : 'live';
+      titleEl.textContent = mode === 'vod' ? 'Agregar lista M3U de películas (VOD)' : 'Agregar lista M3U';
+      hintEl.textContent = mode === 'vod'
+        ? 'Escribe la URL de una lista M3U de películas (Jellyfin, Plex, NAS o lista pública). Con teclado físico puedes escribir directo.'
+        : 'Escribe la dirección de una lista M3U pública (por ejemplo, de iptv-org para otro país). Con teclado físico puedes escribir directo.';
+      kb.setValue('https://');
+      value.textContent = 'https://';
+    },
     firstFocus() { return kb.el.querySelector('.focusable'); },
     onRawKey(e) {
       return handlePhysicalKey(e, kb);

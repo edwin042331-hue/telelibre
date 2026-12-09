@@ -16,6 +16,7 @@ export const CATEGORIES = [
   ['lifestyle', 'Estilo de vida'],
   ['family', 'Familia'],
   ['plex', 'Plex · canales 24/7'],
+  ['tubi', 'Tubi TV · canales 24/7'],
   ['general', 'Canales generales'],
   ['classic', 'Clásicos'],
   ['business', 'Negocios'],

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, refreshPoseidonSeriesSeasons, parsePoseidonHomeMovies, syncPoseidonCatalogItem } from '../src/poseidon.js';
+import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, hasDirectPoseidonServer, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, refreshPoseidonSeriesSeasons, parsePoseidonHomeMovies, syncPoseidonCatalogItem } from '../src/poseidon.js';
 import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers } from '../src/resolvers.js';
 import { inspectMediaStatus, healPoseidonItem } from '../src/engine.js';
 import { itemTags } from '../src/ui/format.js';
@@ -1037,4 +1037,92 @@ test('Fidelidad v1.11.0: corrige falsos HD a CAM cuando todos los servidores son
   // Búsqueda sin coincidencias locales + resultados en vivo no deja fila vacía bloqueando el botón Arriba
   const liveRows = buildPoseidonRows([], 'all', 'breaking bad', [{ key: 'poseidon:serie:1396', type: 'series', name: 'Breaking Bad' }]);
   assert.equal(liveRows[0].id, 'ps:search_live');
+});
+
+test('Fidelidad v1.12.0: hasDirectPoseidonServer distingue enlaces directos y ordena películas reproducibles primero', () => {
+  const playable = {
+    key: 'poseidon:ok1',
+    type: 'movie',
+    src: 'poseidon',
+    name: 'Directa HD',
+    year: 2026,
+    quality: 'HD',
+    featuredRank: 1,
+    servers: { latino: [{ type: 'vidhide', code: 'ok1', quality: 'HD' }] }
+  };
+  const ok2 = {
+    key: 'poseidon:ok2',
+    type: 'movie',
+    src: 'poseidon',
+    name: 'Directa HD 2',
+    year: 2026,
+    quality: 'HD',
+    featuredRank: 2,
+    servers: { latino: [{ type: 'vidara', code: 'ok2', quality: 'HD' }] }
+  };
+  const ok3 = {
+    key: 'poseidon:ok3',
+    type: 'movie',
+    src: 'poseidon',
+    name: 'Directa HD 3',
+    year: 2026,
+    quality: 'HD',
+    featuredRank: 3,
+    servers: { latino: [{ type: 'streamwish', code: 'ok3', quality: 'HD' }] }
+  };
+  const blocked = {
+    key: 'poseidon:blk1',
+    type: 'movie',
+    src: 'poseidon',
+    name: 'Solo Protegidos',
+    year: 2026,
+    quality: 'HD',
+    featuredRank: 4,
+    servers: { latino: [{ type: 'voe', url: 'https://voe.sx/e/onlyweb', cyberlocker: 'voesx' }] }
+  };
+  const liveNoServers = { key: 'poseidon:live1', type: 'movie', src: 'poseidon', name: 'En vivo', slug: 'movies/99/live', servers: {} };
+
+  assert.equal(hasDirectPoseidonServer(playable), true);
+  assert.equal(hasDirectPoseidonServer(blocked), false);
+  assert.equal(hasDirectPoseidonServer(liveNoServers), true);
+
+  const rows = buildPoseidonRows([blocked, playable, ok2, ok3], 'all');
+  const featured = rows.find(r => r.id === 'ps:tendencias');
+  assert.ok(featured);
+  assert.equal(featured.items.some(x => x.key === 'poseidon:blk1'), false, 'Tendencias no debe destacar títulos sin enlace directo');
+
+  const hdRow = rows.find(r => r.id === 'ps:hd');
+  assert.ok(hdRow);
+  assert.equal(hdRow.items.some(x => x.key === 'poseidon:blk1'), false, 'Solo HD no debe mostrar títulos sin enlace directo');
+
+  const estrenos = rows.find(r => r.id === 'ps:estrenos');
+  assert.equal(estrenos.items[estrenos.items.length - 1].key, 'poseidon:blk1', 'Las películas sin enlace directo deben quedar al final');
+
+  // Pestañas de género y búsqueda también priorizan reproducibles y excluyen bloqueadas de filas HD 1080p
+  const tabPool = [
+    Object.assign({}, blocked, { genres: ['accion'] }),
+    Object.assign({}, playable, { genres: ['accion'] }),
+    Object.assign({}, ok2, { genres: ['accion'] })
+  ];
+  const rowsAccion = buildPoseidonRows(tabPool, 'accion');
+  const accAll = rowsAccion.find(r => r.id === 'ps:acc_all');
+  const accHd = rowsAccion.find(r => r.id === 'ps:acc_hd');
+  assert.equal(accAll.items[accAll.items.length - 1].key, 'poseidon:blk1');
+  assert.equal(accHd.items.some(x => x.key === 'poseidon:blk1'), false);
+
+  const rowsEstrenos = buildPoseidonRows(tabPool, 'estrenos');
+  const y26All = rowsEstrenos.find(r => r.id === 'ps:y2026_all');
+  const y26Hd = rowsEstrenos.find(r => r.id === 'ps:y2026_hd');
+  assert.equal(y26All.items[y26All.items.length - 1].key, 'poseidon:blk1');
+  assert.equal(y26Hd.items.some(x => x.key === 'poseidon:blk1'), false);
+
+  const searchTab = buildPoseidonRows(tabPool, 'all', 'Directa').concat(buildPoseidonRows(tabPool, 'all', 'Protegidos'));
+  assert.equal(searchTab[0].items.length, 2);
+  const mixedSearch = buildPoseidonRows([
+    Object.assign({}, blocked, { name: 'Prueba Protegida' }),
+    Object.assign({}, playable, { name: 'Prueba Directa' })
+  ], 'all', 'Prueba');
+  assert.equal(mixedSearch[0].id, 'ps:search');
+  assert.equal(mixedSearch[0].items[0].key, 'poseidon:ok1');
+  assert.equal(mixedSearch[0].items[1].key, 'poseidon:blk1');
 });

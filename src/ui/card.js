@@ -4,6 +4,7 @@ import { icon } from './icons.js';
 import { isFavorite, getProgress } from '../store.js';
 import { nowNext } from '../epg.js';
 import { ratingLabel, formatTime } from './format.js';
+import { hasDirectPoseidonServer } from '../poseidon.js';
 
 function hash(str) {
   let x = 5381;
@@ -24,6 +25,7 @@ function initials(name) {
 // La imagen se carga después (data-src) para no pedir mil logos al abrir la app.
 function lazyImage(src, holder) {
   const img = h('img', { 'data-src': src, alt: '' });
+  img.decoding = 'async';
   img.onerror = () => holder.classList.remove('has-img');
   img.onload = () => holder.classList.add('img-ready');
   return img;
@@ -61,7 +63,9 @@ export function movieCard(movie, opts) {
     h('span', { class: 'poster-title', text: movie.name })
   ]);
   poster.appendChild(lazyImage(movie.poster, poster));
-  if (movie.quality) poster.appendChild(h('span', { class: 'badge ' + movie.quality.toLowerCase(), text: movie.quality.toUpperCase() }));
+  const directOk = hasDirectPoseidonServer(movie);
+  if (!directOk) poster.appendChild(h('span', { class: 'badge ext', text: 'EXTERNO' }));
+  else if (movie.quality) poster.appendChild(h('span', { class: 'badge ' + movie.quality.toLowerCase(), text: movie.quality.toUpperCase() }));
   if (isFavorite(movie.key)) poster.appendChild(icon('star', 'fav-mark'));
   const p = getProgress(movie.key);
   const isContinue = !!(opts && opts.continueRow && p);
@@ -84,7 +88,7 @@ export function movieCard(movie, opts) {
   }
   let meta = movie.type === 'series' ? [rating, numSeasons ? numSeasons + (numSeasons === 1 ? ' temporada' : ' temporadas') : 'Serie'].filter(Boolean).join(' · ')
     : movie.type === 'episode' ? 'T' + movie.season + ':E' + movie.number + ' · ' + movie.title
-    : [movie.year, rating, movie.quality ? movie.quality.toUpperCase() : '', movieAudioTag].filter(Boolean).join(' · ');
+    : [movie.year, rating, !directOk ? '⚠ Solo web' : (movie.quality ? movie.quality.toUpperCase() : ''), movieAudioTag].filter(Boolean).join(' · ');
   if (isContinue) {
     meta = movie.type === 'episode'
       ? '▶ T' + movie.season + ':E' + movie.number + ' · ' + formatTime(p.t)

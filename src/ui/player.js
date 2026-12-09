@@ -7,7 +7,7 @@ import { formatTime, formatClock, formatDuration, formatAudioLabel, itemTags } f
 import { recordPlayback, isDead, learnFrom } from '../smart.js';
 import { nowNext } from '../epg.js';
 import { refreshPoseidonUrls, isResolvableServer } from '../resolvers.js';
-import { attemptsFor, buildHlsConfig, capLevelForSaver } from '../player-attempts.js';
+import { attemptsFor, buildHlsConfig, capLevelForSaver, createAbrController } from '../player-attempts.js';
 import { inspectMediaStatus } from '../engine.js';
 
 export { attemptsFor };
@@ -35,18 +35,22 @@ export function createPlayer(app) {
   const stateIcon = h('div', { class: 'state-icon' });
   const logo = h('img', { class: 'osd-logo', alt: '' });
   const title = h('div', { class: 'osd-title' });
+  const resBadge = h('span', { class: 'osd-res' });
+  resBadge.style.display = 'none';
   const sub = h('div', { class: 'osd-sub' });
   const clock = h('div', { class: 'osd-clock' });
+  const bufFill = h('div', { class: 'seek-buf' });
   const fill = h('div', { class: 'seek-fill' });
   const knob = h('div', { class: 'seek-knob' });
   const tCur = h('span', { class: 't-cur' });
   const tDur = h('span', { class: 't-dur' });
-  const timeline = h('div', { class: 'timeline' }, [tCur, h('div', { class: 'seek' }, [fill, knob]), tDur]);
+  const seekDelta = h('div', { class: 'seek-delta' });
+  const timeline = h('div', { class: 'timeline' }, [tCur, h('div', { class: 'seek' }, [bufFill, fill, knob]), tDur]);
   const liveBar = h('div', { class: 'live-bar' });
   const hints = h('div', { class: 'osd-hints' });
   const osd = h('div', { class: 'osd' }, [
-    h('div', { class: 'osd-top' }, [logo, h('div', { class: 'osd-heading' }, [title, sub]), clock]),
-    h('div', { class: 'osd-bottom' }, [timeline, liveBar, hints])
+    h('div', { class: 'osd-top' }, [logo, h('div', { class: 'osd-heading' }, [h('div', { class: 'osd-title-row' }, [title, resBadge]), sub]), clock]),
+    h('div', { class: 'osd-bottom' }, [seekDelta, timeline, liveBar, hints])
   ]);
   // Tarjeta de "siguiente episodio" al terminar uno.
   const nextTitle = h('div', { class: 'next-title' });
@@ -82,6 +86,10 @@ export function createPlayer(app) {
   let recovering = false;
   let hasPlayed = false;
   let subtitlesOn = true;
+  let activeHeight = 0;
+  let mediaRecoveries = 0;
+  let lastTickAt = 0;
+  const abr = createAbrController();
   // Momento en que empezó a verse el contenido actual (para aprender gustos por tiempo visto).
   let watchedSince = 0;
 
@@ -98,16 +106,32 @@ export function createPlayer(app) {
     return 'Inteligente';
   }
 
+  function liveResolutionLabel() {
+    if (!activeHeight || activeHeight <= 0) return '';
+    return activeHeight >= 2160 ? '4K' : (activeHeight + 'p');
+  }
+
+  function bufferedAhead() {
+    try {
+      const b = video.buffered;
+      const t = video.currentTime || 0;
+      if (!b || !b.length) return 0;
+      for (let i = 0; i < b.length; i++) {
+        if (t >= b.start(i) - 0.5 && t <= b.end(i)) return Math.max(0, b.end(i) - t);
+      }
+      return Math.max(0, b.end(b.length - 1) - t);
+    } catch (e) {
+      return 0;
+    }
+  }
+
   function applyQualityModeToHls(hlsInst) {
     if (!hlsInst) return;
     const q = (state.settings && state.settings.qualityMode) || 'auto';
-    if (q === 'saver' && hlsInst.levels && hlsInst.levels.length > 1) {
-      const cap = capLevelForSaver(hlsInst.levels);
-      hlsInst.autoLevelCapping = cap;
-      if (cap >= 0 && hlsInst.currentLevel > cap) hlsInst.nextLevel = cap;
-    } else {
-      hlsInst.autoLevelCapping = -1;
-    }
+    const cap = abr.reset(q, hlsInst.levels);
+    hlsInst.autoLevelCapping = cap;
+    hlsInst.nextLevel = -1;
+    if (cap >= 0 && hlsInst.currentLevel > cap) hlsInst.nextLoadLevel = cap;
   }
 
   function learn() {
@@ -115,9 +139,15 @@ export function createPlayer(app) {
     watchedSince = 0;
   }
   // Adelantar/retroceder acumulado: varias pulsaciones mueven la marca y se aplica al soltar.
+  let seekStart = 0;
   let seekTarget = null;
   let seekPresses = 0;
   let seekTimer = null;
+
+  function updateClock() {
+    const c = formatClock(new Date());
+    if (clock.textContent !== c) clock.textContent = c;
+  }
 
   // Al cambiar de estado (cargando → reproduciendo…) se conservan las capas abiertas: barra, lista de canales y número.
   function setState(s) {
@@ -126,8 +156,9 @@ export function createPlayer(app) {
   }
 
   function showOsd(sticky) {
+    if (mode === 'movie' && seekTarget == null && hasPlayed) updateTimeline(video.currentTime);
     el.classList.add('osd-on');
-    clock.textContent = formatClock(new Date());
+    updateClock();
     clearTimeout(osdTimer);
     if (!sticky) osdTimer = setTimeout(() => { if (!video.paused || mode === 'live') el.classList.remove('osd-on'); }, OSD_HIDE);
   }
@@ -135,18 +166,41 @@ export function createPlayer(app) {
   function renderInfo() {
     const isMovie = mode === 'movie';
     const art = isMovie ? item.poster : item.logo;
-    if (art) { logo.src = art; logo.style.display = ''; } else logo.style.display = 'none';
+    if (art) {
+      if (logo.getAttribute('src') !== art) logo.removeAttribute('src');
+      logo.src = art;
+      logo.style.display = '';
+    } else {
+      logo.removeAttribute('src');
+      logo.style.display = 'none';
+    }
     title.textContent = (isFavorite(item.key) ? '★ ' : '') + item.name;
+    const liveRes = liveResolutionLabel();
+    const qMode = (state.settings && state.settings.qualityMode) || 'auto';
+    const shortMode = qMode === 'saver' ? 'Ahorro' : (qMode === 'hd' ? 'Máx' : 'Auto');
+    if (liveRes) {
+      resBadge.textContent = liveRes + ' · ' + shortMode;
+      resBadge.style.display = '';
+    } else if (qMode !== 'auto') {
+      resBadge.textContent = shortMode;
+      resBadge.style.display = '';
+    } else {
+      resBadge.textContent = '';
+      resBadge.style.display = 'none';
+    }
     const np = !isMovie && nowNext(item);
     if (np) {
       sub.textContent = 'Ahora: ' + np.now.title + ' (hasta las ' + formatClock(new Date(np.now.stop)) + ')' + (np.next ? ' · Después: ' + np.next.title : '');
     } else if (isMovie && item.type === 'episode') {
       const epAudio = item.src === 'poseidon' ? formatAudioLabel(item._actualLang || item._preferredLang, false) : '';
-      sub.textContent = [item.title, item.quality ? item.quality.toUpperCase() : '', formatDuration(item.runtime), epAudio].filter(Boolean).join(' · ');
+      const qTxt = !liveRes && item.quality ? item.quality.toUpperCase() : '';
+      sub.textContent = [item.title, qTxt, formatDuration(item.runtime), epAudio].filter(Boolean).join(' · ');
     } else if (isMovie && item.src === 'poseidon') {
       const actualAudio = item._actualLang ? formatAudioLabel(item._actualLang, false) : '';
+      const qOrig = item.quality ? item.quality.toUpperCase() : '';
       const baseTags = itemTags(item).filter(t => {
         const s = String(t);
+        if (liveRes && qOrig && s === qOrig) return false;
         return !actualAudio || (s !== 'Latino' && s !== 'Castellano' && s !== 'Subtitulado (Inglés)' && s.indexOf('Latino ·') < 0 && s.indexOf('Castellano ·') < 0);
       });
       if (actualAudio) baseTags.push(actualAudio);
@@ -167,6 +221,8 @@ export function createPlayer(app) {
     stallTimer = null;
     clearTimeout(seekTimer);
     seekTarget = null;
+    seekDelta.textContent = '';
+    el.classList.remove('seeking');
   }
 
   function teardown() {
@@ -201,7 +257,29 @@ export function createPlayer(app) {
           : 'No se pudo reproducir esta película ahora. Prueba más tarde o elige otra.')
         : 'Este canal no está disponible ahora (la emisora lo cambió o lo limita por país). Usa ▲ ▼ para probar otro.';
     }
+    hints.textContent = mode === 'movie'
+      ? 'OK reintentar · Atrás salir'
+      : 'OK reintentar · ▲ ▼ cambiar canal · Atrás salir';
     showOsd(true);
+  }
+
+  function switchServer() {
+    if (mode !== 'movie' || !item) return;
+    if (isFinite(video.currentTime) && video.currentTime > 0) startAt = Math.max(startAt, video.currentTime);
+    const curUrl = attempts[attempt] && attempts[attempt].url;
+    let nextOther = -1;
+    for (let i = attempt + 1; i < attempts.length; i++) {
+      if (attempts[i].url !== curUrl) { nextOther = i; break; }
+    }
+    recoveryTried = false;
+    if (nextOther >= 0) {
+      attempt = nextOther;
+      app.toast('Probando servidor alternativo…');
+      startAttempt();
+      return;
+    }
+    attempt = attempts.length;
+    fail();
   }
 
   function fail() {
@@ -245,6 +323,9 @@ export function createPlayer(app) {
     stallSoftRetried = false;
     networkRetried = false;
     lastProgressTime = -1;
+    activeHeight = 0;
+    mediaRecoveries = 0;
+    lastTickAt = 0;
     const my = ++token;
     const a = attempts[attempt];
     setState('loading');
@@ -278,10 +359,14 @@ export function createPlayer(app) {
         isLiteTV
       });
       hls = new Hls(hlsConfig);
-      let recovered = false;
       hls.on(Hls.Events.ERROR, (evt, data) => {
         if (my !== token || !data.fatal) return;
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) { recovered = true; hls.recoverMediaError(); return; }
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries < 2) {
+          mediaRecoveries++;
+          if (mediaRecoveries === 2) { try { hls.swapAudioCodec(); } catch (e) {} }
+          hls.recoverMediaError();
+          return;
+        }
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !networkRetried) {
           const code = data.response && data.response.code;
           if (code !== 403 && code !== 404 && code !== 410) {
@@ -302,6 +387,15 @@ export function createPlayer(app) {
         applyQualityModeToHls(hls);
         video.play();
       });
+      hls.on(Hls.Events.LEVEL_SWITCHED, (evt, data) => {
+        if (my !== token || !hls) return;
+        const lv = hls.levels && hls.levels[data.level];
+        const h = lv && lv.height ? lv.height : 0;
+        if (h > 0 && h !== activeHeight) {
+          activeHeight = h;
+          renderInfo();
+        }
+      });
       hls.on(Hls.Events.FRAG_LOADED, () => {
         if (my !== token || hasPlayed) return;
         clearTimeout(watchdog);
@@ -317,6 +411,7 @@ export function createPlayer(app) {
     clearTimeout(stallTimer);
     stallTimer = null;
     stallSoftRetried = false;
+    lastTickAt = Date.now();
     lastProgressTime = video.currentTime || 0;
     setState('playing');
     if (mode === 'live') { pushRecent(item); recordPlayback(item.key, true); }
@@ -324,28 +419,38 @@ export function createPlayer(app) {
   video.addEventListener('waiting', () => {
     if (!open) return;
     el.classList.add('loading');
-    if (video.paused || el.classList.contains('error') || recovering || stallTimer) return;
+    if (video.paused || video.seeking || seekTarget != null || el.classList.contains('error') || recovering || stallTimer) return;
     const my = token;
     const stuckAt = video.currentTime || 0;
-    const waitMs = mode === 'live' ? 8000 : 9000;
+    const waitMs = mode === 'live' ? 7500 : 6500;
     stallTimer = setTimeout(() => {
       stallTimer = null;
-      if (my !== token || !open || video.paused || recovering || el.classList.contains('error')) return;
+      if (my !== token || !open || video.paused || video.seeking || recovering || el.classList.contains('error')) return;
       if (Math.abs((video.currentTime || 0) - stuckAt) > 0.25) return;
       if (hls && !stallSoftRetried) {
         stallSoftRetried = true;
-        if (hls.levels && hls.levels.length > 1 && hls.currentLevel > 0) {
-          const lower = hls.currentLevel - 1;
-          hls.autoLevelCapping = lower;
-          hls.nextLevel = lower;
-          app.toast('Red lenta · ajustando calidad para evitar cortes…', 3200);
+        const qMode = (state.settings && state.settings.qualityMode) || 'auto';
+        const decision = abr.onStall(hls.levels, hls.currentLevel, qMode);
+        if (decision.action === 'stepDown') {
+          hls.autoLevelCapping = decision.capLevel;
+          hls.nextLevel = -1;
+          hls.nextLoadLevel = decision.capLevel;
+          app.toast('Red lenta · bajando a ' + (decision.height ? decision.height + 'p' : 'menor calidad') + ' para evitar cortes', 3200);
+          try { hls.startLoad(); } catch (e) {}
+        } else if (bufferedAhead() > 0.4) {
+          try { video.currentTime = (video.currentTime || 0) + 0.2; } catch (e) {}
+          try { hls.startLoad(); } catch (e) {}
+        } else {
+          try { hls.startLoad(); } catch (e) {}
         }
-        try { hls.startLoad(); } catch (e) {}
-        const secondMs = mode === 'live' ? 7000 : 8000;
+        const secondMs = mode === 'live' ? 6000 : 6000;
         stallTimer = setTimeout(() => {
           stallTimer = null;
-          if (my !== token || !open || video.paused || recovering || el.classList.contains('error')) return;
+          if (my !== token || !open || video.paused || video.seeking || recovering || el.classList.contains('error')) return;
           if (Math.abs((video.currentTime || 0) - stuckAt) > 0.25) return;
+          if (attempt + 1 < attempts.length || (mode === 'movie' && item && item.src === 'poseidon' && !recoveryTried)) {
+            app.toast('Servidor lento · buscando una conexión más fluida…', 2600);
+          }
           fail();
         }, secondMs);
         return;
@@ -354,6 +459,7 @@ export function createPlayer(app) {
     }, waitMs);
   });
   video.addEventListener('pause', () => {
+    lastTickAt = 0;
     if (!open || el.classList.contains('error')) return;
     persist();
     stateIcon.innerHTML = '';
@@ -367,6 +473,7 @@ export function createPlayer(app) {
     if (mode === 'movie' && startAt > 0 && startAt < video.duration - 10) {
       try { video.currentTime = startAt; } catch (e) { /* se reintenta en canplay */ }
     }
+    if (!activeHeight && video.videoHeight > 0) activeHeight = video.videoHeight;
     if (video.textTracks) for (let i = 0; i < video.textTracks.length; i++) video.textTracks[i].mode = subtitlesOn && i === 0 ? 'showing' : 'hidden';
     renderInfo();
   });
@@ -384,13 +491,43 @@ export function createPlayer(app) {
       stallTimer = null;
       stallSoftRetried = false;
     }
+    if (hls && hasPlayed && !video.paused && !video.seeking && seekTarget == null) {
+      const nowMs = Date.now();
+      const dtSec = lastTickAt > 0 ? Math.min(3, (nowMs - lastTickAt) / 1000) : 0;
+      lastTickAt = nowMs;
+      if (dtSec > 0) {
+        const up = abr.onTick(dtSec, {
+          levels: hls.levels,
+          bufferAheadSec: bufferedAhead(),
+          bandwidthEstimate: hls.bandwidthEstimate || 0,
+          qualityMode: (state.settings && state.settings.qualityMode) || 'auto'
+        });
+        if (up && up.action === 'stepUp') {
+          hls.autoLevelCapping = up.capLevel;
+          hls.nextLevel = -1;
+          app.toast('Red estable · subiendo calidad' + (up.height ? ' a ' + up.height + 'p' : ' automáticamente'), 2600);
+        }
+      }
+    }
     if (mode !== 'movie') return;
-    if (seekTarget == null) updateTimeline(video.currentTime);
+    if (el.classList.contains('osd-on') || el.classList.contains('paused')) {
+      updateClock();
+      if (seekTarget == null) updateTimeline(video.currentTime);
+    }
+    if (nextPreloadFn && !nextPreloaded) {
+      const d = duration();
+      if (d > 120 && d - video.currentTime <= 45) {
+        nextPreloaded = true;
+        try { nextPreloadFn(); } catch (e) {}
+      }
+    }
     if (Date.now() - lastSave > SAVE_EVERY) persist();
   });
   // nextFn/nextLabel: lo que sigue al terminar (episodios). Cuenta regresiva de 10 s, OK para adelantarla.
   let nextFn = null;
   let nextLabel = '';
+  let nextPreloadFn = null;
+  let nextPreloaded = false;
   let nextTimer = null;
   let nextLeft = 0;
 
@@ -434,6 +571,8 @@ export function createPlayer(app) {
   function updateTimeline(t) {
     const d = duration();
     const pct = d ? Math.min(100, 100 * t / d) : 0;
+    const bufPct = d ? Math.min(100, 100 * (t + bufferedAhead()) / d) : 0;
+    bufFill.style.width = bufPct + '%';
     fill.style.width = pct + '%';
     knob.style.left = pct + '%';
     tCur.textContent = formatTime(t);
@@ -447,12 +586,22 @@ export function createPlayer(app) {
     saveProgress(item, video.currentTime, duration());
   }
 
+  function formatSeekDelta(sec) {
+    const sign = sec >= 0 ? '+' : '-';
+    const abs = Math.abs(Math.round(sec));
+    if (abs < 60) return sign + abs + ' s';
+    const mins = Math.floor(abs / 60);
+    const secs = abs % 60;
+    return sign + mins + ' min' + (secs ? ' ' + secs + ' s' : '');
+  }
+
   function seekBy(dir, step) {
     if (mode !== 'movie' || el.classList.contains('error') || !hasPlayed) return;
-    if (seekTarget == null) { seekTarget = video.currentTime; seekPresses = 0; }
+    if (seekTarget == null) { seekStart = video.currentTime || 0; seekTarget = seekStart; seekPresses = 0; }
     seekPresses++;
     const s = step || (seekPresses > 8 ? 60 : seekPresses > 3 ? 30 : 10);
     seekTarget = Math.max(0, Math.min(duration() - 2, seekTarget + dir * s));
+    seekDelta.textContent = formatSeekDelta(seekTarget - seekStart);
     updateTimeline(seekTarget);
     el.classList.add('seeking');
     showOsd();
@@ -460,10 +609,15 @@ export function createPlayer(app) {
     seekTimer = setTimeout(() => {
       try { video.currentTime = seekTarget; } catch (e) { /* stream sin seek */ }
       seekTarget = null;
+      seekDelta.textContent = '';
       el.classList.remove('seeking');
       persist();
     }, 700);
   }
+
+  setInterval(() => {
+    if (open && (el.classList.contains('osd-on') || el.classList.contains('paused'))) updateClock();
+  }, 30000);
 
   function togglePause() {
     if (mode !== 'movie') { showOsd(); return; }
@@ -598,6 +752,8 @@ export function createPlayer(app) {
       cancelNext();
       nextFn = opts && opts.next || null;
       nextLabel = opts && opts.nextLabel || '';
+      nextPreloadFn = opts && opts.preloadNext || null;
+      nextPreloaded = false;
       // Campos con "_" no se guardan en el progreso (URLs con token que caducan).
       const m = Object.assign({}, movie, {
         _urls: resolved.urls,
@@ -643,14 +799,16 @@ export function createPlayer(app) {
 
       const qOrder = ['auto', 'saver', 'hd'];
       const curQ = (state.settings && state.settings.qualityMode) || 'auto';
+      const liveRes = liveResolutionLabel();
       const qualityItem = {
-        label: 'Calidad / Red: ' + qualityModeLabel(curQ),
+        label: 'Calidad / Red: ' + qualityModeLabel(curQ) + (liveRes ? ' · ' + liveRes : ''),
         icon: 'gear',
         action: () => {
           const next = qOrder[(qOrder.indexOf(curQ) + 1) % qOrder.length];
           state.settings.qualityMode = next;
           saveSettings();
           if (hls) applyQualityModeToHls(hls);
+          renderInfo();
           app.toast('Modo de red: ' + qualityModeLabel(next));
         }
       };
@@ -676,6 +834,11 @@ export function createPlayer(app) {
               app.playMovie(item, list, index, null, curTime, nextLangName);
             }
           }
+        } : null,
+        (item && (item.src === 'poseidon' || attempts.length > 1)) ? {
+          label: 'Cambiar servidor / Recargar video',
+          icon: 'restart',
+          action: switchServer
         } : null,
         qualityItem,
         tracks ? { label: subtitlesOn ? 'Quitar subtítulos' : 'Poner subtítulos', icon: 'check', action: toggleSubtitles } : null,
@@ -704,6 +867,12 @@ export function createPlayer(app) {
         return;
       }
       if (action === 'back' || action === 'stop') { close(); return; }
+      if (el.classList.contains('error') && action === 'enter') {
+        recoveryTried = false;
+        attempt = 0;
+        startAttempt();
+        return;
+      }
       if (action === 'up' || action === 'chup') { if (mode === 'live') zap(1); else showOsd(); return; }
       if (action === 'down' || action === 'chdown') { if (mode === 'live') zap(-1); else showOsd(); return; }
       if (action === 'left') { if (mode === 'live') openList(); else seekBy(-1); return; }

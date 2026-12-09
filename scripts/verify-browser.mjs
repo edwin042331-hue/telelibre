@@ -184,14 +184,22 @@ async function main() {
         reachedBar = !!(after1 && after1.closest('.genre-bar'));
       }
       var isSearchPill = !!(after1 && after1.classList.contains('genre-search'));
-      document.querySelector('.poseidon-screen .genre-pill[data-genre="all"]')._onEnter();
-      return JSON.stringify({ ok: reachedBar && isSearchPill, inRow: inRow, isSearchPill: isSearchPill });
+      window.__telelibreKey('back');
+      var stayPoseidon = !!document.querySelector('.poseidon-screen.active');
+      var searchTxt = (document.querySelector('.poseidon-screen .genre-search span') || {}).textContent || '';
+      return JSON.stringify({
+        ok: reachedBar && isSearchPill && stayPoseidon && searchTxt === 'Buscar',
+        inRow: inRow,
+        isSearchPill: isSearchPill,
+        stayPoseidon: stayPoseidon,
+        searchTxt: searchTxt
+      });
     })()`);
     if (!edwinSearchUp || !edwinSearchUp.ok) {
-      throw new Error('Fallo navegación Arriba tras búsqueda en Películas Edwin: ' + JSON.stringify(edwinSearchUp));
+      throw new Error('Fallo navegación Arriba/Atrás tras búsqueda en Películas Edwin: ' + JSON.stringify(edwinSearchUp));
     }
     await new Promise(r => setTimeout(r, 400));
-    console.log('PASS | Búsqueda Películas Edwin -> Arriba vuelve a Buscar | ' + JSON.stringify(edwinSearchUp));
+    console.log('PASS | Búsqueda Películas Edwin -> Arriba vuelve a Buscar y Atrás limpia búsqueda | ' + JSON.stringify(edwinSearchUp));
 
     // 3. Abrir película real (asegurando una con año numérico y servidores directos) y reproducir
     const moviePick = await evalJson(`(function(){
@@ -319,14 +327,19 @@ async function main() {
             window.__telelibreKey('up');
             focused = document.querySelector('.focused');
           }
-          resolve(JSON.stringify({ ok: !!(focused && focused.classList.contains('search-query')), cls: focused ? focused.className : '' }));
+          var upOk = !!(focused && focused.classList.contains('search-query'));
+          firstRes.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+          window.__telelibreKey('back');
+          var afterBack = document.querySelector('.focused');
+          var backOk = !!document.querySelector('.search-screen.active') && !!(afterBack && afterBack.classList.contains('search-query'));
+          resolve(JSON.stringify({ ok: upOk && backOk, upOk: upOk, backOk: backOk }));
         }, 450);
       });
     })()`);
     if (!globalSearchUp || !globalSearchUp.ok) {
-      throw new Error('Fallo navegación Arriba en Buscar global: ' + JSON.stringify(globalSearchUp));
+      throw new Error('Fallo navegación Arriba/Atrás en Buscar global: ' + JSON.stringify(globalSearchUp));
     }
-    console.log('PASS | Búsqueda global -> Arriba vuelve al buscador');
+    console.log('PASS | Búsqueda global -> Arriba y Atrás vuelven al buscador');
 
     const finalDiag = await evalJson(`localStorage.getItem('telelibre:diag:errors') || '[]'`);
     if (exceptions.length || (finalDiag && finalDiag.length)) {

@@ -2,6 +2,7 @@ package com.telelibre.tv;
 
 import android.app.Activity;
 import android.app.PendingIntent;
+import android.app.SearchManager;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
@@ -60,6 +61,7 @@ public class MainActivity extends Activity {
     private WebView web;
     // Contenido pedido desde "Seguir viendo" de Google TV, esperando a que la app lo recoja.
     private volatile String pendingOpen = null;
+    private volatile String pendingVoiceQuery = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -91,6 +93,7 @@ public class MainActivity extends Activity {
         web.requestFocus();
         setContentView(web);
         takeDeepLink(getIntent());
+        takeSearchIntent(getIntent());
         web.loadUrl("file:///android_asset/www/index.html");
     }
 
@@ -103,6 +106,12 @@ public class MainActivity extends Activity {
             return;
         }
         setIntent(intent);
+        if (takeSearchIntent(intent)) {
+            String q = pendingVoiceQuery;
+            pendingVoiceQuery = null;
+            voiceResult(q);
+            return;
+        }
         if (takeDeepLink(intent)) js("window.__telelibreCheckOpen && window.__telelibreCheckOpen()");
     }
 
@@ -235,6 +244,39 @@ public class MainActivity extends Activity {
         if (data == null || !"telelibre".equals(data.getScheme())) return false;
         pendingOpen = data.getQueryParameter("key");
         return pendingOpen != null;
+    }
+
+    private boolean takeSearchIntent(Intent intent) {
+        if (intent == null || !Intent.ACTION_SEARCH.equals(intent.getAction())) return false;
+        String q = intent.getStringExtra(SearchManager.QUERY);
+        if (q == null || q.trim().isEmpty()) return false;
+        pendingVoiceQuery = q.trim();
+        return true;
+    }
+
+    @Override
+    public boolean onSearchRequested() {
+        startVoiceListening();
+        return true;
+    }
+
+    private void startVoiceListening() {
+        runOnUiThread(() -> {
+            Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-419");
+            i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+            i.putExtra(RecognizerIntent.EXTRA_PROMPT, "Di una película, serie o canal en TeleLibre");
+            // Con varios reconocedores Android pregunta cuál usar: se va directo al de Google TV si está.
+            Intent google = new Intent(i).setPackage(GOOGLE_TV_VOICE);
+            if (!getPackageManager().queryIntentActivities(google, 0).isEmpty()) i = google;
+            try {
+                startActivityForResult(i, VOICE_REQUEST);
+            } catch (Exception e) {
+                Log.w(TAG, "Sin reconocimiento de voz: " + e);
+                voiceResult(null);
+            }
+        });
     }
 
     private void js(final String code) {
@@ -438,21 +480,7 @@ public class MainActivity extends Activity {
         // Abre el reconocedor de voz de Google; el texto vuelve por window.__telelibreVoice.
         @JavascriptInterface
         public void listen() {
-            runOnUiThread(() -> {
-                Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-                i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-                i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-419");
-                i.putExtra(RecognizerIntent.EXTRA_PROMPT, "¿Qué quieres ver?");
-                // Con varios reconocedores Android pregunta cuál usar: se va directo al de Google TV si está.
-                Intent google = new Intent(i).setPackage(GOOGLE_TV_VOICE);
-                if (!getPackageManager().queryIntentActivities(google, 0).isEmpty()) i = google;
-                try {
-                    startActivityForResult(i, VOICE_REQUEST);
-                } catch (Exception e) {
-                    Log.w(TAG, "Sin reconocimiento de voz: " + e);
-                    voiceResult(null);
-                }
-            });
+            startVoiceListening();
         }
 
         @JavascriptInterface
@@ -460,6 +488,13 @@ public class MainActivity extends Activity {
             String key = pendingOpen;
             pendingOpen = null;
             return key == null ? "" : key;
+        }
+
+        @JavascriptInterface
+        public String takePendingVoice() {
+            String q = pendingVoiceQuery;
+            pendingVoiceQuery = null;
+            return q == null ? "" : q;
         }
 
         @JavascriptInterface

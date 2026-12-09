@@ -20,6 +20,7 @@ export function createGridScreen(app) {
   let totalPages = 1;
   let loading = false;
   let requestId = 0;
+  let imgTimer = null;
 
   function pageCard(label, target) {
     const card = h('div', { class: 'card more focusable movie' }, [
@@ -98,6 +99,7 @@ export function createGridScreen(app) {
       el.classList.toggle('is-empty', !items.length);
       clear(grid);
       rendered = 0;
+      scroller.scrollTop = 0;
       screen.lastFocus = null;
       if (loadPage) showPage(1);
       else renderMore();
@@ -107,7 +109,8 @@ export function createGridScreen(app) {
     },
     onFocus(card) {
       if (card._index >= rendered - 12 && rendered < items.length) renderMore();
-      loadVisibleImages(el);
+      clearTimeout(imgTimer);
+      imgTimer = setTimeout(() => { if (el.classList.contains('active')) loadVisibleImages(el); }, 100);
     },
     afterShow() {
       loadVisibleImages(el);

@@ -17,7 +17,18 @@ export function createMenu() {
   let timer = null;
 
   function paint() {
-    for (let i = 0; i < list.childNodes.length; i++) list.childNodes[i].classList.toggle('focused', i === index);
+    for (let i = 0; i < list.childNodes.length; i++) {
+      const node = list.childNodes[i];
+      node.classList.toggle('focused', i === index);
+      if (i === index) {
+        const top = node.offsetTop - list.offsetTop;
+        const bottom = top + node.offsetHeight;
+        if (top < list.scrollTop) list.scrollTop = Math.max(0, top);
+        else if (bottom > list.scrollTop + list.clientHeight) {
+          list.scrollTop = Math.max(0, bottom - list.clientHeight);
+        }
+      }
+    }
   }
 
   function close() {
@@ -42,7 +53,19 @@ export function createMenu() {
       subtitle.textContent = opts.subtitle || '';
       subtitle.style.display = opts.subtitle ? '' : 'none';
       clear(list);
-      items.forEach(it => list.appendChild(h('div', { class: 'menu-item' }, [it.icon ? icon(it.icon) : null, h('span', { text: it.label })])));
+      list.scrollTop = 0;
+      items.forEach((it, idx) => {
+        const row = h('div', { class: 'menu-item' }, [it.icon ? icon(it.icon) : null, h('span', { text: it.label })]);
+        row.addEventListener('mouseover', () => {
+          if (index !== idx) { index = idx; paint(); }
+        });
+        row.addEventListener('click', e => {
+          e.stopPropagation();
+          close();
+          if (it.action) it.action();
+        });
+        list.appendChild(row);
+      });
       paint();
       el.classList.add('open');
       if (opts.timeout) timer = setTimeout(close, opts.timeout);
@@ -50,6 +73,7 @@ export function createMenu() {
     close,
     // Devuelve true siempre: mientras el menú está abierto, se queda con todas las teclas.
     onAction(action) {
+      if (!items.length) { if (action === 'back' || action === 'menu') close(); return true; }
       if (action === 'up') { index = (index - 1 + items.length) % items.length; paint(); }
       else if (action === 'down') { index = (index + 1) % items.length; paint(); }
       else if (action === 'enter') { const it = items[index]; close(); if (it && it.action) it.action(); }
