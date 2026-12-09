@@ -6,6 +6,7 @@ import { itemTags, formatTime, formatAudioLabel } from './format.js';
 import { getProgress, isFavorite, toggleFavorite } from '../store.js';
 import { resolveMovie } from '../vod.js';
 import { hasPoseidonSource, getPoseidonMoviesSync, searchPoseidonLive } from '../poseidon.js';
+import { resolvePoseidonUrls } from '../resolvers.js';
 import { inspectMediaStatus, healPoseidonItem } from '../engine.js';
 
 export function createDetailScreen(app) {
@@ -27,6 +28,8 @@ export function createDetailScreen(app) {
   let list = [];
   let index = 0;
   let resolved = null;
+  let resolvedLang = '';
+  let warmTimer = null;
   let token = 0;
   let selectedLang = 'latino';
   let userPickedLang = false;
@@ -35,9 +38,37 @@ export function createDetailScreen(app) {
 
   function getAvailableLangs() {
     if (!movie) return [];
-    if (Array.isArray(movie.languages) && movie.languages.length > 0) return movie.languages;
-    if (movie.servers && typeof movie.servers === 'object') return Object.keys(movie.servers);
-    return [];
+    const raw = (Array.isArray(movie.languages) && movie.languages.length > 0)
+      ? movie.languages
+      : (movie.servers && typeof movie.servers === 'object' ? Object.keys(movie.servers) : []);
+    const order = ['latino', 'castellano', 'english'];
+    const norm = raw.map(k => {
+      const clean = String(k || '').toLowerCase();
+      if (clean === 'spanish') return 'castellano';
+      if (clean === 'subtitulado') return 'english';
+      return clean;
+    }).filter(Boolean);
+    const ordered = [];
+    order.forEach(k => { if (norm.indexOf(k) >= 0 && ordered.indexOf(k) < 0) ordered.push(k); });
+    norm.forEach(k => { if (ordered.indexOf(k) < 0) ordered.push(k); });
+    return ordered;
+  }
+
+  function scheduleWarmResolve(selected, my) {
+    clearTimeout(warmTimer);
+    if (!selected || selected.src !== 'poseidon' || !hasPoseidonSource(selected)) return;
+    const st = inspectMediaStatus(selected);
+    if (st.totalCount > 0 && st.directCount === 0) return;
+    const targetLang = selectedLang;
+    warmTimer = setTimeout(() => {
+      if (my !== token || movie !== selected || !el.classList.contains('active') || selectedLang !== targetLang) return;
+      if (resolved && resolvedLang === targetLang) return;
+      resolvePoseidonUrls(selected, targetLang).then(urls => {
+        if (my !== token || movie !== selected || selectedLang !== targetLang || !Array.isArray(urls) || !urls.length) return;
+        resolved = { urls, subtitles: [], duration: selected.runtime || selected.duration || 7200 };
+        resolvedLang = targetLang;
+      }).catch(() => {});
+    }, 600);
   }
 
   function formatLangLabel(lang) {
@@ -138,8 +169,32 @@ export function createDetailScreen(app) {
       actions.appendChild(button('clock', 'Próximamente en Películas Edwin', () => {
         app.toast('Este título aún no tiene enlaces de video disponibles.');
       }, true));
+    } else if (movie.src === 'poseidon' && inspectMediaStatus(movie).totalCount > 0 && inspectMediaStatus(movie).directCount === 0) {
+      const selectedRef = movie;
+      const myRef = token;
+      actions.appendChild(button('restart', 'Re-verificar servidores en vivo', () => {
+        app.toast('Buscando enlaces directos en vivo…');
+        healPoseidonItem(selectedRef, { force: true }).then(res => {
+          if (myRef !== token || movie !== selectedRef) return;
+          if (res.changed) app.markDirty();
+          renderTags();
+          renderEngineNote();
+          preserveFocusAndRender();
+          if (res.status.directCount > 0) {
+            scheduleWarmResolve(selectedRef, myRef);
+            app.toast('¡Listo! Se encontró servidor directo');
+          } else {
+            app.toast('Sigue sin servidor directo en el proveedor', 4500);
+          }
+        }).catch(() => {
+          app.toast('No se pudo consultar el proveedor ahora');
+        });
+      }, true));
     } else {
-      const play = start => app.playMovie(movie, list, index, resolved, start, selectedLang);
+      const play = start => {
+        const pre = (resolved && (!resolvedLang || resolvedLang === selectedLang)) ? resolved : null;
+        app.playMovie(movie, list, index, pre, start, selectedLang);
+      };
       const main = p ? button('play', 'Reanudar ' + formatTime(p.t), () => play(p.t), true) : button('play', 'Ver ahora', () => play(0), true);
       actions.appendChild(main);
       if (p) actions.appendChild(button('restart', 'Desde el inicio', () => play(0)));
@@ -152,8 +207,11 @@ export function createDetailScreen(app) {
         userPickedLang = true;
         const nextIdx = (langs.indexOf(selectedLang) + 1) % langs.length;
         selectedLang = langs[nextIdx];
+        resolved = null;
+        resolvedLang = '';
         app.toast('Audio: ' + formatAudioLabel(selectedLang, true));
         preserveFocusAndRender();
+        scheduleWarmResolve(movie, token);
       }));
     }
 
@@ -186,6 +244,7 @@ export function createDetailScreen(app) {
       renderTags();
       renderEngineNote();
       preserveFocusAndRender();
+      if (!resolved) scheduleWarmResolve(selected, my);
     }).catch(() => {});
   }
 
@@ -194,10 +253,12 @@ export function createDetailScreen(app) {
     el,
     lastFocus: null,
     mount(params) {
+      clearTimeout(warmTimer);
       movie = params.item;
       list = params.list || [movie];
       index = params.index || 0;
       resolved = null;
+      resolvedLang = '';
       userPickedLang = false;
       tmdbMatch = null;
       tmdbState = 'idle';
@@ -221,6 +282,7 @@ export function createDetailScreen(app) {
         resolved = null;
         desc.textContent = movie.overview || movie.summary || 'Abre esta película para consultar los servidores disponibles.';
         refreshPoseidonLive(movie, my);
+        scheduleWarmResolve(movie, my);
         return;
       }
       // Película del catálogo de la API de Pluto: la URL se arma con la sesión al reproducir.

@@ -79,6 +79,18 @@ export function createPoseidonScreen(app) {
   let searchKeyboard = null;
   let tmdbSections = [];
 
+  function getUpGenreTarget() {
+    if (searchQuery) return genreBar.querySelector('.genre-search') || genreBar.querySelector('.genre-pill.focusable');
+    return genreBar.querySelector('.genre-pill.active') || genreBar.querySelector('.genre-pill.focusable');
+  }
+
+  function focusAfterSearch() {
+    const firstCard = rowsEl.querySelector('.focusable');
+    if (firstCard) { focus(firstCard); return; }
+    const pill = getUpGenreTarget();
+    if (pill) { centerPill(pill); focus(pill); }
+  }
+
   function centerPill(pill) {
     if (!pill || !genreBar.contains(pill)) return;
     const target = pill.offsetLeft - Math.round((genreBar.clientWidth - pill.offsetWidth) / 2);
@@ -180,12 +192,13 @@ export function createPoseidonScreen(app) {
     rowEl._filled = true;
     const row = rowEl._row;
     const track = rowEl.lastChild;
+    const isContinue = row.id === 'ps:continue';
     track.className = track.className.replace(' pending', '');
     row.items.slice(0, ROW_LIMIT).forEach((item, i) => {
-      const card = itemCard(item);
+      const card = itemCard(item, { continueRow: isContinue });
       card._row = row;
       card._index = i;
-      card._onEnter = () => app.open(item, row.items, i);
+      card._onEnter = isContinue ? () => app.resumeItem(item) : () => app.open(item, row.items, i);
       track.appendChild(card);
     });
     if (row.items.length > ROW_LIMIT) {
@@ -237,8 +250,7 @@ export function createPoseidonScreen(app) {
       if (app.hideKeyboard) app.hideKeyboard();
       closeSearchModal();
       render();
-      const firstCard = rowsEl.querySelector('.focusable');
-      if (firstCard) focus(firstCard);
+      focusAfterSearch();
     }
   });
 
@@ -248,8 +260,7 @@ export function createPoseidonScreen(app) {
       if (app.hideKeyboard) app.hideKeyboard();
       closeSearchModal();
       render();
-      const firstCard = rowsEl.querySelector('.focusable');
-      if (firstCard) focus(firstCard);
+      focusAfterSearch();
     };
   }
 
@@ -425,11 +436,13 @@ export function createPoseidonScreen(app) {
             updateActivePillClasses();
             renderRowsOnly(false);
           }
-          const firstRow = rowsEl.firstChild;
-          if (firstRow) {
-            fillAround(firstRow);
-            if (firstRow._last && firstRow.contains(firstRow._last)) return [firstRow._last];
-            return toArray(firstRow.querySelectorAll('.focusable'));
+          let rowNode = rowsEl.firstChild;
+          while (rowNode) {
+            fillAround(rowNode);
+            if (rowNode._last && rowNode.contains(rowNode._last)) return [rowNode._last];
+            const rowCands = toArray(rowNode.querySelectorAll('.focusable'));
+            if (rowCands.length) return rowCands;
+            rowNode = rowNode.nextSibling;
           }
         }
         return [];
@@ -443,26 +456,48 @@ export function createPoseidonScreen(app) {
       }
 
       if (dir === 'up') {
-        const prev = rowEl.previousSibling;
-        if (!prev) {
-          // Si estamos en la primera fila y presionamos arriba -> ir a la barra de géneros
-          const activePill = genreBar.querySelector('.genre-pill.active') || genreBar.querySelector('.genre-pill.focusable');
-          return activePill ? [activePill] : toArray(genreBar.querySelectorAll('.genre-pill.focusable'));
+        let prev = rowEl.previousSibling;
+        while (prev) {
+          fillAround(prev);
+          if (prev._last && prev.contains(prev._last)) return [prev._last];
+          const prevCands = toArray(prev.querySelectorAll('.focusable'));
+          if (prevCands.length) return prevCands;
+          prev = prev.previousSibling;
         }
-        fillAround(prev);
-        if (prev._last && prev.contains(prev._last)) return [prev._last];
-        return toArray(prev.querySelectorAll('.focusable'));
+        // Si estamos en la primera fila con elementos y presionamos arriba -> ir a la barra de géneros (o Buscar)
+        const targetPill = getUpGenreTarget();
+        if (targetPill) {
+          centerPill(targetPill);
+          return [targetPill];
+        }
+        return toArray(genreBar.querySelectorAll('.genre-pill.focusable'));
       }
 
       if (dir === 'down') {
-        const next = rowEl.nextSibling;
-        if (!next) return [];
-        fillAround(next);
-        if (next._last && next.contains(next._last)) return [next._last];
-        return toArray(next.querySelectorAll('.focusable'));
+        let next = rowEl.nextSibling;
+        while (next) {
+          fillAround(next);
+          if (next._last && next.contains(next._last)) return [next._last];
+          const nextCands = toArray(next.querySelectorAll('.focusable'));
+          if (nextCands.length) return nextCands;
+          next = next.nextSibling;
+        }
+        return [];
       }
 
       return null;
+    },
+    onEdge(dir, current) {
+      if (searchModal.classList.contains('open')) return false;
+      if (dir === 'up' && (rowsEl.contains(current) || !genreBar.contains(current))) {
+        const targetPill = getUpGenreTarget();
+        if (targetPill) {
+          centerPill(targetPill);
+          focus(targetPill);
+          return true;
+        }
+      }
+      return false;
     },
     onFocus(elFocused) {
       if (genreBar.contains(elFocused)) {
@@ -514,8 +549,7 @@ export function createPoseidonScreen(app) {
       closeSearchModal();
       doLiveSearch(searchQuery);
       render();
-      const first = rowsEl.querySelector('.focusable');
-      if (first) focus(first);
+      focusAfterSearch();
     },
     onRawKey(e) {
       if (searchModal.classList.contains('open') && searchKeyboard) {

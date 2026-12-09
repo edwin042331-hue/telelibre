@@ -138,7 +138,7 @@ export function createSearchScreen(app) {
     onRawKey(e) {
       return handlePhysicalKey(e, kb);
     },
-    // Si no hay nada a la derecha alineado, saltar igual a los resultados (y volver al teclado desde ellos).
+    // Si no hay nada a la derecha alineado, saltar igual a los resultados (y volver al teclado/búsqueda desde ellos).
     onEdge(dir, current) {
       if (dir === 'right' && (closest(current, '.keyboard') || current === query) && results.firstChild) {
         focus(results.firstChild);
@@ -146,6 +146,14 @@ export function createSearchScreen(app) {
       }
       if (dir === 'left' && closest(current, '.results')) {
         focus(kb.el.querySelector('.focusable') || query);
+        return true;
+      }
+      if (dir === 'up' && (closest(current, '.results') || closest(current, '.keyboard'))) {
+        focus(query);
+        return true;
+      }
+      if (dir === 'up' && current === query && voiceBtn) {
+        focus(voiceBtn);
         return true;
       }
       return false;

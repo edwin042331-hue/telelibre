@@ -43,6 +43,34 @@ export function createShowScreen(app) {
   let seasonLastEp = {};
   const POSEIDON_LANGS = ['latino', 'castellano', 'subtitulado'];
 
+  function getSeriesLanguages() {
+    const list = allEpisodes();
+    const seen = {};
+    let hasMeta = false;
+    for (let i = 0; i < list.length; i++) {
+      const ep = list[i];
+      if (!ep) continue;
+      if (Array.isArray(ep.languages)) {
+        ep.languages.forEach(l => {
+          const clean = String(l || '').toLowerCase();
+          const norm = clean === 'spanish' ? 'castellano' : (clean === 'english' ? 'subtitulado' : clean);
+          if (norm) { seen[norm] = true; hasMeta = true; }
+        });
+      }
+      if (ep.servers && typeof ep.servers === 'object') {
+        Object.keys(ep.servers).forEach(k => {
+          if (Array.isArray(ep.servers[k]) && ep.servers[k].length > 0) {
+            const clean = String(k || '').toLowerCase();
+            const norm = clean === 'spanish' ? 'castellano' : (clean === 'english' ? 'subtitulado' : clean);
+            if (norm) { seen[norm] = true; hasMeta = true; }
+          }
+        });
+      }
+    }
+    if (!hasMeta) return POSEIDON_LANGS;
+    return POSEIDON_LANGS.filter(k => seen[k]);
+  }
+
   function formatLangLabel(lang) {
     if (lang === 'latino') return 'Audio pref.: Latino';
     if (lang === 'castellano') return 'Audio pref.: Castellano';
@@ -104,13 +132,19 @@ export function createShowScreen(app) {
       actions.appendChild(button('play', (isWatched(allEpisodes()[0].key) ? 'Ver ' : 'Empezar ') + 'T' + ep.season + ':E' + ep.number, () => play(ep, 0), true));
     }
     if (series && series.src === 'poseidon') {
-      actions.appendChild(button('globe', formatLangLabel(selectedLang), () => {
-        const nextIdx = (POSEIDON_LANGS.indexOf(selectedLang) + 1) % POSEIDON_LANGS.length;
-        selectedLang = POSEIDON_LANGS[nextIdx];
-        app.toast(formatLangLabel(selectedLang));
-        renderActions();
-        focus(actions.children[1] || actions.firstChild);
-      }));
+      const availLangs = getSeriesLanguages();
+      if (availLangs.length && availLangs.indexOf(selectedLang) < 0) {
+        selectedLang = availLangs.indexOf('latino') >= 0 ? 'latino' : availLangs[0];
+      }
+      if (availLangs.length > 1) {
+        actions.appendChild(button('globe', formatLangLabel(selectedLang), () => {
+          const nextIdx = (availLangs.indexOf(selectedLang) + 1) % availLangs.length;
+          selectedLang = availLangs[nextIdx];
+          app.toast(formatLangLabel(selectedLang));
+          renderActions();
+          focus(actions.children[1] || actions.firstChild);
+        }));
+      }
     }
     const fav = isFavorite(series.key);
     actions.appendChild(button(fav ? 'check' : 'plus', fav ? 'En Mi lista' : 'Mi lista', () => {

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, refreshPoseidonSeriesSeasons, parsePoseidonHomeMovies, syncPoseidonCatalogItem } from '../src/poseidon.js';
-import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer } from '../src/resolvers.js';
+import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers } from '../src/resolvers.js';
 import { inspectMediaStatus, healPoseidonItem } from '../src/engine.js';
 import { itemTags } from '../src/ui/format.js';
 import { attemptsFor } from '../src/player-attempts.js';
@@ -953,4 +953,88 @@ test('UI format: itemTags devuelve siempre strings incluso con año numérico', 
       assert.doesNotThrow(() => t.indexOf('Latino'));
     });
   });
+});
+
+test('Fidelidad v1.11.0: corrige falsos HD a CAM cuando todos los servidores son CAM y respeta cascada estricta de idioma', async () => {
+  const falseHdMovie = {
+    key: 'poseidon:1457866',
+    name: 'Cliff Booth Test',
+    type: 'movie',
+    quality: 'HD',
+    servers: {
+      english: [
+        { type: 'vidara', code: 'camOnly1', quality: 'CAM' },
+        { type: 'streamwish', code: 'camOnly2', quality: 'CAM' }
+      ]
+    }
+  };
+  assert.equal(deriveQualityFromServers(falseHdMovie.servers, 'HD'), 'CAM');
+  const formatted = formatPoseidonMovie(falseHdMovie);
+  assert.equal(formatted.quality, 'CAM', 'Debe corregir falso HD a CAM al formatear');
+
+  const syncFixed = syncPoseidonCatalogItem(Object.assign({}, falseHdMovie));
+  assert.equal(syncFixed.upgradedToHd, false);
+  assert.equal(syncFixed.changed, true);
+
+  const mergedCam = mergeCatalogEntry(
+    { key: 'poseidon:cam_only', type: 'movie', name: 'Cam Only', quality: 'HD', servers: { latino: [{ type: 'vidara', code: 'c1', quality: 'CAM' }] } },
+    { key: 'poseidon:cam_only', type: 'movie', name: 'Cam Only', quality: 'CAM', servers: { english: [{ type: 'vidara', code: 'c2', quality: 'CAM' }] } }
+  );
+  assert.equal(mergedCam.quality, 'CAM', 'No debe mantener HD falso si todos los servidores combinados son CAM');
+
+  // Cascada estricta: Latino -> Castellano -> Inglés (incluso si 'english' aparece primero en Object.keys)
+  const movieWrongOrder = {
+    key: 'poseidon:lang_order',
+    type: 'movie',
+    servers: {
+      english: [{ type: 'direct', url: 'https://cdn.example/english.mp4', quality: 'HD' }],
+      latino: [{ type: 'voe', url: 'https://voe.sx/e/blocked', quality: 'HD' }],
+      castellano: [{ type: 'direct', url: 'https://cdn.example/castellano.mp4', quality: 'HD' }]
+    }
+  };
+  const resolved = await resolvePoseidonUrls(movieWrongOrder, 'latino');
+  assert.equal(resolved[0], 'https://cdn.example/castellano.mp4', 'Debe probar Castellano antes que Inglés aunque english esté primero en keys');
+  assert.equal(movieWrongOrder._actualLang, 'castellano');
+
+  // Si hay live refresh disponible para recuperar Latino antes de bajar de idioma, debe priorizar el Latino vivo
+  const oldFetch = globalThis.fetch;
+  const freshLatUrl = 'https://cdn.example/latino-recovered.m3u8';
+  const packed = "eval(function(p,a,c,k,e,d){return p;}('\"0\":\"1\";',3,2,'hls2|" + freshLatUrl + "'.split('|')))";
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('/v/deadlat')) return { ok: true, text: async () => 'File was deleted' };
+    if (u.includes('/pelicula/888/retry-lat')) {
+      return {
+        ok: true,
+        text: async () => '<script id="__NEXT_DATA__">' + JSON.stringify({
+          props: { pageProps: { thisMovie: { videos: {
+            latino: [{ cyberlocker: 'vidhide', quality: 'HD', result: 'https://player.poseidonhd2.co/player.php?h=latlive1' }]
+          } } } }
+        }) + '</script>'
+      };
+    }
+    if (u.endsWith('h=latlive1')) return { ok: true, text: async () => 'var url = "https://vidhidepre.com/v/freshlat888";' };
+    if (u.includes('/v/freshlat888')) return { ok: true, text: async () => packed };
+    throw new Error('Unexpected fetch: ' + u);
+  };
+  try {
+    const retryMovie = {
+      key: 'poseidon:888',
+      type: 'movie',
+      slug: 'movies/888/retry-lat',
+      servers: {
+        english: [{ type: 'direct', url: 'https://cdn.example/eng-fallback.mp4', quality: 'HD' }],
+        latino: [{ type: 'vidhide', code: 'deadlat', quality: 'HD' }]
+      }
+    };
+    const urls = await resolvePoseidonUrls(retryMovie, 'latino');
+    assert.deepEqual(urls, [freshLatUrl]);
+    assert.equal(retryMovie._actualLang, 'latino');
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+
+  // Búsqueda sin coincidencias locales + resultados en vivo no deja fila vacía bloqueando el botón Arriba
+  const liveRows = buildPoseidonRows([], 'all', 'breaking bad', [{ key: 'poseidon:serie:1396', type: 'series', name: 'Breaking Bad' }]);
+  assert.equal(liveRows[0].id, 'ps:search_live');
 });

@@ -107,6 +107,21 @@ async function main() {
     if (!boot || !boot.active) throw new Error('La app no arrancó en dist/index.html');
     console.log('PASS | Arranque bundle file:// | diag=' + (boot.diag || []).length);
 
+    // 1b. Verificar fila Top 10 / Estrenos estilo Prime Video en Inicio
+    const showcaseState = await waitFor(
+      () => evalJson(`(function(){
+        var row = document.querySelector('[data-row="home:showcase"]');
+        var badges = row ? Array.prototype.slice.call(row.querySelectorAll('.promo-badge')).map(function(b){ return b.textContent; }) : [];
+        return JSON.stringify({ exists: !!row, count: badges.length, badges: badges.slice(0, 6) });
+      })()`),
+      v => v && v.exists && v.count >= 3,
+      8000
+    );
+    if (!showcaseState || !showcaseState.exists || showcaseState.count < 3) {
+      throw new Error('No se renderizó la vitrina Top 10 / Estrenos en Inicio: ' + JSON.stringify(showcaseState));
+    }
+    console.log('PASS | Vitrina Inicio Top 10/Estrenos | badges=' + JSON.stringify(showcaseState.badges));
+
     // 2. Entrar a Películas Edwin y deslizar por pestañas de género
     await send('Runtime.evaluate', { expression: `document.querySelector('[data-nav="poseidon"]')._onEnter()` });
     const poseidonReady = await waitFor(
@@ -115,6 +130,29 @@ async function main() {
       10000
     );
     if (!poseidonReady || !poseidonReady.cards) throw new Error('No cargaron tarjetas en Películas Edwin');
+
+    // 2b. Verificar cero solapamiento entre hero-hint y barra de géneros (incluso con título largo)
+    const overlapCheck = await evalJson(`(function(){
+      var scr = document.querySelector('.poseidon-screen');
+      var title = scr.querySelector('.hero-title');
+      var tags = scr.querySelector('.tags');
+      var hint = scr.querySelector('.hero-hint');
+      var bar = scr.querySelector('.genre-bar-wrap');
+      var origTitle = title.textContent;
+      var origTags = tags.innerHTML;
+      title.textContent = 'Las nuevas desventuras de Cliff Booth y el regreso extendido';
+      tags.innerHTML = '<span class="tag">2026</span><span class="tag">★ 7.9</span><span class="tag">CAM</span><span class="tag">2 h 15 min</span><span class="tag">Acción</span><span class="tag">Suspenso</span>';
+      var hintRect = hint.getBoundingClientRect();
+      var barRect = bar.getBoundingClientRect();
+      var ok = hintRect.bottom <= barRect.top;
+      title.textContent = origTitle;
+      tags.innerHTML = origTags;
+      return JSON.stringify({ ok: ok, hintBottom: Math.round(hintRect.bottom), barTop: Math.round(barRect.top) });
+    })()`);
+    if (!overlapCheck || !overlapCheck.ok) {
+      throw new Error('Solapamiento detectado entre hero-hint y genre-bar-wrap: ' + JSON.stringify(overlapCheck));
+    }
+    console.log('PASS | Hero sin solapamiento sobre barra de géneros | hintBottom=' + overlapCheck.hintBottom + ' <= barTop=' + overlapCheck.barTop);
 
     // Simular deslizamiento en barra de géneros
     await send('Runtime.evaluate', {
@@ -126,10 +164,47 @@ async function main() {
     await new Promise(r => setTimeout(r, 800));
     console.log('PASS | Películas Edwin y barra de géneros | cards=' + poseidonReady.cards + ' pills=' + poseidonReady.pills);
 
-    // 3. Abrir película real (asegurando una con año numérico y servidores) y reproducir
+    // 2c. Verificar búsqueda en Películas Edwin ("breaking bad" -> Arriba devuelve foco a Buscar)
+    const edwinSearchUp = await evalJson(`(function(){
+      var pill = document.querySelector('.poseidon-screen .genre-search');
+      if (!pill || !pill._onEnter) return JSON.stringify({ ok: false, reason: 'no pill' });
+      pill._onEnter();
+      var inp = document.querySelector('.edwin-native-input');
+      inp.value = 'breaking bad';
+      inp.dispatchEvent(new Event('input'));
+      document.querySelector('.edwin-search-actions .btn.primary')._onEnter();
+      var focusedBefore = document.querySelector('.focused');
+      var inRow = !!(focusedBefore && focusedBefore.closest('.poseidon-screen .rows'));
+      window.__telelibreKey('up');
+      var after1 = document.querySelector('.focused');
+      var reachedBar = !!(after1 && after1.closest('.genre-bar'));
+      if (!reachedBar) {
+        window.__telelibreKey('up');
+        after1 = document.querySelector('.focused');
+        reachedBar = !!(after1 && after1.closest('.genre-bar'));
+      }
+      var isSearchPill = !!(after1 && after1.classList.contains('genre-search'));
+      document.querySelector('.poseidon-screen .genre-pill[data-genre="all"]')._onEnter();
+      return JSON.stringify({ ok: reachedBar && isSearchPill, inRow: inRow, isSearchPill: isSearchPill });
+    })()`);
+    if (!edwinSearchUp || !edwinSearchUp.ok) {
+      throw new Error('Fallo navegación Arriba tras búsqueda en Películas Edwin: ' + JSON.stringify(edwinSearchUp));
+    }
+    await new Promise(r => setTimeout(r, 400));
+    console.log('PASS | Búsqueda Películas Edwin -> Arriba vuelve a Buscar | ' + JSON.stringify(edwinSearchUp));
+
+    // 3. Abrir película real (asegurando una con año numérico y servidores directos) y reproducir
     const moviePick = await evalJson(`(function(){
       var cards = Array.prototype.slice.call(document.querySelectorAll('.poseidon-screen .card.movie'));
-      var card = cards.find(function(c){ return c._item && c._item.type === 'movie' && typeof c._item.year === 'number' && c._item.servers && Object.keys(c._item.servers).length > 0; }) || cards.find(function(c){ return c._item && c._item.type === 'movie'; });
+      var hasDirect = function(m) {
+        if (!m || !m.servers) return false;
+        return Object.keys(m.servers).some(function(k) {
+          return Array.isArray(m.servers[k]) && m.servers[k].some(function(s) {
+            return s && (s.type === 'vidhide' || s.type === 'vidara' || s.type === 'streamwish');
+          });
+        });
+      };
+      var card = cards.find(function(c){ return c._item && c._item.type === 'movie' && typeof c._item.year === 'number' && hasDirect(c._item); }) || cards.find(function(c){ return c._item && c._item.type === 'movie'; });
       if (!card) return JSON.stringify(null);
       var info = { name: card._item.name, year: card._item.year };
       card._onEnter();
@@ -222,6 +297,36 @@ async function main() {
       throw new Error('Fallo reproduciendo episodio de "' + seriesName + '": ' + JSON.stringify(epPlayState));
     }
     console.log('PASS | Reproducción real episodio (' + seriesName + ', ' + epReady.seasons + ' temps) | readyState=' + epPlayState.readyState + ' playing=' + epPlayState.playing);
+
+    // Salir del reproductor y verificar Buscar global -> Arriba desde resultados regresa al campo de búsqueda
+    await send('Runtime.evaluate', { expression: `window.__telelibreKey('stop');` });
+    await new Promise(r => setTimeout(r, 300));
+    await send('Runtime.evaluate', { expression: `document.querySelector('[data-nav="search"]')._onEnter()` });
+    await new Promise(r => setTimeout(r, 300));
+    const globalSearchUp = await evalJson(`(function(){
+      var q = document.querySelector('.search-screen .search-query');
+      if (!q) return JSON.stringify({ ok: false, reason: 'no query input' });
+      q.value = 'odisea';
+      q.dispatchEvent(new Event('input'));
+      return new Promise(function(resolve){
+        setTimeout(function(){
+          var firstRes = document.querySelector('.search-screen .results .focusable');
+          if (!firstRes) { resolve(JSON.stringify({ ok: false, reason: 'no results' })); return; }
+          firstRes.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+          window.__telelibreKey('up');
+          var focused = document.querySelector('.focused');
+          for (var i = 0; i < 4 && focused && !focused.classList.contains('search-query'); i++) {
+            window.__telelibreKey('up');
+            focused = document.querySelector('.focused');
+          }
+          resolve(JSON.stringify({ ok: !!(focused && focused.classList.contains('search-query')), cls: focused ? focused.className : '' }));
+        }, 450);
+      });
+    })()`);
+    if (!globalSearchUp || !globalSearchUp.ok) {
+      throw new Error('Fallo navegación Arriba en Buscar global: ' + JSON.stringify(globalSearchUp));
+    }
+    console.log('PASS | Búsqueda global -> Arriba vuelve al buscador');
 
     const finalDiag = await evalJson(`localStorage.getItem('telelibre:diag:errors') || '[]'`);
     if (exceptions.length || (finalDiag && finalDiag.length)) {

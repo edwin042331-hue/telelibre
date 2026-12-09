@@ -65,6 +65,12 @@ export function movieCard(movie, opts) {
   if (isFavorite(movie.key)) poster.appendChild(icon('star', 'fav-mark'));
   const p = getProgress(movie.key);
   const isContinue = !!(opts && opts.continueRow && p);
+  const promoBadge = opts && opts.promoBadge ? String(opts.promoBadge) : '';
+  if (promoBadge) {
+    const promoCls = promoBadge === 'PELÍCULA NUEVA' ? 'is-new-movie'
+      : (promoBadge === 'SERIE NUEVA' ? 'is-new-series' : 'is-top10');
+    poster.appendChild(h('span', { class: 'promo-badge ' + promoCls, text: promoBadge }));
+  }
   if (p) poster.appendChild(h('div', { class: 'progress' }, h('div', { class: 'progress-fill', style: 'width:' + Math.round(100 * p.t / p.d) + '%' })));
   if (isContinue) poster.appendChild(h('span', { class: 'resume-play-badge', text: '▶' }));
   const numSeasons = Array.isArray(movie.seasons) ? movie.seasons.length : (movie.seasons || 0);

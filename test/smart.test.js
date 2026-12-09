@@ -319,3 +319,36 @@ test('OTA Samsung/LG: valida ruta, descarga segura, huella SHA-256 y limpieza', 
     delete globalThis.window;
   }
 });
+
+test('Vitrina Top 10 / Estrenos / Series: filtra títulos sin enlaces directos y alterna insignias sin mutar', async () => {
+  const { buildShowcaseItems } = await import('../src/smart.js');
+  const blockedMovie = {
+    key: 'poseidon:blocked',
+    type: 'movie',
+    src: 'poseidon',
+    name: 'Solo Protegidos',
+    quality: 'HD',
+    poster: 'https://image.tmdb.org/t/p/w342/blocked.jpg',
+    servers: { latino: [{ type: 'voe', url: 'https://voe.sx/e/abc', cyberlocker: 'voesx' }] }
+  };
+  const topMovies = [
+    { key: 'poseidon:1', type: 'movie', src: 'poseidon', name: 'Top 1', quality: 'HD', languages: ['latino'], featuredRank: 1, poster: 'p1.jpg', servers: { latino: [{ type: 'vidhide', code: 'a1' }] } },
+    { key: 'poseidon:2', type: 'movie', src: 'poseidon', name: 'Top 2', quality: 'HD', languages: ['latino'], featuredRank: 2, poster: 'p2.jpg', servers: { latino: [{ type: 'vidara', code: 'a2' }] } },
+    { key: 'poseidon:3', type: 'movie', src: 'poseidon', name: 'Estreno 1', year: 2026, quality: 'HD', languages: ['latino'], poster: 'p3.jpg', servers: { latino: [{ type: 'streamwish', code: 'a3' }] } },
+    blockedMovie
+  ];
+  const liveFeed = {
+    trendingMovies: [topMovies[0], topMovies[1]],
+    premierMovies: [topMovies[2], { key: 'poseidon:live4', type: 'movie', src: 'poseidon', name: 'Estreno Vivo', slug: 'movies/4/vivo', poster: 'p4.jpg', servers: {} }],
+    trendingSeries: [{ key: 'poseidon:serie:10', type: 'series', src: 'poseidon', name: 'Serie Top', poster: 's1.jpg' }],
+    latestSeries: [{ key: 'poseidon:serie:11', type: 'series', src: 'poseidon', name: 'Serie Nueva', poster: 's2.jpg' }]
+  };
+  const res = buildShowcaseItems(topMovies, liveFeed, []);
+  assert.ok(res.items.length >= 5 && res.items.length <= 10);
+  assert.ok(!res.items.some(x => x.key === 'poseidon:blocked'), 'No debe promocionar títulos con 0 enlaces directos');
+  const badgeVals = Object.values(res.badges);
+  assert.ok(badgeVals.includes('TOP 10'));
+  assert.ok(badgeVals.includes('PELÍCULA NUEVA'));
+  assert.ok(badgeVals.includes('SERIE NUEVA'));
+  assert.equal('promoBadge' in topMovies[0], false, 'No debe mutar objetos originales');
+});

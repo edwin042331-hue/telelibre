@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { VIDHIDE_HOSTS, isVidHideHost, extractVidHideCode } from '../src/resolvers.js';
+import { VIDHIDE_HOSTS, isVidHideHost, extractVidHideCode, deriveQualityFromServers } from '../src/resolvers.js';
 
 const BASE = 'https://www.poseidonhd2.co';
 const HEADERS = {
@@ -195,6 +195,8 @@ export function normalizeEntryAssets(entry) {
     copy.servers = cleanServers;
     const langs = orderLanguages(cleanServers);
     if (langs.length) copy.languages = langs;
+    const derivedQ = deriveQualityFromServers(cleanServers, copy.quality || 'HD');
+    if (derivedQ) copy.quality = derivedQ;
     const prim = pickPrimaryStream(cleanServers);
     if (prim) {
       copy.stream = prim;
@@ -266,11 +268,7 @@ export function mergeCatalogEntry(existing, incoming) {
     }
   }
 
-  const allMerged = Object.values(mergedServers).flat();
-  const exQual = String(existing.quality || '').toUpperCase();
-  const inQual = String(incoming.quality || '').toUpperCase();
-  const hasHdServer = allMerged.some(s => String(s.quality || '').toUpperCase() === 'HD');
-  const quality = (exQual === 'HD' || inQual === 'HD' || hasHdServer) ? 'HD' : (inQual || exQual || 'HD');
+  const quality = deriveQualityFromServers(mergedServers, incoming.quality || existing.quality || 'HD') || 'HD';
 
   const languages = orderLanguages(mergedServers);
   const exGenres = Array.isArray(existing.genres) ? existing.genres : [];

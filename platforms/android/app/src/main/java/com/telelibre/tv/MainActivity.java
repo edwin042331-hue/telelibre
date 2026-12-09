@@ -3,12 +3,14 @@ package com.telelibre.tv;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.media.tv.TvContract;
@@ -53,6 +55,7 @@ public class MainActivity extends Activity {
     private static final String GOOGLE_TV_VOICE = "com.google.android.katniss";
     // El instalador de Android avisa el resultado abriendo la app con esta acción.
     private static final String ACTION_INSTALL_STATUS = "com.telelibre.tv.INSTALL_STATUS";
+    private static final String SHOWCASE_CHANNEL_PROVIDER_ID = "telelibre-showcase";
 
     private WebView web;
     // Contenido pedido desde "Seguir viendo" de Google TV, esperando a que la app lo recoja.
@@ -310,6 +313,7 @@ public class MainActivity extends Activity {
         super.onResume();
         web.onResume();
         web.requestFocus();
+        js("window.__telelibreResume && window.__telelibreResume()");
     }
 
     @Override
@@ -348,6 +352,66 @@ public class MainActivity extends Activity {
             }
         } catch (Exception e) {
             Log.w(TAG, "No se pudo actualizar Seguir viendo: " + e);
+        }
+    }
+
+    /**
+     * Canal de recomendaciones estilo Prime Video (Top 10, Película nueva, Serie nueva) para la pantalla de inicio de Android TV.
+     */
+    private void writeShowcaseChannel(String json) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        try {
+            ContentResolver cr = getContentResolver();
+            long channelId = -1;
+            String[] proj = new String[] { TvContract.Channels._ID, TvContract.Channels.COLUMN_INTERNAL_PROVIDER_ID };
+            try (Cursor cursor = cr.query(TvContract.Channels.CONTENT_URI, proj, null, null, null)) {
+                if (cursor != null) {
+                    while (cursor.moveToNext()) {
+                        if (SHOWCASE_CHANNEL_PROVIDER_ID.equals(cursor.getString(1))) {
+                            channelId = cursor.getLong(0);
+                            break;
+                        }
+                    }
+                }
+            }
+            if (channelId < 0) {
+                ContentValues ch = new ContentValues();
+                ch.put(TvContract.Channels.COLUMN_TYPE, TvContract.Channels.TYPE_PREVIEW);
+                ch.put(TvContract.Channels.COLUMN_DISPLAY_NAME, "TeleLibre · Top 10 y Estrenos");
+                ch.put(TvContract.Channels.COLUMN_APP_LINK_INTENT_URI, "telelibre://open?key=home");
+                ch.put(TvContract.Channels.COLUMN_INTERNAL_PROVIDER_ID, SHOWCASE_CHANNEL_PROVIDER_ID);
+                Uri inserted = cr.insert(TvContract.Channels.CONTENT_URI, ch);
+                if (inserted != null) {
+                    channelId = ContentUris.parseId(inserted);
+                    TvContract.requestChannelBrowsable(this, channelId);
+                }
+            }
+            if (channelId < 0) return;
+
+            cr.delete(
+                    TvContract.PreviewPrograms.CONTENT_URI,
+                    TvContract.PreviewPrograms.COLUMN_CHANNEL_ID + "=?",
+                    new String[] { String.valueOf(channelId) }
+            );
+            JSONArray items = new JSONArray(json);
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject o = items.getJSONObject(i);
+                boolean isSeries = "series".equals(o.optString("type"));
+                ContentValues v = new ContentValues();
+                v.put(TvContract.PreviewPrograms.COLUMN_CHANNEL_ID, channelId);
+                v.put(TvContract.PreviewPrograms.COLUMN_TYPE,
+                        isSeries ? TvContract.PreviewPrograms.TYPE_TV_SERIES : TvContract.PreviewPrograms.TYPE_MOVIE);
+                v.put(TvContract.PreviewPrograms.COLUMN_TITLE, o.optString("title"));
+                v.put(TvContract.PreviewPrograms.COLUMN_SHORT_DESCRIPTION, o.optString("subtitle"));
+                v.put(TvContract.PreviewPrograms.COLUMN_POSTER_ART_URI, o.optString("poster"));
+                v.put(TvContract.PreviewPrograms.COLUMN_POSTER_ART_ASPECT_RATIO, TvContract.PreviewPrograms.ASPECT_RATIO_16_9);
+                v.put(TvContract.PreviewPrograms.COLUMN_INTERNAL_PROVIDER_ID, o.optString("key"));
+                v.put(TvContract.PreviewPrograms.COLUMN_INTENT_URI, "telelibre://open?key=" + Uri.encode(o.optString("key")));
+                v.put(TvContract.PreviewPrograms.COLUMN_WEIGHT, Math.max(1, 100 - i));
+                cr.insert(TvContract.PreviewPrograms.CONTENT_URI, v);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "No se pudo actualizar Top 10 / Estrenos en Google TV: " + e);
         }
     }
 
@@ -406,6 +470,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setWatchNext(final String json) {
             new Thread(() -> writeWatchNext(json)).start();
+        }
+
+        @JavascriptInterface
+        public void setShowcaseChannel(final String json) {
+            new Thread(() -> writeShowcaseChannel(json)).start();
         }
 
         // Muestra el teclado virtual nativo de Android TV (Gboard / Leanback IME)

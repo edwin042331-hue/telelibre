@@ -1,11 +1,26 @@
 // Catálogo y filas para la sección Poseidon (Estrenos de Cine HD y CAM)
 import { getText } from './net.js';
 import { state, continueWatching } from './store.js';
-import { findSlugLive, probePoseidonLanguages, fetchLiveServers, isVidHideHost } from './resolvers.js';
+import { findSlugLive, probePoseidonLanguages, fetchLiveServers, isVidHideHost, deriveQualityFromServers } from './resolvers.js';
 
 function smallImage(url, size) {
   if (typeof url !== 'string' || !/^https:\/\/image\.tmdb\.org\/t\/p\/(original|w[0-9]+)\/[A-Za-z0-9._-]+$/.test(url)) return '';
   return url.replace(/\/t\/p\/(original|w[0-9]+)\//, '/t/p/' + size + '/');
+}
+
+function orderCanonLangs(keys) {
+  const order = ['latino', 'castellano', 'english'];
+  const out = [];
+  const norm = k => {
+    const clean = String(k || '').toLowerCase();
+    if (clean === 'spanish') return 'castellano';
+    if (clean === 'subtitulado') return 'english';
+    return clean;
+  };
+  const normList = (Array.isArray(keys) ? keys : []).map(norm).filter(Boolean);
+  order.forEach(k => { if (normList.indexOf(k) >= 0 && out.indexOf(k) < 0) out.push(k); });
+  normList.forEach(k => { if (out.indexOf(k) < 0) out.push(k); });
+  return out;
 }
 
 // Normaliza las propiedades para asegurar compatibilidad total con el motor de filas y fichas
@@ -18,20 +33,22 @@ export function formatPoseidonMovie(m) {
   const runtime = m.runtime || m.duration || 7200;
   const isSeries = m.type === 'series';
   const serverLangs = m.servers && typeof m.servers === 'object'
-    ? Object.keys(m.servers).filter(k => Array.isArray(m.servers[k]) && m.servers[k].length > 0)
+    ? orderCanonLangs(Object.keys(m.servers).filter(k => Array.isArray(m.servers[k]) && m.servers[k].length > 0))
     : [];
+  const rawLangs = Array.isArray(m.languages) ? orderCanonLangs(m.languages) : serverLangs;
+  const quality = deriveQualityFromServers(m.servers, m.quality || 'HD') || 'HD';
   return Object.assign({}, m, {
     key: m.key,
     type: isSeries ? 'series' : 'movie',
     name: m.name,
     year: m.year,
-    quality: (m.quality || 'HD').toUpperCase(),
+    quality,
     runtime,
     duration: runtime,
     genres: Array.isArray(m.genres) ? m.genres : [],
     regions: Array.isArray(m.regions) ? m.regions : [],
     subs: !!m.subs,
-    languages: Array.isArray(m.languages) ? m.languages : serverLangs,
+    languages: rawLangs,
     servers: m.servers || {},
     poster,
     art,
@@ -1925,7 +1942,6 @@ export function syncPoseidonCatalogItem(updated) {
   const prevLangsKey = (Array.isArray(updated.languages) ? updated.languages : []).join(',');
   const rawServers = updated.servers && typeof updated.servers === 'object' ? updated.servers : {};
   const cleanServers = {};
-  let hasHd = prevQuality === 'HD';
 
   Object.keys(rawServers).forEach(rawLang => {
     const normLang = rawLang === 'spanish' ? 'castellano' : (rawLang === 'subtitulado' ? 'english' : String(rawLang || '').toLowerCase());
@@ -1934,7 +1950,6 @@ export function syncPoseidonCatalogItem(updated) {
     const prevList = Array.isArray(cleanServers[normLang]) ? cleanServers[normLang] : [];
     const combined = prevList.concat(list);
     const langHasHd = combined.some(s => isHdQualityValue(s && s.quality));
-    if (langHasHd) hasHd = true;
     const filtered = langHasHd
       ? combined.filter(s => String((s && s.quality) || '').toUpperCase() !== 'CAM')
       : combined.slice();
@@ -1949,7 +1964,8 @@ export function syncPoseidonCatalogItem(updated) {
 
   updated.servers = cleanServers;
   if (langs.length) updated.languages = langs;
-  if (hasHd) updated.quality = 'HD';
+  const derivedQuality = deriveQualityFromServers(cleanServers, prevQuality);
+  if (derivedQuality) updated.quality = derivedQuality;
   updated.subs = langs.indexOf('english') >= 0;
   const primaryTarget = firstStreamTarget(cleanServers);
   if (primaryTarget) {
@@ -1976,7 +1992,7 @@ export function syncPoseidonCatalogItem(updated) {
 
   const nextQuality = String(updated.quality || '').toUpperCase();
   const upgradedToHd = prevQuality === 'CAM' && nextQuality === 'HD';
-  const changed = upgradedToHd || (langs.join(',') !== prevLangsKey) || Object.keys(cleanServers).length > 0;
+  const changed = upgradedToHd || (nextQuality !== prevQuality) || (langs.join(',') !== prevLangsKey) || Object.keys(cleanServers).length > 0;
   return { upgradedToHd, changed };
 }
 
@@ -2197,11 +2213,13 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
       const y = String(m.year || '');
       return n.indexOf(q) >= 0 || o.indexOf(q) >= 0 || y === q;
     });
-    rows.push({
-      id: 'ps:search',
-      title: '🔍 Resultados para "' + searchQuery.trim() + '" (' + matches.length + ')',
-      items: matches
-    });
+    if (matches.length > 0 || !(Array.isArray(extraLiveItems) && extraLiveItems.length > 0)) {
+      rows.push({
+        id: 'ps:search',
+        title: '🔍 Resultados para "' + searchQuery.trim() + '" (' + matches.length + ')',
+        items: matches
+      });
+    }
 
     if (Array.isArray(extraLiveItems) && extraLiveItems.length > 0) {
       rows.push({

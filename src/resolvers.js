@@ -510,6 +510,49 @@ function normalizePoseidonLang(lk) {
   return clean;
 }
 
+function isHdQualityTag(q) {
+  const clean = String(q || '').trim().toUpperCase();
+  return !!clean && clean.indexOf('CAM') < 0 && !/(?:^|\b)TS(?:\b|$)|TELESYNC/.test(clean) && /(?:HD|FHD|1080|720|4K|WEB|BLURAY)/.test(clean);
+}
+
+function isCamQualityTag(q) {
+  const clean = String(q || '').trim().toUpperCase();
+  return !!clean && /(?:CAM|(?:^|\b)TS(?:\b|$)|TELESYNC|HDCAM|CAMRIP)/.test(clean);
+}
+
+/** Calcula la calidad real (HD vs CAM) a partir de los servidores disponibles, corrigiendo falsos HD */
+export function deriveQualityFromServers(servers, fallback) {
+  let hasServerQualities = false;
+  let hasHd = false;
+  let hasNonCam = false;
+  let hasCam = false;
+
+  if (servers && typeof servers === 'object') {
+    Object.keys(servers).forEach(k => {
+      const list = servers[k];
+      if (!Array.isArray(list)) return;
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        const q = s && typeof s === 'object' ? String(s.quality || '').trim().toUpperCase() : '';
+        if (!q) continue;
+        hasServerQualities = true;
+        if (isHdQualityTag(q)) {
+          hasHd = true;
+          hasNonCam = true;
+        } else if (isCamQualityTag(q)) {
+          hasCam = true;
+        } else {
+          hasNonCam = true;
+        }
+      }
+    });
+  }
+
+  if (hasHd) return 'HD';
+  if (hasServerQualities && hasCam && !hasNonCam) return 'CAM';
+  return fallback ? String(fallback).toUpperCase() : '';
+}
+
 function normalizePoseidonSlug(slug) {
   const path = String(slug || '').replace(/^\/+/, '').replace(/^movies\//, 'pelicula/').replace(/^series\//, 'serie/')
     .replace(/\/seasons\//g, '/temporada/').replace(/\/episodes\//g, '/episodio/');
@@ -523,30 +566,22 @@ function syncItemMetaFromServers(target, sMap) {
   if (!target || typeof target !== 'object' || target === sMap || !sMap || typeof sMap !== 'object') return;
   const order = ['latino', 'castellano', 'english'];
   const langs = [];
-  let hasHd = false;
   order.forEach(k => {
-    const list = sMap[k];
-    if (Array.isArray(list) && list.length > 0) {
-      langs.push(k);
-      if (list.some(s => {
-        const q = String(s && s.quality || '').toUpperCase();
-        return q && q.indexOf('CAM') < 0 && /(?:HD|1080|720|4K)/.test(q);
-      })) hasHd = true;
+    const matchKeys = k === 'castellano' ? ['castellano', 'spanish']
+      : (k === 'english' ? ['english', 'subtitulado'] : [k]);
+    for (let i = 0; i < matchKeys.length; i++) {
+      const list = sMap[matchKeys[i]];
+      if (Array.isArray(list) && list.length > 0 && langs.indexOf(k) < 0) langs.push(k);
     }
   });
   Object.keys(sMap).forEach(k => {
     const norm = normalizePoseidonLang(k);
     const list = sMap[k];
-    if (Array.isArray(list) && list.length > 0) {
-      if (langs.indexOf(norm) < 0) langs.push(norm);
-      if (list.some(s => {
-        const q = String(s && s.quality || '').toUpperCase();
-        return q && q.indexOf('CAM') < 0 && /(?:HD|1080|720|4K)/.test(q);
-      })) hasHd = true;
-    }
+    if (Array.isArray(list) && list.length > 0 && langs.indexOf(norm) < 0) langs.push(norm);
   });
   if (langs.length) target.languages = langs;
-  if (hasHd) target.quality = 'HD';
+  const derived = deriveQualityFromServers(sMap, target.quality);
+  if (derived) target.quality = derived;
 }
 
 function isDirectCyberlockerName(name) {
@@ -785,8 +820,61 @@ export function findSlugLive(item, timeoutMs) {
   }).catch(() => '');
 }
 
+function descriptorKey(c) {
+  if (!c) return '';
+  if (typeof c === 'string') return c;
+  const t = String(c.type || c.cyberlocker || '').toLowerCase();
+  const id = isVidHideHost(t + ' ' + (c.url || ''))
+    ? (extractVidHideCode(c.code || c.url) || c.url || '')
+    : (c.code || c.filecode || c.url || '');
+  return (t || 'srv') + ':' + id;
+}
+
+function serverSortScore(c) {
+  const t = typeof c === 'object'
+    ? ((c.type || '') + ' ' + (c.cyberlocker || '') + ' ' + (c.url || '')).toLowerCase()
+    : (typeof c === 'string' ? c.toLowerCase() : '');
+  if (isVidHideHost(t)) return 0;
+  if (t.indexOf('vidara') >= 0) return 1;
+  if (t.indexOf('streamwish') >= 0) return 2;
+  if (t.indexOf('voe') >= 0) return 3;
+  if (t.indexOf('dood') >= 0) return 4;
+  return 5;
+}
+
+function sortServerCandidates(list) {
+  return list.slice().sort((a, b) => {
+    const resDiff = (isResolvableServer(a) ? 0 : 1) - (isResolvableServer(b) ? 0 : 1);
+    if (resDiff) return resDiff;
+    const camA = (typeof a === 'object' && isCamQualityTag(a && a.quality)) ? 1 : 0;
+    const camB = (typeof b === 'object' && isCamQualityTag(b && b.quality)) ? 1 : 0;
+    return (camA - camB) || (serverSortScore(a) - serverSortScore(b));
+  });
+}
+
+function collectLangBucket(sMap, normLang) {
+  const keys = normLang === 'castellano' ? ['castellano', 'spanish']
+    : (normLang === 'english' ? ['english', 'subtitulado'] : [normLang]);
+  let combined = [];
+  for (let i = 0; i < keys.length; i++) {
+    const arr = sMap[keys[i]];
+    if (Array.isArray(arr) && arr.length > 0) combined = combined.concat(arr);
+  }
+  return sortServerCandidates(combined);
+}
+
+function strictLangOrder(pref) {
+  const norm = normalizePoseidonLang(pref || 'latino');
+  const base = norm === 'castellano'
+    ? ['castellano', 'latino', 'english']
+    : (norm === 'english'
+      ? ['english', 'latino', 'castellano']
+      : ['latino', 'castellano', 'english']);
+  return norm && base.indexOf(norm) < 0 ? [norm].concat(base) : base;
+}
+
 /**
- * Resolutor universal con cascada de servidores:
+ * Resolutor universal con cascada estricta de idioma (Latino -> Castellano -> Inglés Subtitulado) y calidad (HD -> CAM):
  * Devuelve un array de URLs funcionales [primaria, respaldo] ordenadas por salud y preferencia.
  */
 export function resolvePoseidonUrls(movieOrServers, preferredLang) {
@@ -804,80 +892,44 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang) {
         }
         return movieOrServers.servers;
       })
-    : Promise.resolve(movieOrServers.servers || (movieOrServers.latino || movieOrServers.spanish ? movieOrServers : null));
+    : Promise.resolve(movieOrServers.servers || (movieOrServers.latino || movieOrServers.castellano || movieOrServers.spanish || movieOrServers.english || movieOrServers.subtitulado ? movieOrServers : null));
 
   return getServersPromise.then(serversMap => {
-    function tryResolveFromMap(sMap) {
+    const order = strictLangOrder(preferredLang || 'latino');
+    const triedKeys = {};
+    let activeMap = serversMap;
+
+    function resolveBucket(sMap, normLang, timeoutMs, includeBackup) {
       if (!sMap || typeof sMap !== 'object' || Object.keys(sMap).length === 0) {
         return Promise.reject(new Error('Sin mapa de servidores'));
       }
-      const lang = normalizePoseidonLang(preferredLang || 'latino');
-      const targetLangs = (lang === 'castellano')
-        ? ['castellano', 'spanish', 'latino', 'english', 'subtitulado']
-        : (lang === 'latino'
-          ? ['latino', 'castellano', 'spanish', 'english', 'subtitulado']
-          : (lang === 'english'
-            ? ['english', 'subtitulado', 'latino', 'castellano', 'spanish']
-            : [lang, 'latino', 'castellano', 'spanish', 'english']));
-
-      let primaryList = [];
-      let chosenLang = '';
-      for (let i = 0; i < targetLangs.length; i++) {
-        const k = targetLangs[i];
-        if (Array.isArray(sMap[k]) && sMap[k].length > 0) {
-          primaryList = sMap[k].slice();
-          chosenLang = normalizePoseidonLang(k);
-          break;
-        }
-      }
-      if (!primaryList.length) {
-        const fallbackKeys = ['latino', 'castellano', 'spanish', 'english', 'subtitulado'];
-        for (let i = 0; i < fallbackKeys.length; i++) {
-          const fk = fallbackKeys[i];
-          if (Array.isArray(sMap[fk]) && sMap[fk].length > 0) {
-            primaryList = sMap[fk].slice();
-            chosenLang = normalizePoseidonLang(fk);
-            break;
-          }
-        }
-      }
-
-      // Priorizar HD sobre CAM, y luego en cascada: 1) VidHide -> 2) Vidara -> 3) StreamWish -> 4) Voe -> 5) Dood
-      primaryList.sort((a, b) => {
-        function isCam(c) {
-          return (typeof c === 'object' && String(c.quality || '').toUpperCase() === 'CAM') ? 1 : 0;
-        }
-        function getPriority(c) {
-          const t = typeof c === 'object'
-            ? ((c.type || '') + ' ' + (c.cyberlocker || '') + ' ' + (c.url || '')).toLowerCase()
-            : (typeof c === 'string' ? c.toLowerCase() : '');
-          if (isVidHideHost(t)) return 0;
-          if (t.indexOf('vidara') >= 0) return 1;
-          if (t.indexOf('streamwish') >= 0) return 2;
-          if (t.indexOf('voe') >= 0) return 3;
-          if (t.indexOf('dood') >= 0) return 4;
-          return 5;
-        }
-        return (isCam(a) - isCam(b)) || (getPriority(a) - getPriority(b));
+      const candidates = collectLangBucket(sMap, normLang).filter(c => {
+        if (!isResolvableServer(c)) return false;
+        const dk = descriptorKey(c);
+        return !dk || !triedKeys[dk];
       });
-      const isSpanish = lang === 'latino' || lang === 'castellano';
-      const otherLangs = Object.keys(sMap).filter(k => normalizePoseidonLang(k) !== chosenLang && isSpanish &&
-        (k === 'latino' || k === 'castellano' || k === 'spanish'));
+      if (!candidates.length) {
+        return Promise.reject(new Error('Sin servidores para ' + normLang));
+      }
 
       let p = Promise.reject(new Error('Sin servidor inicial'));
       let primaryIndex = -1;
-      primaryList.forEach((candidate, i) => {
-        p = p.catch(() => resolveSingleDescriptor(candidate, 6500).then(url => {
-          primaryIndex = i;
-          return url;
-        }));
+      candidates.forEach((candidate, i) => {
+        p = p.catch(() => {
+          const dk = descriptorKey(candidate);
+          if (dk) triedKeys[dk] = true;
+          return resolveSingleDescriptor(candidate, timeoutMs).then(url => {
+            primaryIndex = i;
+            return url;
+          });
+        });
       });
 
       return p.then(primaryUrl => {
         if (typeof movieOrServers === 'object') {
-          const winner = primaryList[primaryIndex];
+          const winner = candidates[primaryIndex];
           movieOrServers._lastError = '';
-          movieOrServers._actualLang = chosenLang;
+          movieOrServers._actualLang = normLang;
           movieOrServers._actualQuality = (winner && typeof winner === 'object' && winner.quality)
             ? String(winner.quality).toUpperCase()
             : (movieOrServers.quality || '');
@@ -885,12 +937,15 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang) {
         const out = [primaryUrl];
         const packedAlt = altStreamMap[primaryUrl];
         if (packedAlt && out.indexOf(packedAlt) < 0) out.push(packedAlt);
-        // Ante una caída durante la reproducción, probar antes otro servidor del mismo audio.
-        const altCandidates = primaryList.slice(primaryIndex + 1);
-        otherLangs.forEach(altKey => {
-          const altList = sMap[altKey] || [];
-          if (altList.length > 0) altCandidates.push(altList[0]);
-        });
+        if (!includeBackup) return out;
+
+        // Respaldo: primero otro servidor del mismo audio; en español, el otro español; nunca mezclar inglés aquí.
+        const altCandidates = candidates.slice(primaryIndex + 1);
+        if (normLang === 'latino' || normLang === 'castellano') {
+          const otherSpanish = normLang === 'latino' ? 'castellano' : 'latino';
+          const spList = collectLangBucket(sMap, otherSpanish).filter(isResolvableServer);
+          if (spList.length > 0) altCandidates.push(spList[0]);
+        }
         if (!altCandidates.length) return out;
 
         let altP = Promise.reject(new Error('Sin alt'));
@@ -904,9 +959,10 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang) {
       });
     }
 
-    return tryResolveFromMap(serversMap).catch(() => {
-      // Reintento en vivo si los servidores cacheados fallaron (o recuperando el slug si faltaba)
-      if (!needsLiveFetch && typeof movieOrServers === 'object') {
+    // Etapa 1: intentar estrictamente el idioma principal solicitado en el mapa actual.
+    return resolveBucket(activeMap, order[0], 6500, true).catch(() => {
+      // Etapa 2: refrescar servidores en vivo para recuperar el idioma principal antes de degradar de idioma.
+      if (!needsLiveFetch && typeof movieOrServers === 'object' && (rawSlug || movieOrServers.name || movieOrServers.seriesName)) {
         const slugPromise = rawSlug ? Promise.resolve(rawSlug) : findSlugLive(movieOrServers, 4500);
         return slugPromise.then(slug => {
           if (!slug) throw new Error('Sin slug para reintento');
@@ -914,40 +970,27 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang) {
             if (fresh && Object.keys(fresh).length > 0) {
               movieOrServers.servers = fresh;
               syncItemMetaFromServers(movieOrServers, fresh);
-              return tryResolveFromMap(fresh);
+              activeMap = fresh;
+              return resolveBucket(activeMap, order[0], 6500, true);
             }
             throw new Error('Servidores frescos vacíos');
           });
         });
       }
-      throw new Error('Sin slug para reintento');
+      throw new Error('Sin refresco en vivo disponible');
     }).catch(() => {
-      // Fallback a idiomas alternativos si el pedido no está disponible
-      if (serversMap && typeof serversMap === 'object') {
-        const otherLangs = Object.keys(serversMap);
+      // Etapa 3: cascada estricta de respaldo (p. ej. latino -> castellano -> english), nunca al azar.
+      if (activeMap && typeof activeMap === 'object') {
+        const fallbackLangs = order.slice(1);
+        Object.keys(activeMap).forEach(rawK => {
+          const nk = normalizePoseidonLang(rawK);
+          if (nk && nk !== order[0] && fallbackLangs.indexOf(nk) < 0) fallbackLangs.push(nk);
+        });
         let fallbackP = Promise.reject(new Error('Probando idiomas alternativos'));
-        let fbLang = '';
-        let fbCand = null;
-        otherLangs.forEach(altKey => {
-          const altList = serversMap[altKey] || [];
-          altList.forEach(cand => {
-            fallbackP = fallbackP.catch(() => resolveSingleDescriptor(cand, 3800).then(u => {
-              fbLang = normalizePoseidonLang(altKey);
-              fbCand = cand;
-              return u;
-            }));
-          });
+        fallbackLangs.forEach(altLang => {
+          fallbackP = fallbackP.catch(() => resolveBucket(activeMap, altLang, 4200, true));
         });
-        return fallbackP.then(fallbackUrl => {
-          if (typeof movieOrServers === 'object') {
-            movieOrServers._lastError = '';
-            movieOrServers._actualLang = fbLang;
-            movieOrServers._actualQuality = (fbCand && typeof fbCand === 'object' && fbCand.quality)
-              ? String(fbCand.quality).toUpperCase()
-              : (movieOrServers.quality || '');
-          }
-          return [fallbackUrl];
-        });
+        return fallbackP;
       }
       throw new Error('Ningún servidor en mapa respondió');
     }).catch(() => {
@@ -956,7 +999,7 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang) {
         if (typeof movieOrServers === 'object') {
           movieOrServers._lastError = '';
           if (!movieOrServers._actualLang) {
-            movieOrServers._actualLang = (Array.isArray(movieOrServers.languages) && movieOrServers.languages[0]) || normalizePoseidonLang(preferredLang || 'latino');
+            movieOrServers._actualLang = (Array.isArray(movieOrServers.languages) && movieOrServers.languages[0]) || order[0];
           }
         }
         return [u];

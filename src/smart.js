@@ -6,6 +6,7 @@
 import { load, save, userKey } from './store.js';
 import { categoryLabel, sortChannels, shortKey } from './catalog.js';
 import { genreLabel } from './vod.js';
+import { isResolvableServer } from './resolvers.js';
 
 // ---------- Momento del día ----------
 export function daypart(d) {
@@ -231,6 +232,110 @@ export function surprise(channels, movies, d) {
   const good = es.filter(c => score(c.key) > 0);
   const themed = good.filter(c => c.cats.some(k => cats.indexOf(k) >= 0));
   return pick(themed.length ? themed : good.length ? good : es);
+}
+
+// ---------- Vitrina estilo Prime Video (Top 10 · Estrenos · Series) ----------
+function isPlayableShowcase(item) {
+  if (!item || !item.key || !item.name || !(item.poster || item.art)) return false;
+  if (item.src === 'poseidon' && item.type !== 'series') {
+    const map = item.servers && typeof item.servers === 'object' ? item.servers : {};
+    const entries = Object.keys(map).reduce((acc, k) => acc.concat(Array.isArray(map[k]) ? map[k] : []), []);
+    if (entries.length > 0) return entries.some(isResolvableServer);
+    return !!item.slug;
+  }
+  return true;
+}
+
+function preferShowcaseScore(item) {
+  let sc = 0;
+  const q = String(item && item.quality || '').toUpperCase();
+  if (q === 'HD') sc += 40;
+  else if (q === 'CAM') sc -= 15;
+  const langs = Array.isArray(item && item.languages) ? item.languages : [];
+  if (langs.indexOf('latino') >= 0) sc += 30;
+  else if (langs.indexOf('castellano') >= 0 || langs.indexOf('spanish') >= 0) sc += 20;
+  else if (langs.indexOf('english') >= 0 || langs.indexOf('subtitulado') >= 0) sc += 10;
+  sc += Number(item && item.rating) || 0;
+  return sc;
+}
+
+function dedupeShowcasePool(list) {
+  const seen = {};
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    const it = list[i];
+    if (!isPlayableShowcase(it) || seen[it.key]) continue;
+    seen[it.key] = true;
+    out.push(it);
+  }
+  return out;
+}
+
+export function buildShowcaseItems(movies, liveFeed, seriesAll) {
+  const list = Array.isArray(movies) ? movies : [];
+  const feed = liveFeed || {};
+  const seriesPoolAll = Array.isArray(seriesAll) ? seriesAll : [];
+
+  const featured = list
+    .filter(m => m && m.type === 'movie' && typeof m.featuredRank === 'number' && m.featuredRank > 0)
+    .sort((a, b) => a.featuredRank - b.featuredRank);
+  const hdRanked = list
+    .filter(m => m && m.type === 'movie' && String(m.quality || '').toUpperCase() === 'HD')
+    .sort((a, b) => preferShowcaseScore(b) - preferShowcaseScore(a));
+  const recentMovies = list
+    .filter(m => m && m.type === 'movie' && (m.year || 0) >= 2026)
+    .sort((a, b) => preferShowcaseScore(b) - preferShowcaseScore(a));
+  const poseidonSeries = list.filter(m => m && m.type === 'series');
+
+  const topPool = dedupeShowcasePool(featured.concat(feed.trendingMovies || [], hdRanked, list.filter(m => m && m.type === 'movie')));
+  const newMoviePool = dedupeShowcasePool((feed.premierMovies || []).concat(feed.latestMovies || [], recentMovies, list.filter(m => m && m.type === 'movie')));
+  const newSeriesPool = dedupeShowcasePool((feed.trendingSeries || []).concat(feed.latestSeries || [], poseidonSeries, seriesPoolAll));
+
+  const slots = [
+    { pool: topPool, badge: 'TOP 10' },
+    { pool: newMoviePool, badge: 'PELÍCULA NUEVA' },
+    { pool: newSeriesPool, badge: 'SERIE NUEVA' },
+    { pool: topPool, badge: 'TOP 10' },
+    { pool: newMoviePool, badge: 'PELÍCULA NUEVA' },
+    { pool: newSeriesPool, badge: 'SERIE NUEVA' },
+    { pool: topPool, badge: 'TOP 10' },
+    { pool: newMoviePool, badge: 'PELÍCULA NUEVA' },
+    { pool: newSeriesPool, badge: 'SERIE NUEVA' },
+    { pool: topPool, badge: 'TOP 10' }
+  ];
+  const fallbackOrder = [
+    { pool: topPool, badge: 'TOP 10' },
+    { pool: newMoviePool, badge: 'PELÍCULA NUEVA' },
+    { pool: newSeriesPool, badge: 'SERIE NUEVA' }
+  ];
+
+  const items = [];
+  const badges = {};
+  const used = {};
+
+  function takeNext(pool) {
+    for (let i = 0; i < pool.length; i++) {
+      if (!used[pool[i].key]) return pool[i];
+    }
+    return null;
+  }
+
+  for (let s = 0; s < slots.length && items.length < 10; s++) {
+    let pick = takeNext(slots[s].pool);
+    let badge = slots[s].badge;
+    if (!pick) {
+      for (let f = 0; f < fallbackOrder.length; f++) {
+        pick = takeNext(fallbackOrder[f].pool);
+        if (pick) { badge = fallbackOrder[f].badge; break; }
+      }
+    }
+    if (!pick) break;
+    used[pick.key] = true;
+    items.push(pick);
+    badges[pick.key] = badge;
+  }
+
+  return { items, badges };
 }
 
 // ---------- Tema ----------

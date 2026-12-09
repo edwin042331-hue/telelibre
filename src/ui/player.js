@@ -19,7 +19,12 @@ const SAVE_EVERY = 5000;
 
 let hlsModule = null;
 function loadHls() {
-  if (!hlsModule) hlsModule = import('hls.js').then(m => m.default || m);
+  if (!hlsModule) {
+    hlsModule = import('hls.js').then(m => m.default || m).catch(err => {
+      hlsModule = null;
+      throw err;
+    });
+  }
   return hlsModule;
 }
 
@@ -180,7 +185,15 @@ export function createPlayer(app) {
     const isEp = mode === 'movie' && item && item.type === 'episode';
     if (mode === 'movie' && item && item.src === 'poseidon') {
       const diag = inspectMediaStatus(item);
-      errorBox.textContent = (isEp ? 'No se pudo reproducir este episodio: ' : 'No se pudo reproducir esta película: ') + diag.reason;
+      if (diag.totalCount > 0 && diag.directCount === 0) {
+        errorBox.textContent = (isEp ? 'No se pudo reproducir este episodio: ' : 'No se pudo reproducir esta película: ') + diag.reason;
+      } else if (item._lastError) {
+        errorBox.textContent = (isEp ? 'No se pudo reproducir este episodio: ' : 'No se pudo reproducir esta película: ') + item._lastError;
+      } else {
+        errorBox.textContent = isEp
+          ? 'No se pudo reproducir este episodio: los servidores no respondieron o el enlace venció. Prueba otro episodio.'
+          : 'No se pudo reproducir esta película: los servidores no respondieron o el enlace venció. Prueba otra película o intenta más tarde.';
+      }
     } else {
       errorBox.textContent = mode === 'movie'
         ? (isEp
@@ -577,6 +590,7 @@ export function createPlayer(app) {
     el,
     ui,
     isOpen: () => open,
+    preloadHls() { loadHls().catch(() => {}); },
     playLive(items, i) { start('live', items, i); },
     // resolved: { urls, subtitles, duration } de Internet Archive.
     // opts.next: función que reproduce lo siguiente; opts.nextLabel: texto de la tarjeta ("T1:E6 · Episodio 6").
@@ -607,12 +621,23 @@ export function createPlayer(app) {
       const fav = isFavorite(item.key);
       const tracks = video.textTracks && video.textTracks.length;
 
-      const availableLangs = (item && item.servers && typeof item.servers === 'object')
-        ? Object.keys(item.servers).filter(k => Array.isArray(item.servers[k]) && item.servers[k].some(isResolvableServer))
-        : (item && Array.isArray(item.languages) ? item.languages : []);
+      const orderLangs = ['latino', 'castellano', 'english'];
+      const normPlayerLang = k => {
+        const clean = String(k || '').toLowerCase();
+        if (clean === 'spanish') return 'castellano';
+        if (clean === 'subtitulado') return 'english';
+        return clean;
+      };
+      const rawLangPool = (item && item.servers && typeof item.servers === 'object')
+        ? Object.keys(item.servers).filter(k => Array.isArray(item.servers[k]) && item.servers[k].some(isResolvableServer)).map(normPlayerLang)
+        : (item && Array.isArray(item.languages) ? item.languages.map(normPlayerLang) : []);
+      const availableLangs = [];
+      orderLangs.forEach(k => { if (rawLangPool.indexOf(k) >= 0 && availableLangs.indexOf(k) < 0) availableLangs.push(k); });
+      rawLangPool.forEach(k => { if (k && availableLangs.indexOf(k) < 0) availableLangs.push(k); });
       const canSwitchLang = mode === 'movie' && availableLangs.length > 1;
-      const currentLang = (item && (item._actualLang || item._preferredLang)) || 'latino';
-      const nextLangIndex = (availableLangs.indexOf(currentLang) + 1) % availableLangs.length;
+      const currentLang = normPlayerLang((item && (item._actualLang || item._preferredLang)) || 'latino');
+      const curIdx = availableLangs.indexOf(currentLang);
+      const nextLangIndex = curIdx >= 0 ? (curIdx + 1) % availableLangs.length : 0;
       const nextLangName = availableLangs[nextLangIndex] || '';
       const nextLangDisplay = formatAudioLabel(nextLangName, true);
 

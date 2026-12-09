@@ -24,7 +24,7 @@ import { inspectMediaStatus, healPoseidonItem } from './engine.js';
 import { loadTmdbBrowsePage, resetTmdbManifestCache } from './tmdb.js';
 import { resolvePoseidon, resolvePoseidonUrls } from './resolvers.js';
 import { applyFilters, buildRows, buildEnglishRows, buildWorldRows, sortChannels, indexByKey, resolveSaved, mergeChannels } from './catalog.js';
-import { orderForTime, recommendations, rankByHealth, isDead, greeting, resolveTheme, surprise, reloadTaste } from './smart.js';
+import { orderForTime, recommendations, rankByHealth, isDead, greeting, resolveTheme, surprise, reloadTaste, buildShowcaseItems } from './smart.js';
 import { createProfilesScreen, createNewProfileScreen } from './ui/profiles-screen.js';
 import { loadVerified, checkUpdate, downloadAndStageOta, clearOtaUpdate } from './remote.js';
 import { dueReminders } from './reminders.js';
@@ -143,6 +143,21 @@ function homeRows() {
   if (!kidsOn()) {
     const cw = continueWatching();
     if (cw.length) rows.push({ id: 'continue', title: 'Continuar viendo', items: cw });
+    const showcase = buildShowcaseItems(app.data.movies, {
+      latestMovies: app.data.liveLatestMovies,
+      trendingMovies: app.data.liveTrendingMovies,
+      premierMovies: app.data.livePremierMovies,
+      latestSeries: app.data.liveLatestSeries,
+      trendingSeries: app.data.liveTrendingSeries
+    }, app.data.seriesAll);
+    if (showcase.items.length >= 3) {
+      rows.push({
+        id: 'home:showcase',
+        title: 'Top 10 en TeleLibre · Estrenos y Series',
+        items: showcase.items,
+        promoBadges: showcase.badges
+      });
+    }
     const recents = resolveSaved(state.recents, app.data.byKey);
     if (recents.length) rows.push({ id: 'recents', title: 'Canales que viste', items: recents });
     const mine = resolveSaved(state.favorites, app.data.byKey);
@@ -391,6 +406,7 @@ app.playMovie = function (movie, list, index, resolved, startAt, preferredLang) 
   if (resolved) {
     if (!resolved.urls.length) { app.toast('Esta película no tiene un video compatible'); return; }
     if (preferredLang) movie._preferredLang = preferredLang;
+    if (movie.src === 'poseidon') notifyAudioFallback(movie, preferredLang);
     player.playMovie(movie, resolved, startAt);
     return;
   }
@@ -400,13 +416,13 @@ app.playMovie = function (movie, list, index, resolved, startAt, preferredLang) 
       app.toast('Próximamente en PoseidonHD (sin enlaces de video aún)');
       return;
     }
-    app.toast('Obteniendo video en HD…');
+    app.toast(String(movie.quality || '').toUpperCase() === 'CAM' ? 'Preparando video (CAM)…' : 'Preparando video…');
     resolvePoseidonUrls(movie, preferredLang).then(urls => {
       if (preferredLang) movie._preferredLang = preferredLang;
       notifyAudioFallback(movie, preferredLang);
       player.playMovie(movie, { urls: urls, subtitles: [], duration: movie.runtime || movie.duration || 7200 }, startAt);
     }, () => {
-      app.toast('El servidor de video no respondió. Intenta de nuevo.');
+      app.toast(movie._lastError || 'El servidor de video no respondió. Intenta de nuevo.', 5500);
     });
     return;
   }
@@ -424,7 +440,7 @@ app.playMovie = function (movie, list, index, resolved, startAt, preferredLang) 
 app.playEpisode = function (ep, list, index, startAt, preferredLang) {
   const next = list[index + 1];
   if (ep.src === 'poseidon' || ep.servers || (ep.url && (ep.url.indexOf('vidara:') === 0 || ep.url.indexOf('vidhide:') === 0 || ep.url.indexOf('streamwish:') === 0 || ep.url.indexOf('dood:') === 0)) || (ep.stream && (ep.stream.indexOf('vidara:') === 0 || ep.stream.indexOf('vidhide:') === 0 || ep.stream.indexOf('streamwish:') === 0 || ep.stream.indexOf('dood:') === 0))) {
-    app.toast('Obteniendo episodio en HD…');
+    app.toast('Preparando episodio…');
     resolvePoseidonUrls(ep, preferredLang).then(urls => {
       if (preferredLang) ep._preferredLang = preferredLang;
       else if (!ep._preferredLang) ep._preferredLang = 'latino';
@@ -436,7 +452,7 @@ app.playEpisode = function (ep, list, index, startAt, preferredLang) {
         epIndex: index
       });
     }, () => {
-      app.toast('El servidor de video no respondió. Intenta de nuevo.');
+      app.toast(ep._lastError || 'El servidor de video no respondió. Intenta de nuevo.', 5500);
     });
     return;
   }
@@ -579,7 +595,37 @@ function publishWatchNext() {
 }
 setInterval(publishWatchNext, 2 * 60 * 1000);
 
-// Google TV abrió la app desde "Seguir viendo": ir directo a ese contenido, en el punto donde quedó.
+let lastShowcase = '';
+function publishShowcaseChannel() {
+  if (!native || !native.setShowcaseChannel) return;
+  if (kidsOn()) {
+    if (lastShowcase !== '[]') {
+      lastShowcase = '[]';
+      nativeCall('setShowcaseChannel', '[]');
+    }
+    return;
+  }
+  const showcase = buildShowcaseItems(app.data.movies, {
+    latestMovies: app.data.liveLatestMovies,
+    trendingMovies: app.data.liveTrendingMovies,
+    premierMovies: app.data.livePremierMovies,
+    latestSeries: app.data.liveLatestSeries,
+    trendingSeries: app.data.liveTrendingSeries
+  }, app.data.seriesAll);
+  const items = showcase.items.map(it => ({
+    key: it.key,
+    type: it.type === 'series' ? 'series' : 'movie',
+    title: it.name,
+    subtitle: (showcase.badges[it.key] || 'TOP 10') + (it.year ? ' · ' + it.year : ''),
+    poster: it.art || it.poster || ''
+  }));
+  const json = JSON.stringify(items);
+  if (json === lastShowcase) return;
+  lastShowcase = json;
+  nativeCall('setShowcaseChannel', json);
+}
+
+// Google TV abrió la app desde "Seguir viendo" o la fila "Top 10": ir directo a ese contenido.
 window.__telelibreCheckOpen = function () {
   if (!started) return;
   const key = nativeCall('takePendingOpen');
@@ -587,17 +633,41 @@ window.__telelibreCheckOpen = function () {
 };
 
 function openFromLauncher(key) {
+  if (key === 'home') {
+    menu.close();
+    if (player.isOpen()) player.onAction('stop');
+    stack = [];
+    navigate('home');
+    return;
+  }
   const p = state.progress[key];
-  if (!p) { app.toast('Ese contenido ya no está en Continuar viendo'); return; }
+  if (p) {
+    menu.close();
+    if (player.isOpen()) player.onAction('stop');
+    stack = [];
+    navigate('home');
+    const item = p.item;
+    if (item.type === 'episode') { openEpisode(item, true); return; }
+    const fresh = app.data.moviesByKey[key] || item;
+    if (fresh.direct && fresh.urls && !fresh.path) app.playMovie(fresh, [fresh], 0, { urls: fresh.urls, subtitles: [], duration: fresh.runtime || 0 }, p.t);
+    else app.playMovie(fresh, [fresh], 0, null, p.t);
+    return;
+  }
+  const found = app.data.moviesByKey[key] ||
+    (app.data.seriesByKey && app.data.seriesByKey[key]) ||
+    app.data.byKey[key] ||
+    (getPoseidonMoviesSync() || []).filter(m => m.key === key)[0];
+  if (!found) {
+    app.toast('Ese contenido ya no está disponible');
+    return;
+  }
   menu.close();
   if (player.isOpen()) player.onAction('stop');
   stack = [];
   navigate('home');
-  const item = p.item;
-  if (item.type === 'episode') { openEpisode(item, true); return; }
-  const fresh = app.data.moviesByKey[key] || item;
-  if (fresh.direct && fresh.urls && !fresh.path) app.playMovie(fresh, [fresh], 0, { urls: fresh.urls, subtitles: [], duration: fresh.runtime || 0 }, p.t);
-  else app.playMovie(fresh, [fresh], 0, null, p.t);
+  if (found.type === 'series') app.push('show', { series: found });
+  else if (found.type === 'movie') app.push('detail', { item: found, list: [found], index: 0 });
+  else app.open(found, [found], 0);
 }
 
 // Búsqueda por voz (micrófono del control o botón en Buscar).
@@ -635,6 +705,33 @@ app.installUpdate = function () {
   app.toast('Abre Downloader y vuelve a instalar desde edwin042331-hue.github.io/telelibre/TeleLibre.apk', 8000);
 };
 
+let lastUpdateCheckAt = 0;
+let promptedUpdateVersion = '';
+function checkAndPromptUpdate(force) {
+  if (platform === 'web') return;
+  if (!force && Date.now() - lastUpdateCheckAt < 5 * 60 * 1000) return;
+  lastUpdateCheckAt = Date.now();
+  checkUpdate(__APP_VERSION__, typeof __APP_BUILD__ !== 'undefined' ? __APP_BUILD__ : 0).then(v => {
+    if (!v) return;
+    app.data.update = v;
+    if (current() === screens.settings && screens.settings.refresh) screens.settings.refresh();
+    if (promptedUpdateVersion === v) return;
+    promptedUpdateVersion = v;
+    if (!app.canSelfUpdate || player.isOpen() || menu.isOpen()) {
+      app.toast('Hay una versión nueva de TeleLibre (' + v + '). Mira Ajustes para actualizar.', 8000);
+      return;
+    }
+    menu.open({
+      title: 'Hay una versión nueva: ' + v,
+      subtitle: 'Tienes la ' + __APP_VERSION__ + '. Se actualiza sin borrar Mi lista ni lo que dejaste a medias.',
+      items: [
+        { label: 'Actualizar ahora', icon: 'restart', action: () => app.installUpdate() },
+        { label: 'Después', icon: 'clock' }
+      ]
+    });
+  }).catch(() => {});
+}
+
 app.checkForUpdateNow = function () {
   app.toast('Buscando actualizaciones…');
   checkUpdate(__APP_VERSION__, typeof __APP_BUILD__ !== 'undefined' ? __APP_BUILD__ : 0).then(v => {
@@ -643,6 +740,7 @@ app.checkForUpdateNow = function () {
       return;
     }
     app.data.update = v;
+    promptedUpdateVersion = v;
     if (current() === screens.settings) screens.settings.refresh();
     if (app.canSelfUpdate) {
       menu.open({
@@ -801,6 +899,7 @@ app.rebuild = function (quiet) {
   app.data.animeRows = kidsOn() ? [] : buildAnimeRows(spanish, english, movies, app.data.animeTrending, app.data.animeFilms);
   app.data.moviesByKey = indexByKey(app.data.movies);
   app.markDirty();
+  if (started) publishShowcaseChannel();
   if (!quiet) refreshCurrent();
 };
 
@@ -870,7 +969,7 @@ app.reload = function (force) {
     app.rebuild();
     // Con más de un perfil, primero "¿Quién está viendo?".
     if (firstRun) { if (profiles.list.length > 1) show('profiles'); else { profileChosen = true; show('home'); } }
-    if (firstRun) { publishWatchNext(); setTimeout(() => window.__telelibreCheckOpen(), 300); }
+    if (firstRun) { publishWatchNext(); publishShowcaseChannel(); setTimeout(() => window.__telelibreCheckOpen(), 300); }
     if (firstRun && window.__telelibreOta && window.__telelibreOta.justUpdated) {
       setTimeout(() => app.toast('TeleLibre actualizada a la versión ' + __APP_VERSION__, 5000), 1800);
     }
@@ -1200,6 +1299,14 @@ function typingScreen() {
 // Android TV entrega Atrás, canales, multimedia y colores por aquí (ver MainActivity.java).
 window.__telelibreKey = runAction;
 window.__telelibreHidden = () => player.onHidden();
+window.__telelibreResume = () => {
+  if (!started || player.isOpen()) return;
+  if (Date.now() - lastLiveSyncAt > 15 * 60 * 1000) {
+    syncPoseidonLiveFeed(false);
+    autoSyncPoseidon();
+  }
+  checkAndPromptUpdate(false);
+};
 
 onFocusChange(el => {
   const inSidebar = sidebar.el.contains(el);
@@ -1238,7 +1345,6 @@ document.addEventListener('paste', e => {
 });
 
 // Apagar la TV o cambiar de app: guardar dónde iba la película; al volver, sincronizar novedades silenciosamente.
-let lastUpdateCheckAt = Date.now();
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     player.onHidden();
@@ -1249,12 +1355,7 @@ document.addEventListener('visibilitychange', () => {
     syncPoseidonLiveFeed(false);
     autoSyncPoseidon();
   }
-  if (platform !== 'web' && Date.now() - lastUpdateCheckAt > 2 * 60 * 60 * 1000) {
-    lastUpdateCheckAt = Date.now();
-    checkUpdate(__APP_VERSION__, typeof __APP_BUILD__ !== 'undefined' ? __APP_BUILD__ : 0).then(v => {
-      if (v) app.data.update = v;
-    }).catch(() => {});
-  }
+  checkAndPromptUpdate(false);
 });
 window.addEventListener('pagehide', () => player.persist());
 window.addEventListener('beforeunload', () => player.persist());
@@ -1279,6 +1380,8 @@ function switchProfile(id) {
   app.toast('Hola, ' + activeProfile().name);
   lastWatchNext = '';
   publishWatchNext();
+  lastShowcase = '';
+  publishShowcaseChannel();
 }
 
 // Salir de un perfil infantil pide el PIN (si hay uno creado).
@@ -1348,26 +1451,13 @@ setInterval(() => {
 
 registerKeys();
 app.reload(false);
+// Precargar hls.js en reposo para que la primera película arranque casi al instante.
+setTimeout(() => { if (!player.isOpen() && player.preloadHls) player.preloadHls(); }, isLiteTV ? 6000 : 3500);
 // Las series se cargan en segundo plano poco después de abrir (en TVs livianas, bajo demanda al entrar a Series).
 setTimeout(() => { if (!isLiteTV && !player.isOpen()) app.loadSeries(); }, 20000);
 
 // Señales del proyecto en GitHub Pages: canales verificados anoche y aviso de versión nueva en la TV.
 loadVerified().then(ok => { if (ok && started) app.rebuild(true); });
 if (platform !== 'web') {
-  setTimeout(() => checkUpdate(__APP_VERSION__, typeof __APP_BUILD__ !== 'undefined' ? __APP_BUILD__ : 0).then(v => {
-    if (!v) return;
-    app.data.update = v;
-    if (!app.canSelfUpdate || player.isOpen() || menu.isOpen()) {
-      app.toast('Hay una versión nueva de TeleLibre (' + v + '). Mira Ajustes para actualizar.', 8000);
-      return;
-    }
-    menu.open({
-      title: 'Hay una versión nueva: ' + v,
-      subtitle: 'Tienes la ' + __APP_VERSION__ + '. Se actualiza sin borrar Mi lista ni lo que dejaste a medias.',
-      items: [
-        { label: 'Actualizar ahora', icon: 'restart', action: () => app.installUpdate() },
-        { label: 'Después', icon: 'clock' }
-      ]
-    });
-  }), 15000);
+  setTimeout(() => checkAndPromptUpdate(true), 12000);
 }

@@ -137,6 +137,15 @@ body {
 }
 .badge.hd { background: #0077e6; color: #fff; }
 .badge.cam { background: #e65c00; color: #fff; }
+.promo-badge {
+  position: absolute; left: 10px; bottom: 12px; padding: 4px 10px; border-radius: 6px;
+  font-size: 14px; font-weight: 800; letter-spacing: 0.7px; text-transform: uppercase; line-height: 1.15;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.55); max-width: 196px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.promo-badge.is-top10 { background: #ffb703; color: #15161d; }
+.promo-badge.is-new-movie { background: #00a8e1; color: #fff; }
+.promo-badge.is-new-series { background: #7b2ff7; color: #fff; }
+.card.is-continue .promo-badge { bottom: 16px; }
 .live-dot {
   position: absolute; left: 12px; bottom: 10px; font-size: 16px; font-weight: 800; letter-spacing: 1px;
   color: #fff; background: #ff3b5c; padding: 2px 8px; border-radius: 5px; opacity: 0;
@@ -655,6 +664,19 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
 .search-left .search-query { margin-top: 18px; }
 
 /* ---------- Películas Edwin (Barra de Géneros y Búsqueda) ---------- */
+.poseidon-screen .hero { height: 408px; }
+.poseidon-screen .hero-text { top: 46px; width: 1060px; }
+.poseidon-screen .hero-title {
+  font-size: 54px; line-height: 1.08; margin: 10px 0 14px; max-height: 118px;
+}
+.poseidon-screen .tags {
+  margin-bottom: 12px; max-height: 50px; overflow: hidden; white-space: nowrap;
+}
+.poseidon-screen .tag { margin-bottom: 0; font-size: 22px; padding: 5px 14px; }
+.poseidon-screen .hero-hint {
+  font-size: 23px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.poseidon-screen.hero-movie .hero-art { top: 28px; max-height: 356px; }
 .poseidon-screen .genre-bar-wrap {
   position: absolute;
   top: 416px;

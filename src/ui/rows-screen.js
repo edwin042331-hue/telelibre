@@ -78,9 +78,13 @@ export function createRowsScreen(app, name, getRows, emptyText) {
     const row = rowEl._row;
     const track = rowEl.lastChild;
     const isContinue = row.id === 'continue';
+    const promoBadges = row.promoBadges || null;
     track.className = track.className.replace(' pending', '');
     row.items.slice(0, ROW_LIMIT).forEach((item, i) => {
-      const card = itemCard(item, { continueRow: isContinue });
+      const card = itemCard(item, {
+        continueRow: isContinue,
+        promoBadge: promoBadges ? promoBadges[item.key] : ''
+      });
       card._row = row;
       card._index = i;
       card._onEnter = isContinue ? () => app.resumeItem(item) : () => app.open(item, row.items, i);

@@ -1,5 +1,5 @@
 // Motor inteligente auto-reparable y auto-explicativo para Películas y Series Edwin.
-import { isResolvableServer, probePoseidonHealth, fetchLiveServers, findSlugLive } from './resolvers.js';
+import { isResolvableServer, probePoseidonHealth, fetchLiveServers, findSlugLive, deriveQualityFromServers } from './resolvers.js';
 import { syncPoseidonCatalogItem } from './poseidon.js';
 
 function collectServerStats(item) {
@@ -217,8 +217,12 @@ export function healPoseidonItem(item, opts) {
 
       if (health) {
         item._health = health;
-        if (!item.quality && health.quality) item.quality = health.quality;
-        if (health.hasHd) item.quality = 'HD';
+        const nextDerived = deriveQualityFromServers(item.servers, health.quality || item.quality);
+        if (health.hasHd) {
+          item.quality = 'HD';
+        } else if (nextDerived && nextDerived !== String(item.quality || '').toUpperCase()) {
+          item.quality = nextDerived;
+        }
         if (Array.isArray(health.languages) && health.languages.length && (!item.languages || !item.languages.length)) {
           item.languages = health.languages.slice();
         }
