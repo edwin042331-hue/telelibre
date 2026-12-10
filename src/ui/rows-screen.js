@@ -46,8 +46,8 @@ export function createRowsScreen(app, name, getRows, emptyText) {
       ? 'Ahora: ' + np.now.title + ' · hasta las ' + formatClock(new Date(np.now.stop)) + (np.next ? '   ·   Después: ' + np.next.title : '')
       : isContinue && item.type === 'episode'
       ? ((p && (p.readyNext || p.t < 10))
-        ? '▶ OK para ver siguiente episodio T' + item.season + ':E' + item.number + ' · Mantén OK: episodios o quitar'
-        : '▶ OK para reanudar T' + item.season + ':E' + item.number + (p ? ' desde ' + formatTime(p.t) : '') + ' · Mantén OK: episodios o quitar')
+        ? '▶ OK para ver siguiente T' + item.season + ':E' + item.number + ' · ▼ en video o Atrás: episodios y temporadas'
+        : '▶ OK para reanudar T' + item.season + ':E' + item.number + (p ? ' desde ' + formatTime(p.t) : '') + ' · ▼ en video o Atrás: episodios y temporadas')
       : isContinue && isMovie
       ? '▶ OK para reanudar' + (p ? ' desde ' + formatTime(p.t) + ' (quedan ' + formatTime(Math.max(0, p.d - p.t)) + ')' : '') + ' · Mantén OK: detalles o empezar de cero'
       : item.type === 'series'

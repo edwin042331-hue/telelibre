@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, hasDirectPoseidonServer, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, refreshPoseidonSeriesSeasons, parsePoseidonHomeMovies, syncPoseidonCatalogItem } from '../src/poseidon.js';
-import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers, resetResolverHealth } from '../src/resolvers.js';
+import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, hasDirectPoseidonServer, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, refreshPoseidonSeriesSeasons, parsePoseidonHomeMovies, syncPoseidonCatalogItem, matchesSearchQuery } from '../src/poseidon.js';
+import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers, resetResolverHealth, reportStreamStall } from '../src/resolvers.js';
 import { inspectMediaStatus, healPoseidonItem } from '../src/engine.js';
 import { itemTags } from '../src/ui/format.js';
 import { attemptsFor } from '../src/player-attempts.js';
@@ -1034,9 +1034,11 @@ test('Fidelidad v1.11.0: corrige falsos HD a CAM cuando todos los servidores son
     globalThis.fetch = oldFetch;
   }
 
-  // Búsqueda sin coincidencias locales + resultados en vivo no deja fila vacía bloqueando el botón Arriba
+  // Búsqueda sin coincidencias locales + resultados en vivo fusiona en ps:search sin dejar fila vacía
   const liveRows = buildPoseidonRows([], 'all', 'breaking bad', [{ key: 'poseidon:serie:1396', type: 'series', name: 'Breaking Bad' }]);
-  assert.equal(liveRows[0].id, 'ps:search_live');
+  assert.equal(liveRows[0].id, 'ps:search');
+  assert.equal(liveRows[0].items.length, 1);
+  assert.equal(liveRows[0].items[0].name, 'Breaking Bad');
 });
 
 test('Fidelidad v1.12.0: hasDirectPoseidonServer distingue enlaces directos y ordena películas reproducibles primero', () => {
@@ -1226,6 +1228,57 @@ test('Resolvers: hedged fallback acelera arranque ante VidHide lento sin degrada
     assert.equal(deadHostFetches, 1, 'No debe volver a consultar el host hls2 en cooldown');
   } finally {
     pendingTimers.forEach(fn => fn());
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('Poseidon: matchesSearchQuery y buildPoseidonRows unifican "911" con "9-1-1" y resultados en vivo sin fila (0)', () => {
+  assert.equal(matchesSearchQuery('9-1-1', '911'), true);
+  assert.equal(matchesSearchQuery('9-1-1: Lone Star', '911'), true);
+  assert.equal(matchesSearchQuery('911: Llamada Infernal', '911'), true);
+  assert.equal(matchesSearchQuery('La Odisea', '911'), false);
+
+  const s1 = { key: 'poseidon:serie:75219', name: '9-1-1', type: 'series', slug: 'series/75219/9-1-1', quality: 'HD' };
+  const s2 = { key: 'poseidon:serie:89393', name: '9-1-1: Lone Star', type: 'series', slug: 'series/89393/9-1-1-lone-star', quality: 'HD' };
+  const m1 = { key: 'poseidon:movie:911', name: '911: Llamada Infernal', type: 'movie', slug: 'movies/911/llamada', servers: { latino: [{ type: 'vidhide', code: 'abc911' }] } };
+
+  const rows = buildPoseidonRows([], 'all', '911', [s2, m1, s1]);
+  assert.equal(rows[0].id, 'ps:search');
+  assert.equal(rows.some(r => r.id === 'ps:search_live'), false, 'No debe separar en una segunda fila con (0) arriba');
+  assert.equal(rows[0].items.length, 3);
+  assert.equal(rows[0].items[0].name, '9-1-1');
+});
+
+test('Resolvers: reportStreamStall enfría host y proveedor para saltar a otro servidor disponible', async () => {
+  const oldFetch = globalThis.fetch;
+  resetResolverHealth();
+  const swUrl = 'https://cdn.example/sw-fresh-fallback.m3u8';
+  const vhUrl = 'https://cdn.example/vh-stalled.m3u8';
+  const pack = url => "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\"}',2,2,'hls2|" + url + "'.split('|')))";
+  const requested = [];
+
+  globalThis.fetch = async url => {
+    const u = String(url);
+    requested.push(u);
+    if (u.includes('cdnwish.com/e/sw_fresh')) return { ok: true, status: 200, text: async () => pack(swUrl) };
+    if (u.includes('/v/vh_stalled')) return { ok: true, status: 200, text: async () => pack(vhUrl) };
+    throw new Error('Unexpected fetch: ' + u);
+  };
+
+  try {
+    reportStreamStall('https://vidhidepre.com/hls2/stalled/master.m3u8');
+    const urls = await resolvePoseidonUrls({
+      servers: {
+        latino: [
+          { type: 'vidhide', code: 'vh_stalled', quality: 'HD' },
+          { type: 'streamwish', code: 'sw_fresh', quality: 'HD' }
+        ]
+      }
+    }, 'latino', { hedgeMs: 0 });
+    assert.equal(urls[0], swUrl);
+    assert.ok(requested[0].includes('cdnwish.com/e/sw_fresh'));
+  } finally {
     resetResolverHealth();
     globalThis.fetch = oldFetch;
   }

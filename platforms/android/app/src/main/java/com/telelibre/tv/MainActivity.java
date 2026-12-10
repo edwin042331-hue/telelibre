@@ -13,7 +13,9 @@ import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.drawable.Drawable;
 import android.media.tv.TvContract;
 import android.net.Uri;
 import android.os.Build;
@@ -64,6 +66,7 @@ public class MainActivity extends Activity {
     private volatile String pendingVoiceQuery = null;
     private boolean activityResumed = false;
     private volatile boolean pendingVoiceDelivery = false;
+    private volatile boolean showcaseLogoWritten = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -400,12 +403,20 @@ public class MainActivity extends Activity {
             for (int i = 0; i < items.length(); i++) {
                 JSONObject o = items.getJSONObject(i);
                 boolean episode = "episode".equals(o.optString("type"));
+                boolean readyNext = o.optBoolean("readyNext", false);
                 ContentValues v = new ContentValues();
                 v.put(TvContract.WatchNextPrograms.COLUMN_TYPE,
                         episode ? TvContract.WatchNextPrograms.TYPE_TV_EPISODE : TvContract.WatchNextPrograms.TYPE_MOVIE);
-                v.put(TvContract.WatchNextPrograms.COLUMN_WATCH_NEXT_TYPE, TvContract.WatchNextPrograms.WATCH_NEXT_TYPE_CONTINUE);
+                v.put(TvContract.WatchNextPrograms.COLUMN_WATCH_NEXT_TYPE,
+                        readyNext ? TvContract.WatchNextPrograms.WATCH_NEXT_TYPE_NEXT : TvContract.WatchNextPrograms.WATCH_NEXT_TYPE_CONTINUE);
                 v.put(TvContract.WatchNextPrograms.COLUMN_TITLE, o.optString("title"));
-                if (episode) v.put(TvContract.WatchNextPrograms.COLUMN_EPISODE_TITLE, o.optString("subtitle"));
+                if (episode) {
+                    v.put(TvContract.WatchNextPrograms.COLUMN_EPISODE_TITLE, o.optString("subtitle"));
+                    int season = o.optInt("season", 0);
+                    int number = o.optInt("number", 0);
+                    if (season > 0) v.put(TvContract.WatchNextPrograms.COLUMN_SEASON_DISPLAY_NUMBER, String.valueOf(season));
+                    if (number > 0) v.put(TvContract.WatchNextPrograms.COLUMN_EPISODE_DISPLAY_NUMBER, String.valueOf(number));
+                }
                 v.put(TvContract.WatchNextPrograms.COLUMN_POSTER_ART_URI, o.optString("poster"));
                 v.put(TvContract.WatchNextPrograms.COLUMN_POSTER_ART_ASPECT_RATIO, TvContract.WatchNextPrograms.ASPECT_RATIO_2_3);
                 v.put(TvContract.WatchNextPrograms.COLUMN_LAST_PLAYBACK_POSITION_MILLIS, o.optLong("position"));
@@ -420,6 +431,49 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void writeChannelLogo(long channelId) {
+        if (showcaseLogoWritten || channelId < 0) return;
+        try {
+            Drawable d = getApplicationInfo().loadIcon(getPackageManager());
+            if (d == null) return;
+            Bitmap bmp = Bitmap.createBitmap(160, 160, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bmp);
+            d.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
+            d.draw(canvas);
+            try (OutputStream out = getContentResolver().openOutputStream(TvContract.buildChannelLogoUri(channelId))) {
+                if (out != null) {
+                    bmp.compress(Bitmap.CompressFormat.PNG, 95, out);
+                    out.flush();
+                    showcaseLogoWritten = true;
+                }
+            }
+            bmp.recycle();
+        } catch (Exception e) {
+            Log.w(TAG, "No se pudo escribir el logo del canal: " + e);
+        }
+    }
+
+    private long findShowcaseChannelId(ContentResolver cr, boolean[] outBrowsable) {
+        String[] proj = new String[] {
+                TvContract.Channels._ID,
+                TvContract.Channels.COLUMN_INTERNAL_PROVIDER_ID,
+                TvContract.Channels.COLUMN_BROWSABLE
+        };
+        try (Cursor cursor = cr.query(TvContract.Channels.CONTENT_URI, proj, null, null, null)) {
+            if (cursor != null) {
+                while (cursor.moveToNext()) {
+                    if (SHOWCASE_CHANNEL_PROVIDER_ID.equals(cursor.getString(1))) {
+                        if (outBrowsable != null && outBrowsable.length > 0) {
+                            outBrowsable[0] = cursor.getInt(2) == 1;
+                        }
+                        return cursor.getLong(0);
+                    }
+                }
+            }
+        }
+        return -1;
+    }
+
     /**
      * Canal de recomendaciones estilo Prime Video (Top 10, Película nueva, Serie nueva) para la pantalla de inicio de Android TV.
      */
@@ -427,29 +481,24 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         try {
             ContentResolver cr = getContentResolver();
-            long channelId = -1;
-            String[] proj = new String[] { TvContract.Channels._ID, TvContract.Channels.COLUMN_INTERNAL_PROVIDER_ID };
-            try (Cursor cursor = cr.query(TvContract.Channels.CONTENT_URI, proj, null, null, null)) {
-                if (cursor != null) {
-                    while (cursor.moveToNext()) {
-                        if (SHOWCASE_CHANNEL_PROVIDER_ID.equals(cursor.getString(1))) {
-                            channelId = cursor.getLong(0);
-                            break;
-                        }
-                    }
-                }
-            }
+            boolean[] browsableOut = new boolean[] { false };
+            long channelId = findShowcaseChannelId(cr, browsableOut);
             if (channelId < 0) {
                 ContentValues ch = new ContentValues();
                 ch.put(TvContract.Channels.COLUMN_TYPE, TvContract.Channels.TYPE_PREVIEW);
                 ch.put(TvContract.Channels.COLUMN_DISPLAY_NAME, "TeleLibre · Top 10 y Estrenos");
                 ch.put(TvContract.Channels.COLUMN_APP_LINK_INTENT_URI, "telelibre://open?key=home");
                 ch.put(TvContract.Channels.COLUMN_INTERNAL_PROVIDER_ID, SHOWCASE_CHANNEL_PROVIDER_ID);
+                ch.put(TvContract.Channels.COLUMN_SEARCHABLE, 1);
                 Uri inserted = cr.insert(TvContract.Channels.CONTENT_URI, ch);
                 if (inserted != null) {
                     channelId = ContentUris.parseId(inserted);
+                    writeChannelLogo(channelId);
                     TvContract.requestChannelBrowsable(this, channelId);
                 }
+            } else {
+                writeChannelLogo(channelId);
+                if (!browsableOut[0]) TvContract.requestChannelBrowsable(this, channelId);
             }
             if (channelId < 0) return;
 
@@ -473,6 +522,7 @@ public class MainActivity extends Activity {
                 v.put(TvContract.PreviewPrograms.COLUMN_INTERNAL_PROVIDER_ID, o.optString("key"));
                 v.put(TvContract.PreviewPrograms.COLUMN_INTENT_URI, "telelibre://open?key=" + Uri.encode(o.optString("key")));
                 v.put(TvContract.PreviewPrograms.COLUMN_WEIGHT, Math.max(1, 100 - i));
+                v.put(TvContract.PreviewPrograms.COLUMN_SEARCHABLE, 1);
                 cr.insert(TvContract.PreviewPrograms.CONTENT_URI, v);
             }
         } catch (Exception e) {
@@ -534,6 +584,23 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setShowcaseChannel(final String json) {
             new Thread(() -> writeShowcaseChannel(json)).start();
+        }
+
+        @JavascriptInterface
+        public boolean requestHomeChannel() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false;
+            try {
+                ContentResolver cr = getContentResolver();
+                long channelId = findShowcaseChannelId(cr, null);
+                if (channelId >= 0) {
+                    writeChannelLogo(channelId);
+                    TvContract.requestChannelBrowsable(MainActivity.this, channelId);
+                    return true;
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "No se pudo solicitar visibilidad del carrusel: " + e);
+            }
+            return false;
         }
 
         // Muestra el teclado virtual nativo de Android TV (Gboard / Leanback IME)

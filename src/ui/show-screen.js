@@ -413,6 +413,7 @@ export function createShowScreen(app) {
       renderActions();
       renderSeasons();
       renderEpisodes();
+      if (app.syncPlayerEpisodes) app.syncPlayerEpisodes(series, allEpisodes(), selectedLang);
       if (actionIdx >= 0 && actions.children.length) {
         focus(actions.children[Math.min(actionIdx, actions.children.length - 1)]);
       } else if (wasInSeason && seasonsEl.childNodes[seasonIdx]) {
@@ -458,6 +459,7 @@ export function createShowScreen(app) {
       renderActions();
       renderSeasons();
       renderEpisodes();
+      if (app.syncPlayerEpisodes) app.syncPlayerEpisodes(series, allEpisodes(), selectedLang);
       focus(target && targetEpisodeEl() || actions.firstChild || seasonsEl.firstChild);
       if (hadPreloaded) syncSeriesUpdatesInBackground(my);
       // Abierto desde "Seguir viendo" de Google TV: arrancar ese episodio donde quedó.
@@ -479,6 +481,7 @@ export function createShowScreen(app) {
     name: 'show',
     el,
     lastFocus: null,
+    getSeriesKey() { return series && series.key; },
     mount(params) {
       clearTimeout(seasonTimer);
       clearTimeout(epProbeTimer);

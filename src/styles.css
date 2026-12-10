@@ -336,6 +336,13 @@ input.search-query.focused {
   color: #fff; text-align: center; font-size: 28px; font-weight: 800;
 }
 .player.seeking .seek-delta { display: block; }
+.osd-ep-btn {
+  display: none; margin-bottom: 12px; padding: 8px 20px; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14); border: 1px solid rgba(255, 255, 255, 0.35);
+  color: #fff; font-size: 22px; font-weight: 700; pointer-events: auto; cursor: pointer;
+}
+.player.episode-on .osd-ep-btn { display: inline-block; }
+.player.episode-on .osd-bottom { height: 290px; padding-top: 100px; }
 .timeline { white-space: nowrap; height: 50px; line-height: 50px; }
 .timeline span { display: inline-block; width: 150px; font-size: 26px; font-weight: 600; vertical-align: middle; }
 .t-dur { text-align: right; }
@@ -665,6 +672,38 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
 .chrow-now { display: block; margin-top: 4px; font-size: 21px; color: #ff8197; overflow: hidden; text-overflow: ellipsis; }
 .chrow.sel .chrow-now { color: #c0233d; }
 .chlist-hint { position: absolute; left: 70px; bottom: 40px; font-size: 22px; color: #8d8d99; }
+
+/* ---------- Selector rápido de temporadas y episodios en el reproductor ---------- */
+.eplist {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 840px; padding: 54px 44px 40px 70px; display: none;
+  background: -webkit-linear-gradient(left, rgba(8, 8, 14, 0.98) 76%, rgba(8, 8, 14, 0));
+  background: linear-gradient(to right, rgba(8, 8, 14, 0.98) 76%, rgba(8, 8, 14, 0));
+  pointer-events: auto;
+}
+.player.eplist-on .eplist { display: block; }
+.player.eplist-on .osd, .player.eplist-on .skip-pill { opacity: 0; pointer-events: none; }
+.eplist-title { font-size: 32px; font-weight: 800; color: #fff; margin-bottom: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 700px; }
+.eplist-seasons { margin-bottom: 18px; white-space: nowrap; overflow: hidden; }
+.ep-tab {
+  display: inline-block; vertical-align: middle; height: 46px; line-height: 44px; padding: 0 20px; margin-right: 10px;
+  border-radius: 999px; font-size: 21px; font-weight: 700; color: #b8bac6;
+  background: rgba(255, 255, 255, 0.1); border: 2px solid transparent; cursor: pointer;
+}
+.ep-tab.current { border-color: rgba(255, 59, 92, 0.85); color: #fff; }
+.ep-tab.sel { background: #fff; color: #0b0b10; border-color: #fff; }
+.eplist-rows { max-height: 760px; overflow: hidden; }
+.eprow {
+  position: relative; height: 84px; margin-bottom: 8px; padding: 14px 20px; border-radius: 14px;
+  background: rgba(255, 255, 255, 0.06); white-space: nowrap; overflow: hidden; cursor: pointer;
+}
+.eprow.sel { background: #fff; color: #0b0b10; }
+.eprow-num { display: inline-block; width: 72px; font-size: 24px; font-weight: 800; color: #ff8197; vertical-align: middle; }
+.eprow.sel .eprow-num { color: #c0233d; }
+.eprow-title { display: inline-block; width: 430px; font-size: 25px; font-weight: 700; vertical-align: middle; overflow: hidden; text-overflow: ellipsis; }
+.eprow-meta { display: inline-block; width: 130px; text-align: right; font-size: 20px; font-weight: 600; color: #8ce9b5; vertical-align: middle; }
+.eprow.current .eprow-meta { color: #ff8197; }
+.eprow.sel .eprow-meta { color: #3a3a45; }
+.eplist-hint { position: absolute; left: 70px; bottom: 40px; font-size: 22px; color: #a0a0ad; }
 
 /* ---------- Número de canal ---------- */
 .num-box {

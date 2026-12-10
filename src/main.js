@@ -338,6 +338,9 @@ app.resumeItem = function (item) {
   const startAt = p && !p.readyNext ? p.t : 0;
   const savedLang = (p && p.lang) || '';
   if (item.type === 'episode') {
+    const curScr = current();
+    const sameShowOpen = !!(curScr && curScr.name === 'show' && curScr.getSeriesKey && curScr.getSeriesKey() === item.seriesKey);
+    if (!sameShowOpen) openEpisode(item, false);
     if (item.src === 'poseidon' && (item.slug || item.servers)) {
       const parentSeries = (app.data.seriesByKey && app.data.seriesByKey[item.seriesKey]) ||
         getPoseidonMoviesSync().filter(s => s.key === item.seriesKey)[0];
@@ -462,9 +465,26 @@ app.playMovie = function (movie, list, index, resolved, startAt, preferredLang) 
 };
 
 // Episodio de Pluto o Poseidon: al terminar sigue el próximo de la lista.
+app.syncPlayerEpisodes = function (seriesObj, flatList, prefLang) {
+  if (!player.isOpen() || !seriesObj || !Array.isArray(flatList) || !flatList.length) return;
+  const langChoice = prefLang || 'latino';
+  player.updateSeriesEpisodes(flatList, seriesObj.key, {
+    onNext: (nextEp, listArr, nextIdx) => app.playEpisode(nextEp, listArr, nextIdx, 0, langChoice),
+    onPreload: nextEp => { if (nextEp.src === 'poseidon' || seriesObj.src === 'poseidon') resolvePoseidonUrls(nextEp, langChoice).catch(() => {}); },
+    onFinish: (watchedEp, nextEp) => { advanceSeriesProgress(watchedEp, nextEp || null); publishWatchNext(); }
+  });
+};
+
 app.playEpisode = function (ep, list, index, startAt, preferredLang, opts) {
   const myReq = ++playReqToken;
   const next = list[index + 1];
+  const openSeriesCb = () => {
+    player.onAction('stop');
+    const curScr = current();
+    if (!curScr || curScr.name !== 'show' || !curScr.getSeriesKey || curScr.getSeriesKey() !== ep.seriesKey) {
+      openEpisode(ep, false);
+    }
+  };
   const markFinished = () => {
     advanceSeriesProgress(ep, next || null);
     publishWatchNext();
@@ -482,6 +502,7 @@ app.playEpisode = function (ep, list, index, startAt, preferredLang, opts) {
         nextLabel: next ? ('T' + next.season + ':E' + next.number + '  ·  ' + next.title) : '',
         preloadNext: next ? () => { resolvePoseidonUrls(next, nextLangPref).catch(() => {}); } : null,
         markFinished,
+        openSeries: openSeriesCb,
         epList: list,
         epIndex: index
       });
@@ -497,7 +518,10 @@ app.playEpisode = function (ep, list, index, startAt, preferredLang, opts) {
     player.playMovie(ep, { urls: [url], subtitles: [], duration: ep.runtime }, startAt || 0, {
       next: next ? () => app.playEpisode(next, list, index + 1, 0) : null,
       nextLabel: next ? ('T' + next.season + ':E' + next.number + '  ·  ' + next.title) : '',
-      markFinished
+      markFinished,
+      openSeries: openSeriesCb,
+      epList: list,
+      epIndex: index
     });
   }, () => {
     if (myReq === playReqToken) {
@@ -630,7 +654,13 @@ function publishWatchNext() {
       key: it.key, type: episode ? 'episode' : 'movie',
       title: episode ? it.seriesName : it.name,
       subtitle: episode ? 'T' + it.season + ':E' + it.number + ' · ' + it.title : '',
-      poster: it.poster || '', position: p.t * 1000, duration: p.d * 1000, at: p.at
+      poster: it.poster || '',
+      position: (p.readyNext ? 0 : p.t) * 1000,
+      duration: p.d * 1000,
+      at: p.at,
+      readyNext: !!p.readyNext,
+      season: episode ? (it.season || 0) : 0,
+      number: episode ? (it.number || 0) : 0
     };
   }).filter(Boolean);
   const json = JSON.stringify(items);
@@ -669,6 +699,17 @@ function publishShowcaseChannel() {
   lastShowcase = json;
   nativeCall('setShowcaseChannel', json);
 }
+
+app.refreshTvHomeChannel = function () {
+  lastWatchNext = '';
+  lastShowcase = '';
+  publishWatchNext();
+  publishShowcaseChannel();
+  const ok = nativeCall('requestHomeChannel');
+  app.toast(ok
+    ? 'Carrusel enviado al sistema · si tu TV usa Google TV estándar puede ocultar filas de apps externas'
+    : 'Carrusel y Seguir viendo actualizados en el televisor', 4800);
+};
 
 // Google TV abrió la app desde "Seguir viendo", "Top 10" o búsqueda dirigida: ir directo a ese contenido.
 window.__telelibreCheckOpen = function () {
@@ -825,34 +866,6 @@ window.__telelibreUpdate = function (stateName, percent, message) {
   app.toast('No se pudo actualizar' + (message ? ': ' + message : ''), 8000);
 };
 
-function findPoseidonVoiceMatches(query, preferType) {
-  const normQ = normalizeText(query).trim();
-  const tokens = normQ.split(/\s+/).filter(Boolean);
-  if (!tokens.length) return { matches: [], exact: [] };
-  const list = getPoseidonMoviesSync() || [];
-  const scored = [];
-  for (let i = 0; i < list.length; i++) {
-    const m = list[i];
-    if (!m || !m.name) continue;
-    if (preferType === 'series' && m.type !== 'series') continue;
-    if (preferType === 'movie' && m.type === 'series') continue;
-    const normName = normalizeText(m.name);
-    let ok = true;
-    for (let t = 0; t < tokens.length; t++) {
-      if (normName.indexOf(tokens[t]) < 0) { ok = false; break; }
-    }
-    if (!ok) continue;
-    const exactRank = normName === normQ ? 0 : (normName.indexOf(normQ) === 0 ? 1 : 2);
-    const playableRank = hasDirectPoseidonServer(m) ? 0 : 1;
-    scored.push({ item: m, exactRank, playableRank });
-  }
-  scored.sort((a, b) => a.playableRank - b.playableRank || a.exactRank - b.exactRank || a.item.name.length - b.item.name.length);
-  return {
-    matches: scored.map(s => s.item),
-    exact: scored.filter(s => s.exactRank === 0).map(s => s.item)
-  };
-}
-
 window.__telelibreVoiceListening = function (on) {
   if (screens.poseidon && screens.poseidon.setVoiceStatus) screens.poseidon.setVoiceStatus(!!on, '');
   if (screens.search && screens.search.setVoiceStatus) screens.search.setVoiceStatus(!!on, '');
@@ -886,28 +899,11 @@ window.__telelibreVoice = function (text) {
     return;
   }
 
-  const found = findPoseidonVoiceMatches(cmd.query, cmd.preferType);
-  if (cmd.autoplay && (found.exact.length === 1 || found.matches.length === 1)) {
-    const best = found.exact[0] || found.matches[0];
-    app.toast('Abriendo ' + best.name + '…');
-    app.open(best, [best], 0);
+  const inModal = !!(current() && current().name === 'poseidon' && screens.poseidon.isSearching && screens.poseidon.isSearching());
+  if (inModal) {
+    screens.poseidon.setQuery(cmd.query, { keepModal: true });
     return;
   }
-
-  if (found.matches.length > 0 || cmd.preferType === 'movie' || cmd.preferType === 'series' || (current() && current().name === 'poseidon')) {
-    app.toast('🎙️ "' + cmd.query + '" en Películas Edwin…', 3200);
-    if (!current() || current().name !== 'poseidon') navigate('poseidon');
-    screens.poseidon.setQuery(cmd.query);
-    return;
-  }
-
-  const chMatches = searchChannels(app.data.channels, cmd.query, 5);
-  if (chMatches.length > 0) {
-    navigate('search');
-    screens.search.setQuery(cmd.query);
-    return;
-  }
-
   app.toast('🎙️ "' + cmd.query + '" en Películas Edwin…', 3200);
   if (!current() || current().name !== 'poseidon') navigate('poseidon');
   screens.poseidon.setQuery(cmd.query);

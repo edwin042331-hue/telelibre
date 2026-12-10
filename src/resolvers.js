@@ -86,6 +86,15 @@ function orderMirrorsByHealth(mirrors) {
   return healthy.concat(cooled);
 }
 
+/** Registra un corte severo en reproducción para que el siguiente failover evite ese host/proveedor. */
+export function reportStreamStall(url) {
+  if (!url || typeof url !== 'string') return;
+  markHostFailed(url);
+  const p = providerOf(url);
+  if (p) markProviderFailed(p);
+  else if (url.indexOf('vidhide') >= 0) markProviderFailed('vidhide');
+}
+
 export const VIDHIDE_HOSTS = [
   'vidhide', 'callistanise', 'filelions', 'dhtpre', 'peytonepre',
   'mivalyo', 'smoothpre', 'dingtezuni', 'niikaplayerr', 'movearnpre'
@@ -1123,16 +1132,21 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
         const out = [primaryUrl];
         const packedAlt = altStreamMap[primaryUrl];
         if (packedAlt && out.indexOf(packedAlt) < 0) out.push(packedAlt);
-        if (!includeBackup || out.length >= 2) return out;
+        if (!includeBackup || out.length >= 3) return out;
 
-        // Respaldo: primero otro servidor sano del mismo audio (nunca bajar HD -> CAM ni mezclar inglés aquí).
-        const winnerIsCam = isCamCandidate(candidates[primaryIndex]);
+        // Respaldo: otro proveedor sano del mismo audio/calidad (nunca bajar HD -> CAM ni mezclar inglés aquí).
+        const winnerCand = candidates[primaryIndex];
+        const winnerIsCam = isCamCandidate(winnerCand);
+        const primaryProv = providerOf(winnerCand);
+        const needOtherProvider = out.length >= 2;
         const sameTierOrOk = c => winnerIsCam || !isCamCandidate(c);
         const altCandidates = candidates.slice(primaryIndex + 1).filter(c => {
           const dk = descriptorKey(c);
-          return (!dk || !triedKeys[dk]) && !isProviderCooled(c) && sameTierOrOk(c);
+          if ((dk && triedKeys[dk]) || isProviderCooled(c) || !sameTierOrOk(c)) return false;
+          if (needOtherProvider && primaryProv && providerOf(c) === primaryProv) return false;
+          return true;
         });
-        if (normLang === 'latino' || normLang === 'castellano') {
+        if (!needOtherProvider && (normLang === 'latino' || normLang === 'castellano')) {
           const otherSpanish = normLang === 'latino' ? 'castellano' : 'latino';
           const spList = collectLangBucket(sMap, otherSpanish).filter(c => isResolvableServer(c) && !isProviderCooled(c) && sameTierOrOk(c));
           if (spList.length > 0) altCandidates.push(spList[0]);
@@ -1141,11 +1155,11 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
 
         let altP = Promise.reject(new Error('Sin alt'));
         altCandidates.forEach(cand => {
-          altP = altP.catch(() => resolveSingleDescriptor(cand, 1500));
+          altP = altP.catch(() => resolveSingleDescriptor(cand, 1000));
         });
         let capTimer = null;
         const timeoutP = new Promise(resolve => {
-          capTimer = setTimeout(() => resolve(''), 1500);
+          capTimer = setTimeout(() => resolve(''), 1000);
         });
         return Promise.race([
           altP.then(altUrl => {

@@ -5,7 +5,7 @@ import { itemCard, moreCard, loadVisibleImages, isPosterItem } from './card.js';
 import { itemTags, formatTime, formatClock, formatLanguagesSummary } from './format.js';
 import { getProgress } from '../store.js';
 import { nowNext } from '../epg.js';
-import { EDWIN_GENRES, buildPoseidonRows, getPoseidonMoviesSync, searchPoseidonLive, hasDirectPoseidonServer } from '../poseidon.js';
+import { EDWIN_GENRES, buildPoseidonRows, getPoseidonMoviesSync, searchPoseidonLive, hasDirectPoseidonServer, matchesSearchQuery } from '../poseidon.js';
 import { TMDB_SECTIONS, loadTmdbManifest } from '../tmdb.js';
 import { createKeyboard, handlePhysicalKey } from './keyboard.js';
 import { icon } from './icons.js';
@@ -139,17 +139,14 @@ export function createPoseidonScreen(app) {
   }
 
   function getLocalSearchMatches(query) {
-    const q = normSearchQuery(query);
+    const q = String(query || '').trim();
     const list = getPoseidonMoviesSync() || [];
     if (!q) return [];
     const ok = [];
     const blocked = [];
     for (let i = 0; i < list.length; i++) {
       const m = list[i];
-      const n = normSearchQuery(m.name);
-      const o = normSearchQuery(m.overview || m.summary);
-      const y = String(m.year || '');
-      if (n.indexOf(q) >= 0 || o.indexOf(q) >= 0 || y === q) {
+      if (matchesSearchQuery(m.name, q) || matchesSearchQuery(m.overview || m.summary, q) || String(m.year || '') === q) {
         if (hasDirectPoseidonServer(m)) ok.push(m);
         else blocked.push(m);
       }
@@ -189,7 +186,7 @@ export function createPoseidonScreen(app) {
     loadVisibleImages(liveRight);
   }
 
-  function doLiveSearch(q) {
+  function doLiveSearch(q, immediate) {
     clearTimeout(liveSearchTimer);
     liveResults = [];
     if (!q || q.trim().length < 2) return;
@@ -205,15 +202,20 @@ export function createPoseidonScreen(app) {
             ? (n + ' en catálogo + ' + liveResults.length + ' en vivo · ➡ elige o Ver todos')
             : (n + ' en catálogo para "' + searchQuery.trim() + '"');
           renderLiveModalResults();
+          const curInModal = getFocused();
+          if (liveResults.length && (!curInModal || !liveGrid.contains(curInModal)) && document.activeElement !== searchInputVal && liveGrid.firstChild) {
+            focus(liveGrid.firstChild);
+          }
           return;
         }
         if (liveResults.length) {
           const cur = getFocused();
+          const curInSearchRow = !!(cur && closest(cur, '[data-row="ps:search"]'));
           renderRowsOnly(true);
-          if (!cur || genreBar.contains(cur) || !rowsEl.contains(getFocused())) focusAfterSearch();
+          if (!curInSearchRow || genreBar.contains(cur) || !rowsEl.contains(getFocused())) focusAfterSearch();
         }
       }).catch(() => {});
-    }, 350);
+    }, immediate ? 0 : 350);
   }
 
   function setHero(item, row) {
@@ -229,8 +231,13 @@ export function createPoseidonScreen(app) {
     heroTitle.textContent = item.name;
     clear(heroTags);
     itemTags(item).forEach(t => heroTags.appendChild(h('span', { class: 'tag', text: t })));
+    const isContinue = !!(row && row.id === 'ps:continue');
     const p = isMovie && getProgress(item.key);
-    if (p) {
+    if (isContinue && item.type === 'episode') {
+      heroHint.textContent = (p && (p.readyNext || p.t < 10))
+        ? '▶ OK para ver siguiente T' + item.season + ':E' + item.number + ' · ▼ en video o Atrás: episodios y temporadas'
+        : '▶ OK para continuar T' + item.season + ':E' + item.number + (p ? ' en ' + formatTime(p.t) : '') + ' · ▼ en video o Atrás: episodios y temporadas';
+    } else if (p) {
       heroHint.textContent = 'Te quedaste en ' + formatTime(p.t) + ' de ' + formatTime(p.d) + ' · OK para continuar';
     } else if (item.type === 'series') {
       heroHint.textContent = 'OK para elegir temporada y episodios';
@@ -686,13 +693,21 @@ export function createPoseidonScreen(app) {
     isSearching() {
       return searchModal.classList.contains('open');
     },
-    setQuery(text) {
+    setQuery(text, opts) {
       searchQuery = text;
       if (searchInputVal) searchInputVal.value = text;
       if (searchKeyboard) searchKeyboard.setValue(text);
+      if (opts && opts.keepModal && searchModal.classList.contains('open')) {
+        const n = countLocalMatches(searchQuery);
+        searchStatus.textContent = '🎙️ "' + searchQuery.trim() + '" · ' + n + ' en catálogo, buscando en vivo…';
+        renderLiveModalResults();
+        doLiveSearch(searchQuery, true);
+        if (liveGrid.firstChild) focus(liveGrid.firstChild);
+        return;
+      }
       closeSearchModal();
       updateActivePillClasses();
-      doLiveSearch(searchQuery);
+      doLiveSearch(searchQuery, true);
       renderRowsOnly(false);
       focusAfterSearch();
     },

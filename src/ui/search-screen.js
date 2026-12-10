@@ -4,9 +4,9 @@ import { focus, getFocused } from './focus.js';
 import { createKeyboard, handlePhysicalKey } from './keyboard.js';
 import { itemCard, loadVisibleImages } from './card.js';
 import { icon } from './icons.js';
-import { searchChannels, normalizeText } from '../catalog.js';
+import { searchChannels } from '../catalog.js';
 import { searchArchive } from '../vod.js';
-import { searchPoseidonLive } from '../poseidon.js';
+import { searchPoseidonLive, matchesSearchQuery } from '../poseidon.js';
 
 export function createSearchScreen(app) {
   const query = h('input', {
@@ -74,19 +74,11 @@ export function createSearchScreen(app) {
   }
 
   function searchMovies(q) {
-    const tokens = normalizeText(q).split(/\s+/).filter(Boolean);
-    return (app.data.visibleMovies || app.data.movies).filter(m => {
-      const name = normalizeText(m.name);
-      return tokens.every(t => name.indexOf(t) >= 0);
-    }).slice(0, 30);
+    return (app.data.visibleMovies || app.data.movies).filter(m => matchesSearchQuery(m.name, q)).slice(0, 30);
   }
 
   function searchSeries(q) {
-    const tokens = normalizeText(q).split(/\s+/).filter(Boolean);
-    return (app.data.seriesAll || []).filter(s => {
-      const name = normalizeText(s.name);
-      return tokens.every(t => name.indexOf(t) >= 0);
-    }).slice(0, 20);
+    return (app.data.seriesAll || []).filter(s => matchesSearchQuery(s.name, q)).slice(0, 20);
   }
 
   function run(q) {

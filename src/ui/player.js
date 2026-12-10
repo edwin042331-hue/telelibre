@@ -2,11 +2,11 @@
 import { h, clear } from './dom.js';
 import { icon } from './icons.js';
 import { isTV, isLiteTV } from '../platform.js';
-import { pushRecent, saveProgress, toggleFavorite, isFavorite, state, saveSettings } from '../store.js';
+import { pushRecent, saveProgress, toggleFavorite, isFavorite, isWatched, state, saveSettings } from '../store.js';
 import { formatTime, formatClock, formatDuration, formatAudioLabel, itemTags } from './format.js';
 import { recordPlayback, isDead, learnFrom } from '../smart.js';
 import { nowNext } from '../epg.js';
-import { refreshPoseidonUrls, isResolvableServer } from '../resolvers.js';
+import { refreshPoseidonUrls, isResolvableServer, reportStreamStall } from '../resolvers.js';
 import { attemptsFor, buildHlsConfig, capLevelForSaver, createAbrController, computeSkipPrompt } from '../player-attempts.js';
 import { inspectMediaStatus } from '../engine.js';
 
@@ -45,12 +45,13 @@ export function createPlayer(app) {
   const tCur = h('span', { class: 't-cur' });
   const tDur = h('span', { class: 't-dur' });
   const seekDelta = h('div', { class: 'seek-delta' });
+  const osdEpBtn = h('div', { class: 'osd-ep-btn', text: '📺 Episodios y temporadas (▼)' });
   const timeline = h('div', { class: 'timeline' }, [tCur, h('div', { class: 'seek' }, [bufFill, fill, knob]), tDur]);
   const liveBar = h('div', { class: 'live-bar' });
   const hints = h('div', { class: 'osd-hints' });
   const osd = h('div', { class: 'osd' }, [
     h('div', { class: 'osd-top' }, [logo, h('div', { class: 'osd-heading' }, [h('div', { class: 'osd-title-row' }, [title, resBadge]), sub]), clock]),
-    h('div', { class: 'osd-bottom' }, [seekDelta, timeline, liveBar, hints])
+    h('div', { class: 'osd-bottom' }, [seekDelta, osdEpBtn, timeline, liveBar, hints])
   ]);
   // Tarjeta de "siguiente episodio" al terminar uno.
   const nextTitle = h('div', { class: 'next-title' });
@@ -65,9 +66,19 @@ export function createPlayer(app) {
   const chTitle = h('div', { class: 'chlist-title' });
   const chRows = h('div', { class: 'chlist-rows' });
   const chList = h('div', { class: 'chlist' }, [chTitle, chRows, h('div', { class: 'chlist-hint', text: '▲ ▼ elegir · OK ver · ▶ o Atrás cerrar' })]);
+  // Panel rápido de temporadas y episodios dentro del reproductor (▼ en series).
+  const epTitle = h('div', { class: 'eplist-title' });
+  const epSeasonsEl = h('div', { class: 'eplist-seasons' });
+  const epRows = h('div', { class: 'eplist-rows' });
+  const epListEl = h('div', { class: 'eplist' }, [
+    epTitle,
+    epSeasonsEl,
+    epRows,
+    h('div', { class: 'eplist-hint', text: '◀ ▶ temporada · ▲ ▼ episodio · OK ver · Atrás cerrar' })
+  ]);
   // Número de canal que se está marcando ("Canal 2_").
   const numBox = h('div', { class: 'num-box' });
-  const ui = h('div', { class: 'player-ui' }, [spinner, stateIcon, errorBox, osd, skipPill, nextUp, chList, numBox]);
+  const ui = h('div', { class: 'player-ui' }, [spinner, stateIcon, errorBox, osd, skipPill, nextUp, chList, epListEl, numBox]);
   const el = h('div', { class: 'player' }, [video, ui]);
 
   let open = false;
@@ -101,7 +112,11 @@ export function createPlayer(app) {
   let activeSkipKind = '';
   let lastSkipRender = '';
   let markFinishedFn = null;
+  let openSeriesFn = null;
   let lastPromptTickAt = 0;
+  let epSeasons = [];
+  let epSeasonIdx = 0;
+  let epSelIdx = 0;
   const abr = createAbrController();
   // Momento en que empezó a verse el contenido actual (para aprender gustos por tiempo visto).
   let watchedSince = 0;
@@ -209,9 +224,16 @@ export function createPlayer(app) {
     else if (activeSkipKind === 'credits') goNext();
   });
 
-  // Al cambiar de estado (cargando → reproduciendo…) se conservan las capas abiertas: barra, lista de canales, número y píldora de salto.
+  osdEpBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    if (!open || mode !== 'movie' || !item || item.type !== 'episode') return;
+    openEpList();
+  });
+
+  // Al cambiar de estado (cargando → reproduciendo…) se conservan las capas abiertas y si es episodio.
   function setState(s) {
-    const keep = ['osd-on', 'chlist-on', 'num-on', 'skip-on'].filter(c => el.classList.contains(c));
+    const keep = ['osd-on', 'chlist-on', 'eplist-on', 'num-on', 'skip-on'].filter(c => el.classList.contains(c));
+    if (mode === 'movie' && item && item.type === 'episode') keep.push('episode-on');
     el.className = 'player open ' + mode + ' ' + s + (keep.length ? ' ' + keep.join(' ') : '');
   }
 
@@ -272,13 +294,15 @@ export function createPlayer(app) {
       sub.textContent = itemTags(item).join(' · ');
     }
     liveBar.textContent = isMovie ? '' : '● EN VIVO · ' + (index + 1) + ' de ' + list.length;
-    // "Mantén OK" sirve con cualquier control (el de la TCL no tiene botones de colores).
-    hints.textContent = isMovie
-      ? 'OK pausa · ◀ ▶ retroceder / adelantar · Mantén OK: opciones · Atrás salir'
-      : '▲ ▼ cambiar canal · ◀ lista de canales · Mantén OK: opciones · Atrás salir';
+    hints.textContent = !isMovie
+      ? '▲ ▼ cambiar canal · ◀ lista de canales · Mantén OK: opciones · Atrás salir'
+      : (item && item.type === 'episode'
+        ? 'OK pausa · ◀ ▶ adelantar · ▼ episodios y temporadas · Mantén OK: opciones · Atrás salir'
+        : 'OK pausa · ◀ ▶ retroceder / adelantar · Mantén OK: opciones · Atrás salir');
   }
 
   function clearTimers() {
+    lastTickAt = 0;
     clearTimeout(watchdog);
     clearTimeout(stallTimer);
     stallTimer = null;
@@ -331,6 +355,7 @@ export function createPlayer(app) {
     if (mode !== 'movie' || !item) return;
     if (isFinite(video.currentTime) && video.currentTime > 0) startAt = Math.max(startAt, video.currentTime);
     const curUrl = attempts[attempt] && attempts[attempt].url;
+    if (curUrl) reportStreamStall(curUrl);
     let nextOther = -1;
     for (let i = attempt + 1; i < attempts.length; i++) {
       if (attempts[i].url !== curUrl) { nextOther = i; break; }
@@ -493,41 +518,48 @@ export function createPlayer(app) {
     if (!attemptPlayed || video.paused || video.seeking || seekTarget != null || el.classList.contains('error') || recovering || stallTimer) return;
     const my = token;
     const stuckAt = video.currentTime || 0;
-    const waitMs = mode === 'live' ? 7500 : 6500;
-    stallTimer = setTimeout(() => {
-      stallTimer = null;
-      if (my !== token || !open || video.paused || video.seeking || recovering || el.classList.contains('error')) return;
-      if (Math.abs((video.currentTime || 0) - stuckAt) > 0.25) return;
-      if (hls && !stallSoftRetried) {
-        stallSoftRetried = true;
+
+    function scheduleStallCheck(delayMs) {
+      stallTimer = setTimeout(() => {
+        stallTimer = null;
+        if (my !== token || !open || video.paused || video.seeking || recovering || el.classList.contains('error')) return;
+        if (Math.abs((video.currentTime || 0) - stuckAt) > 0.25) return;
         const qMode = (state.settings && state.settings.qualityMode) || 'auto';
-        const decision = abr.onStall(hls.levels, hls.currentLevel, qMode);
-        if (decision.action === 'stepDown') {
-          hls.autoLevelCapping = decision.capLevel;
-          hls.nextLevel = -1;
-          hls.nextLoadLevel = decision.capLevel;
-          app.toast('Red lenta · bajando a ' + (decision.height ? decision.height + 'p' : 'menor calidad') + ' para evitar cortes', 3200);
-          try { hls.startLoad(); } catch (e) {}
-        } else if (bufferedAhead() > 0.4) {
-          try { video.currentTime = (video.currentTime || 0) + 0.2; } catch (e) {}
-          try { hls.startLoad(); } catch (e) {}
-        } else {
-          try { hls.startLoad(); } catch (e) {}
-        }
-        const secondMs = mode === 'live' ? 6000 : 6000;
-        stallTimer = setTimeout(() => {
-          stallTimer = null;
-          if (my !== token || !open || video.paused || video.seeking || recovering || el.classList.contains('error')) return;
-          if (Math.abs((video.currentTime || 0) - stuckAt) > 0.25) return;
-          if (attempt + 1 < attempts.length || (mode === 'movie' && item && item.src === 'poseidon' && !recoveryTried)) {
-            app.toast('Servidor lento · buscando una conexión más fluida…', 2600);
+        const canStepDown = hls && qMode !== 'hd' && hls.levels && hls.levels.length > 1 &&
+          (hls.currentLevel > 0 || hls.loadLevel > 0 || hls.autoLevelCapping > 0);
+        if (canStepDown) {
+          const curLv = hls.currentLevel >= 0 ? hls.currentLevel : hls.loadLevel;
+          const decision = abr.onStall(hls.levels, curLv, qMode);
+          if (decision.action === 'stepDown') {
+            hls.autoLevelCapping = decision.capLevel;
+            hls.nextLevel = -1;
+            hls.currentLevel = decision.capLevel;
+            renderInfo();
+            app.toast('Red lenta · bajando a ' + (decision.height ? decision.height + 'p' : 'menor calidad') + ' para evitar cortes', 2800);
+            scheduleStallCheck(4500);
+            return;
           }
-          fail();
-        }, secondMs);
-        return;
-      }
-      fail();
-    }, waitMs);
+        }
+        if (hls && !stallSoftRetried) {
+          stallSoftRetried = true;
+          if (bufferedAhead() > 0.35) {
+            try { video.currentTime = (video.currentTime || 0) + 0.25; } catch (e) {}
+          }
+          scheduleStallCheck(mode === 'live' ? 7500 : 8000);
+          return;
+        }
+        reportStreamStall(attempts[attempt] && attempts[attempt].url);
+        if (attempt + 1 < attempts.length || (mode === 'movie' && item && item.src === 'poseidon' && !recoveryTried)) {
+          app.toast('Servidor lento · cambiando a una conexión más fluida…', 2600);
+        }
+        fail();
+      }, delayMs);
+    }
+
+    const qInit = (state.settings && state.settings.qualityMode) || 'auto';
+    const canDropNow = hls && qInit !== 'hd' && hls.levels && hls.levels.length > 1 &&
+      (hls.currentLevel > 0 || hls.loadLevel > 0 || hls.autoLevelCapping > 0);
+    scheduleStallCheck(canDropNow ? 3200 : (mode === 'live' ? 8500 : 9000));
   });
   video.addEventListener('pause', () => {
     lastTickAt = 0;
@@ -567,16 +599,24 @@ export function createPlayer(app) {
       const dtSec = lastTickAt > 0 ? Math.min(3, (nowMs - lastTickAt) / 1000) : 0;
       lastTickAt = nowMs;
       if (dtSec > 0) {
-        const up = abr.onTick(dtSec, {
+        const decision = abr.onTick(dtSec, {
           levels: hls.levels,
+          currentLevel: hls.currentLevel,
           bufferAheadSec: bufferedAhead(),
           bandwidthEstimate: hls.bandwidthEstimate || 0,
           qualityMode: (state.settings && state.settings.qualityMode) || 'auto'
         });
-        if (up && up.action === 'stepUp') {
-          hls.autoLevelCapping = up.capLevel;
+        if (decision && decision.action === 'stepDown') {
+          hls.autoLevelCapping = decision.capLevel;
           hls.nextLevel = -1;
-          app.toast('Red estable · subiendo calidad' + (up.height ? ' a ' + up.height + 'p' : ' automáticamente'), 2600);
+          hls.nextLoadLevel = decision.capLevel;
+          renderInfo();
+          app.toast('Red fluctuante · ajustando a ' + (decision.height ? decision.height + 'p' : 'menor calidad') + ' para evitar cortes', 2400);
+        } else if (decision && decision.action === 'stepUp') {
+          hls.autoLevelCapping = decision.capLevel;
+          hls.nextLevel = -1;
+          renderInfo();
+          app.toast('Red estable · subiendo calidad' + (decision.height ? ' a ' + decision.height + 'p' : ' automáticamente'), 2600);
         }
       }
     }
@@ -772,6 +812,116 @@ export function createPlayer(app) {
   }
   function closeList() { el.classList.remove('chlist-on'); }
 
+  // ---- Selector rápido de temporadas y episodios ----
+  function epOpen() { return el.classList.contains('eplist-on'); }
+
+  function buildEpSeasons(flatList) {
+    const map = {};
+    const nums = [];
+    (flatList || []).forEach(ep => {
+      if (!ep) return;
+      const sn = ep.season || 1;
+      if (!map[sn]) {
+        map[sn] = [];
+        nums.push(sn);
+      }
+      map[sn].push(ep);
+    });
+    nums.sort((a, b) => a - b);
+    return nums.map(sn => ({ number: sn, episodes: map[sn] }));
+  }
+
+  function isCurrentEp(ep) {
+    if (!ep || !item) return false;
+    return ep.key === item.key || (item.season && item.number && ep.season === item.season && ep.number === item.number);
+  }
+
+  function syncEpSelection() {
+    epSeasonIdx = 0;
+    epSelIdx = 0;
+    for (let s = 0; s < epSeasons.length; s++) {
+      const eps = epSeasons[s].episodes || [];
+      for (let i = 0; i < eps.length; i++) {
+        if (isCurrentEp(eps[i])) {
+          epSeasonIdx = s;
+          epSelIdx = i;
+          return;
+        }
+      }
+    }
+  }
+
+  function playSelectedEp(ep) {
+    closeEpList();
+    if (!ep || isCurrentEp(ep)) { showOsd(); return; }
+    const flat = (item && item._epList) || [];
+    const nextIdx = flat.indexOf(ep);
+    const pref = (item && (item._preferredLang || item._actualLang)) || 'latino';
+    app.playEpisode(ep, flat.length ? flat : [ep], nextIdx >= 0 ? nextIdx : 0, 0, pref);
+  }
+
+  function paintEpList() {
+    clear(epSeasonsEl);
+    clear(epRows);
+    epTitle.textContent = (item && (item.seriesName || item.name)) || 'Episodios';
+    const maxTabs = 6;
+    const tabFrom = Math.max(0, Math.min(epSeasonIdx - 2, epSeasons.length - maxTabs));
+    for (let s = tabFrom; s < Math.min(epSeasons.length, tabFrom + maxTabs); s++) {
+      const sea = epSeasons[s];
+      const hasCur = (sea.episodes || []).some(isCurrentEp);
+      const tab = h('span', {
+        class: 'ep-tab' + (s === epSeasonIdx ? ' sel' : '') + (hasCur ? ' current' : ''),
+        text: 'T' + sea.number
+      });
+      ((idx) => {
+        tab.addEventListener('click', e => {
+          e.stopPropagation();
+          epSeasonIdx = idx;
+          const nextEps = (epSeasons[epSeasonIdx] && epSeasons[epSeasonIdx].episodes) || [];
+          const m = nextEps.findIndex(isCurrentEp);
+          epSelIdx = m >= 0 ? m : 0;
+          paintEpList();
+        });
+      })(s);
+      epSeasonsEl.appendChild(tab);
+    }
+    const curSeason = epSeasons[epSeasonIdx];
+    const eps = (curSeason && curSeason.episodes) || [];
+    const from = Math.max(0, Math.min(epSelIdx - 3, eps.length - 7));
+    for (let i = from; i < Math.min(eps.length, from + 7); i++) {
+      const ep = eps[i];
+      const cur = isCurrentEp(ep);
+      const done = isWatched(ep.key);
+      const row = h('div', { class: 'eprow' + (i === epSelIdx ? ' sel' : '') + (cur ? ' current' : '') + (done ? ' watched' : '') }, [
+        h('span', { class: 'eprow-num', text: 'E' + ep.number }),
+        h('span', { class: 'eprow-title', text: ep.title || ('Episodio ' + ep.number) }),
+        h('span', { class: 'eprow-meta', text: cur ? '▶ Viendo' : (done ? '✓ Visto' : '') })
+      ]);
+      ((targetEp) => {
+        row.addEventListener('click', e => {
+          e.stopPropagation();
+          playSelectedEp(targetEp);
+        });
+      })(ep);
+      epRows.appendChild(row);
+    }
+  }
+
+  function openEpList() {
+    if (!open || mode !== 'movie' || !item || item.type !== 'episode') return;
+    if (!epSeasons.length) epSeasons = buildEpSeasons(item._epList);
+    if (!epSeasons.length) {
+      if (openSeriesFn) openSeriesFn();
+      else app.toast('Cargando temporadas y episodios…');
+      return;
+    }
+    syncEpSelection();
+    paintEpList();
+    el.classList.add('eplist-on');
+    el.classList.remove('osd-on');
+  }
+  function closeEpList() { el.classList.remove('eplist-on'); }
+
   // ---- Marcar número de canal ----
   let numBuf = '';
   let numTimer = null;
@@ -848,6 +998,7 @@ export function createPlayer(app) {
     playMovie(movie, resolved, startAt, opts) {
       cancelNext();
       hideSkipPill();
+      closeEpList();
       introDismissed = false;
       nextDismissed = false;
       introShownSec = 0;
@@ -857,6 +1008,10 @@ export function createPlayer(app) {
       nextPreloadFn = opts && opts.preloadNext || null;
       nextPreloaded = false;
       markFinishedFn = opts && opts.markFinished || null;
+      openSeriesFn = opts && opts.openSeries || null;
+      epSeasons = buildEpSeasons(opts && opts.epList);
+      epSeasonIdx = 0;
+      epSelIdx = 0;
       // Campos con "_" no se guardan en el progreso (URLs con token que caducan).
       const m = Object.assign({}, movie, {
         _urls: resolved.urls,
@@ -868,6 +1023,30 @@ export function createPlayer(app) {
       start('movie', [m], 0, { startAt });
     },
     persist,
+    updateSeriesEpisodes(epList, seriesKey, callbacks) {
+      if (!open || mode !== 'movie' || !item || item.type !== 'episode') return;
+      if (seriesKey && item.seriesKey && item.seriesKey !== seriesKey) return;
+      const listArr = Array.isArray(epList) ? epList : [];
+      if (!listArr.length) return;
+      let curIdx = -1;
+      for (let i = 0; i < listArr.length; i++) {
+        if (isCurrentEp(listArr[i])) { curIdx = i; break; }
+      }
+      item._epList = listArr;
+      if (curIdx >= 0) item._epIndex = curIdx;
+      epSeasons = buildEpSeasons(listArr);
+      if (!nextFn && curIdx >= 0 && curIdx + 1 < listArr.length && callbacks && callbacks.onNext) {
+        const nextEp = listArr[curIdx + 1];
+        nextFn = () => callbacks.onNext(nextEp, listArr, curIdx + 1);
+        nextLabel = 'T' + nextEp.season + ':E' + nextEp.number + '  ·  ' + nextEp.title;
+        nextPreloadFn = callbacks.onPreload ? () => callbacks.onPreload(nextEp) : null;
+        if (!markFinishedFn && callbacks.onFinish) markFinishedFn = () => callbacks.onFinish(item, nextEp);
+      }
+      if (epOpen()) {
+        syncEpSelection();
+        paintEpList();
+      }
+    },
     // La TV pasa la app a segundo plano o se apaga: guardar y pausar (requisito de Samsung y LG).
     onHidden() {
       if (!open) return;
@@ -925,6 +1104,8 @@ export function createPlayer(app) {
         { label: 'Salir del canal', icon: 'home', action: close }
       ] : [
         { label: video.paused ? 'Seguir viendo' : 'Pausa', icon: video.paused ? 'play' : 'pause', action: togglePause },
+        (item && item.type === 'episode') ? { label: 'Episodios y temporadas', icon: 'guide', action: openEpList } : null,
+        (item && item.type === 'episode' && openSeriesFn) ? { label: 'Ver ficha completa de la serie', icon: 'series', action: openSeriesFn } : null,
         (item && item.type === 'episode' && (video.currentTime || 0) < 300) ? { label: 'Omitir intro (+85 s)', icon: 'play', action: triggerSkipIntro } : null,
         (item && item.type === 'episode' && nextFn) ? { label: 'Siguiente episodio: ' + nextLabel, icon: 'play', action: goNext } : null,
         canSwitchLang ? {
@@ -963,6 +1144,29 @@ export function createPlayer(app) {
         else if (action === 'right' || action === 'back' || action === 'left') closeList();
         return;
       }
+      // Cajón rápido de temporadas y episodios abierto en una serie.
+      if (epOpen()) {
+        const curSeason = epSeasons[epSeasonIdx];
+        const eps = (curSeason && curSeason.episodes) || [];
+        if (action === 'up' && eps.length) {
+          epSelIdx = (epSelIdx - 1 + eps.length) % eps.length;
+          paintEpList();
+        } else if (action === 'down' && eps.length) {
+          epSelIdx = (epSelIdx + 1) % eps.length;
+          paintEpList();
+        } else if ((action === 'left' || action === 'right') && epSeasons.length > 1) {
+          epSeasonIdx = (epSeasonIdx + (action === 'right' ? 1 : -1) + epSeasons.length) % epSeasons.length;
+          const nextEps = (epSeasons[epSeasonIdx] && epSeasons[epSeasonIdx].episodes) || [];
+          const m = nextEps.findIndex(isCurrentEp);
+          epSelIdx = m >= 0 ? m : 0;
+          paintEpList();
+        } else if (action === 'enter' && eps[epSelIdx]) {
+          playSelectedEp(eps[epSelIdx]);
+        } else if (action === 'back' || action === 'stop' || action === 'menu') {
+          closeEpList();
+        }
+        return;
+      }
       if (/^d[0-9]$/.test(action)) { typeDigit(action.slice(1)); return; }
       if (action === 'recall') { if (prevIndex >= 0) tune(prevIndex); return; }
       if (action === 'info') { showOsd(); return; }
@@ -992,7 +1196,13 @@ export function createPlayer(app) {
         return;
       }
       if (action === 'up' || action === 'chup') { if (mode === 'live') zap(1); else showOsd(); return; }
-      if (action === 'down' || action === 'chdown') { if (mode === 'live') zap(-1); else showOsd(); return; }
+      if (action === 'down') {
+        if (mode === 'live') zap(-1);
+        else if (mode === 'movie' && item && item.type === 'episode') openEpList();
+        else showOsd();
+        return;
+      }
+      if (action === 'chdown') { if (mode === 'live') zap(-1); else showOsd(); return; }
       if (action === 'left') { if (mode === 'live') openList(); else seekBy(-1); return; }
       if (action === 'right') { seekBy(1); return; }
       if (action === 'rw') { seekBy(-1, 60); return; }

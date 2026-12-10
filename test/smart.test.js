@@ -229,23 +229,25 @@ test('streaming adaptativo: buildHlsConfig ajusta buffers y bitrate según TV li
   const androidHd = buildHlsConfig({ mode: 'movie', qualityMode: 'hd', isLiteTV: false });
   const saver = buildHlsConfig({ mode: 'live', qualityMode: 'saver', isLiteTV: true });
 
-  assert.equal(liteAuto.maxBufferLength, 18);
+  assert.equal(liteAuto.maxBufferLength, 20);
   assert.equal(liteAuto.maxBufferSize, 16 * 1000 * 1000);
   assert.equal(liteAuto.capLevelOnFPSDrop, true);
-  assert.equal(liteAuto.abrEwmaDefaultEstimate, 600000);
-  assert.equal(liteAuto.abrBandWidthFactor, 0.85);
-  assert.equal(liteAuto.abrBandWidthUpFactor, 0.7);
+  assert.equal(liteAuto.abrEwmaDefaultEstimate, 500000);
+  assert.equal(liteAuto.abrBandWidthFactor, 0.72);
+  assert.equal(liteAuto.abrBandWidthUpFactor, 0.55);
+  assert.equal(liteAuto.fragLoadingTimeOut, 16000);
+  assert.equal(liteAuto.fragLoadingMaxRetry, 3);
   assert.equal(liteAuto.abrMaxWithRealBitrate, true);
   assert.equal(liteAuto.maxStarvationDelay, 4);
   assert.equal(liteAuto.nudgeMaxRetry, 5);
 
-  assert.equal(androidHd.maxBufferLength, 40);
+  assert.equal(androidHd.maxBufferLength, 45);
   assert.equal(androidHd.abrEwmaDefaultEstimate, 2500000);
   assert.equal(androidHd.capLevelToPlayerSize, false);
 
   assert.equal(saver.startLevel, 0);
   assert.equal(saver.abrEwmaDefaultEstimate, 350000);
-  assert.equal(saver.maxBufferLength, 14);
+  assert.equal(saver.maxBufferLength, 16);
   assert.equal(saver.liveSyncDurationCount, 3);
 
   assert.equal(capLevelForSaver([{ height: 360 }, { height: 480 }, { height: 720 }, { height: 1080 }]), 1);
@@ -366,7 +368,7 @@ test('Vitrina Top 10 / Estrenos / Series: filtra títulos sin enlaces directos y
   assert.equal('promoBadge' in topMovies[0], false, 'No debe mutar objetos originales');
 });
 
-test('ABR bidireccional: baja calidad ante cortes y vuelve a subir solo con red estable', async () => {
+test('ABR bidireccional: bajada proactiva sin congelarse y subida solo con holgura real', async () => {
   const { createAbrController } = await import('../src/player-attempts.js');
   const abr = createAbrController();
   const levels = [
@@ -379,40 +381,43 @@ test('ABR bidireccional: baja calidad ante cortes y vuelve a subir solo con red 
   // Modo automático sin tope inicial
   assert.equal(abr.reset('auto', levels), -1);
 
-  // Corte en 1080p (índice 3) -> baja a 720p (índice 2)
-  const d1 = abr.onStall(levels, 3, 'auto');
-  assert.equal(d1.action, 'stepDown');
-  assert.equal(d1.capLevel, 2);
-  assert.equal(d1.height, 720);
+  // Bajada proactiva si el búfer cae por debajo de 5s durante 2s sin esperar congelamiento
+  assert.equal(abr.onTick(1, { levels, currentLevel: 3, bufferAheadSec: 3.5, bandwidthEstimate: 1200000, qualityMode: 'auto' }), null);
+  const proDown = abr.onTick(1.2, { levels, currentLevel: 3, bufferAheadSec: 3.2, bandwidthEstimate: 1200000, qualityMode: 'auto' });
+  assert.equal(proDown.action, 'stepDown');
+  assert.equal(proDown.capLevel, 2);
+  assert.equal(proDown.height, 720);
+  assert.equal(proDown.proactive, true);
 
-  // Segundo corte en 720p -> baja a 480p (índice 1)
+  // Corte real en 720p (índice 2) -> baja a 480p (índice 1)
   const d2 = abr.onStall(levels, 2, 'auto');
   assert.equal(d2.action, 'stepDown');
   assert.equal(d2.capLevel, 1);
   assert.equal(d2.height, 480);
 
-  // Con búfer pobre (<10s) NO sube ni acumula estabilidad
-  assert.equal(abr.onTick(30, { levels, bufferAheadSec: 5, bandwidthEstimate: 4000000, qualityMode: 'auto' }), null);
+  // Con búfer < 14s NO sube ni acumula estabilidad
+  assert.equal(abr.onTick(30, { levels, currentLevel: 1, bufferAheadSec: 12, bandwidthEstimate: 4000000, qualityMode: 'auto' }), null);
 
-  // Tras 2 cortes requiere cooldown de 40s estable + ancho de banda >= bitrate * 1.35 para subir a 720p
-  assert.equal(abr.onTick(20, { levels, bufferAheadSec: 18, bandwidthEstimate: 3000000, qualityMode: 'auto' }), null);
-  const up1 = abr.onTick(22, { levels, bufferAheadSec: 20, bandwidthEstimate: 3000000, qualityMode: 'auto' });
+  // Tras 2 cortes requiere cooldown de 60s estable + ancho de banda >= bitrate * 1.65 para subir a 720p
+  assert.equal(abr.onTick(30, { levels, currentLevel: 1, bufferAheadSec: 18, bandwidthEstimate: 3000000, qualityMode: 'auto' }), null);
+  const up1 = abr.onTick(32, { levels, currentLevel: 1, bufferAheadSec: 20, bandwidthEstimate: 3000000, qualityMode: 'auto' });
   assert.equal(up1.action, 'stepUp');
   assert.equal(up1.capLevel, 2);
   assert.equal(up1.height, 720);
 
-  // Si el ancho de banda NO tiene 1.35x de margen para 1080p (3.6M * 1.35 = 4.86M), NO sube todavía
-  assert.equal(abr.onTick(45, { levels, bufferAheadSec: 20, bandwidthEstimate: 3000000, qualityMode: 'auto' }), null);
+  // Nunca sube con bandwidthEstimate == 0 ni sin margen 1.65x (3.6M * 1.65 = 5.94M)
+  assert.equal(abr.onTick(95, { levels, currentLevel: 2, bufferAheadSec: 20, bandwidthEstimate: 0, qualityMode: 'auto' }), null);
+  assert.equal(abr.onTick(95, { levels, currentLevel: 2, bufferAheadSec: 20, bandwidthEstimate: 4500000, qualityMode: 'auto' }), null);
 
   // Luego vuelve a 1080p sin límite (-1) cuando el internet aguanta 1080p con holgura
-  const up2 = abr.onTick(2, { levels, bufferAheadSec: 25, bandwidthEstimate: 6000000, qualityMode: 'auto' });
+  const up2 = abr.onTick(2, { levels, currentLevel: 2, bufferAheadSec: 25, bandwidthEstimate: 6200000, qualityMode: 'auto' });
   assert.equal(up2.action, 'stepUp');
   assert.equal(up2.capLevel, -1);
   assert.equal(up2.height, 1080);
 
   // En modo ahorro nunca sube por encima de 480p
   assert.equal(abr.reset('saver', levels), 1);
-  assert.equal(abr.onTick(60, { levels, bufferAheadSec: 30, bandwidthEstimate: 10000000, qualityMode: 'saver' }), null);
+  assert.equal(abr.onTick(100, { levels, currentLevel: 1, bufferAheadSec: 30, bandwidthEstimate: 10000000, qualityMode: 'saver' }), null);
 
   // Stream de 1 sola calidad devuelve 'switch' para saltar a servidor espejo
   assert.equal(abr.reset('auto', [levels[2]]), -1);

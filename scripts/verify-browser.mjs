@@ -321,9 +321,37 @@ async function main() {
     }
     console.log('PASS | Reproducción real episodio (' + seriesName + ', ' + epReady.seasons + ' temps) | readyState=' + epPlayState.readyState + ' playing=' + epPlayState.playing);
 
-    // Salir del reproductor y verificar Buscar global -> Arriba desde resultados regresa al campo de búsqueda
+    // 4b. Verificar cajón de episodios y temporadas dentro del reproductor (▼ -> Atrás mantiene video -> Stop regresa a ficha)
+    await send('Runtime.evaluate', { expression: `window.__telelibreKey('down');` });
+    const epDrawer = await waitFor(
+      () => evalJson(`JSON.stringify({
+        open: !!document.querySelector('.player.eplist-on'),
+        tabs: document.querySelectorAll('.eplist .ep-tab').length,
+        rows: document.querySelectorAll('.eplist .eprow').length
+      })`),
+      v => v && v.open && v.rows > 0,
+      3000,
+      150
+    );
+    if (!epDrawer || !epDrawer.open || !epDrawer.rows) {
+      throw new Error('No abrió el selector de episodios/temporadas dentro del reproductor: ' + JSON.stringify(epDrawer));
+    }
+    await send('Runtime.evaluate', { expression: `window.__telelibreKey('back');` });
+    await new Promise(r => setTimeout(r, 250));
+    const afterDrawerBack = await evalJson(`JSON.stringify({
+      drawerOpen: !!document.querySelector('.player.eplist-on'),
+      playerOpen: !!document.querySelector('.player.open')
+    })`);
+    if (!afterDrawerBack || afterDrawerBack.drawerOpen || !afterDrawerBack.playerOpen) {
+      throw new Error('Atrás en cajón de episodios cerró el reproductor: ' + JSON.stringify(afterDrawerBack));
+    }
+    console.log('PASS | Cajón rápido episodios/temporadas en video | tabs=' + epDrawer.tabs + ' rows=' + epDrawer.rows);
+
+    // Salir del reproductor -> regresa a la ficha de serie; luego Buscar global -> Arriba regresa al campo de búsqueda
     await send('Runtime.evaluate', { expression: `window.__telelibreKey('stop');` });
     await new Promise(r => setTimeout(r, 300));
+    const backToShow = await evalJson(`!!document.querySelector('.show-screen.active')`);
+    if (!backToShow) throw new Error('Al salir del episodio no quedó activa la ficha de la serie');
     await send('Runtime.evaluate', { expression: `document.querySelector('[data-nav="search"]')._onEnter()` });
     await new Promise(r => setTimeout(r, 300));
     const globalSearchUp = await evalJson(`(function(){

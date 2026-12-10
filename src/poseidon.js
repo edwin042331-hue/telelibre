@@ -2225,6 +2225,36 @@ function searchText(value) {
     .replace(/[úùüû]/g, 'u');
 }
 
+function compactSearchText(value) {
+  return searchText(value).replace(/[^a-z0-9]+/g, '');
+}
+
+export function matchesSearchQuery(text, query) {
+  const rawQ = searchText(query).trim();
+  if (!rawQ) return false;
+  const normQ = rawQ.replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const normT = searchText(text).replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!normT) return false;
+  if (normQ && normT.indexOf(normQ) >= 0) return true;
+  const compQ = compactSearchText(rawQ);
+  const compT = compactSearchText(text);
+  if (compQ.length >= 2 && compT.indexOf(compQ) >= 0) return true;
+  const tokens = normQ ? normQ.split(' ') : [];
+  if (tokens.length > 0) {
+    let allMatch = true;
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      const compTok = compactSearchText(tok);
+      if (normT.indexOf(tok) < 0 && (!compTok || compT.indexOf(compTok) < 0)) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (allMatch) return true;
+  }
+  return false;
+}
+
 // Organiza las películas en filas temáticas por AÑO y por GÉNERO
 export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveItems, liveFeed) {
   if (state.settings && state.settings.sources && state.settings.sources['poseidon'] === false) {
@@ -2235,30 +2265,45 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
 
   // Búsqueda por texto dentro de Películas Edwin
   if (searchQuery && typeof searchQuery === 'string' && searchQuery.trim()) {
-    const q = searchText(searchQuery.trim());
-    const matches = prioritizePlayable(list.filter(m => {
-      const n = searchText(m.name);
-      const o = searchText(m.overview || m.summary);
-      const y = String(m.year || '');
-      return n.indexOf(q) >= 0 || o.indexOf(q) >= 0 || y === q;
-    }));
-    if (matches.length > 0 || !(Array.isArray(extraLiveItems) && extraLiveItems.length > 0)) {
+    const qRaw = searchQuery.trim();
+    const qNorm = searchText(qRaw).replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const qComp = compactSearchText(qRaw);
+    const localMatches = list.filter(m =>
+      matchesSearchQuery(m.name, qRaw) ||
+      matchesSearchQuery(m.overview || m.summary, qRaw) ||
+      String(m.year || '') === qRaw
+    );
+    const liveArr = Array.isArray(extraLiveItems) ? extraLiveItems : [];
+    const seenKeys = {};
+    const merged = [];
+    localMatches.concat(liveArr).forEach(m => {
+      if (!m || !m.key || seenKeys[m.key]) return;
+      seenKeys[m.key] = true;
+      merged.push(m);
+    });
+    function searchScore(m) {
+      const mn = searchText(m.name).replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim();
+      const mc = compactSearchText(m.name);
+      if (mn === qNorm || (qComp && mc === qComp)) return 0;
+      if ((qNorm && mn.indexOf(qNorm) === 0) || (qComp && mc.indexOf(qComp) === 0)) return 1;
+      if (matchesSearchQuery(m.name, qRaw)) return 2;
+      return 3;
+    }
+    const ordered = prioritizePlayable(merged).slice().sort((a, b) => {
+      const dirA = hasDirectPoseidonServer(a) ? 0 : 1;
+      const dirB = hasDirectPoseidonServer(b) ? 0 : 1;
+      if (dirA !== dirB) return dirA - dirB;
+      return searchScore(a) - searchScore(b);
+    });
+    if (ordered.length > 0 || !liveArr.length) {
       rows.push({
         id: 'ps:search',
-        title: '🔍 Resultados para "' + searchQuery.trim() + '" (' + matches.length + ')',
-        items: matches
+        title: '🔍 Resultados para "' + qRaw + '" (' + ordered.length + ')',
+        items: ordered
       });
     }
 
-    if (Array.isArray(extraLiveItems) && extraLiveItems.length > 0) {
-      rows.push({
-        id: 'ps:search_live',
-        title: '🌐 Encontrados en PoseidonHD en vivo (' + extraLiveItems.length + ')',
-        items: extraLiveItems
-      });
-    }
-
-    const extra2026 = prioritizePlayable(list.filter(m => m.year === 2026 && matches.indexOf(m) < 0)).slice(0, 15);
+    const extra2026 = prioritizePlayable(list.filter(m => m.year === 2026 && !seenKeys[m.key])).slice(0, 15);
     if (extra2026.length) {
       rows.push({
         id: 'ps:search_suggestions',

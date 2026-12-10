@@ -173,6 +173,9 @@ export function createSettingsScreen(app) {
     if (platform !== 'web') {
       list.appendChild(item('Buscar actualizaciones ahora', 'Comprueba si hay una versión nueva disponible', () => app.checkForUpdateNow()));
     }
+    if (platform === 'android') {
+      list.appendChild(item('Carrusel en inicio de Android TV / Google TV', 'Publicar Top 10 y Seguir viendo ahora', () => app.refreshTvHomeChannel()));
+    }
     if (window.__telelibreOta && window.__telelibreOta.active) {
       list.appendChild(item('Restaurar versión base del TV', 'Vuelve a la versión ' + (window.__telelibreOta.localVersion || '') + ' instalada en el TV', () => app.resetOta()));
     }
