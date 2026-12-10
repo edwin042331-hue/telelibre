@@ -7,7 +7,7 @@ import { formatTime, formatClock, formatDuration, formatAudioLabel, itemTags } f
 import { recordPlayback, isDead, learnFrom } from '../smart.js';
 import { nowNext } from '../epg.js';
 import { refreshPoseidonUrls, isResolvableServer } from '../resolvers.js';
-import { attemptsFor, buildHlsConfig, capLevelForSaver, createAbrController } from '../player-attempts.js';
+import { attemptsFor, buildHlsConfig, capLevelForSaver, createAbrController, computeSkipPrompt } from '../player-attempts.js';
 import { inspectMediaStatus } from '../engine.js';
 
 export { attemptsFor };
@@ -56,13 +56,18 @@ export function createPlayer(app) {
   const nextTitle = h('div', { class: 'next-title' });
   const nextCount = h('div', { class: 'next-count' });
   const nextUp = h('div', { class: 'next-up' }, [h('div', { class: 'next-kicker', text: 'SIGUIENTE EPISODIO' }), nextTitle, nextCount, h('div', { class: 'next-hint', text: 'OK: verlo ya  ·  Atrás: salir' })]);
+  // Píldora Netflix-style: "Omitir intro" al inicio o "Siguiente episodio" en los créditos.
+  const skipTitle = h('div', { class: 'skip-title' });
+  const skipSub = h('div', { class: 'skip-sub' });
+  const skipHint = h('div', { class: 'skip-hint' });
+  const skipPill = h('div', { class: 'skip-pill' }, [skipTitle, skipSub, skipHint]);
   // Lista de canales dentro del reproductor (◀ en vivo), como en el cable.
   const chTitle = h('div', { class: 'chlist-title' });
   const chRows = h('div', { class: 'chlist-rows' });
   const chList = h('div', { class: 'chlist' }, [chTitle, chRows, h('div', { class: 'chlist-hint', text: '▲ ▼ elegir · OK ver · ▶ o Atrás cerrar' })]);
   // Número de canal que se está marcando ("Canal 2_").
   const numBox = h('div', { class: 'num-box' });
-  const ui = h('div', { class: 'player-ui' }, [spinner, stateIcon, errorBox, osd, nextUp, chList, numBox]);
+  const ui = h('div', { class: 'player-ui' }, [spinner, stateIcon, errorBox, osd, skipPill, nextUp, chList, numBox]);
   const el = h('div', { class: 'player' }, [video, ui]);
 
   let open = false;
@@ -85,10 +90,18 @@ export function createPlayer(app) {
   let recoveryTried = false;
   let recovering = false;
   let hasPlayed = false;
+  let attemptPlayed = false;
   let subtitlesOn = true;
   let activeHeight = 0;
   let mediaRecoveries = 0;
   let lastTickAt = 0;
+  let introDismissed = false;
+  let nextDismissed = false;
+  let introShownSec = 0;
+  let activeSkipKind = '';
+  let lastSkipRender = '';
+  let markFinishedFn = null;
+  let lastPromptTickAt = 0;
   const abr = createAbrController();
   // Momento en que empezó a verse el contenido actual (para aprender gustos por tiempo visto).
   let watchedSince = 0;
@@ -149,14 +162,64 @@ export function createPlayer(app) {
     if (clock.textContent !== c) clock.textContent = c;
   }
 
-  // Al cambiar de estado (cargando → reproduciendo…) se conservan las capas abiertas: barra, lista de canales y número.
+  function hideSkipPill() {
+    activeSkipKind = '';
+    lastSkipRender = '';
+    el.classList.remove('skip-on');
+  }
+
+  function updateSkipPill(prompt) {
+    if (!prompt) {
+      if (activeSkipKind) hideSkipPill();
+      return;
+    }
+    activeSkipKind = prompt.kind;
+    const key = prompt.kind + '|' + (prompt.kind === 'credits' ? nextLabel : '85');
+    if (lastSkipRender !== key) {
+      lastSkipRender = key;
+      if (prompt.kind === 'intro') {
+        skipTitle.textContent = '▶ Omitir intro';
+        skipSub.textContent = '+85 s';
+        skipHint.textContent = 'OK saltar  ·  Atrás ocultar';
+      } else {
+        skipTitle.textContent = '⏭ Siguiente episodio';
+        skipSub.textContent = nextLabel || 'Continuar serie';
+        skipHint.textContent = 'OK verlo ya  ·  Atrás ocultar';
+      }
+    }
+    el.classList.add('skip-on');
+  }
+
+  function triggerSkipIntro() {
+    if (mode !== 'movie' || el.classList.contains('error')) return;
+    const d = duration();
+    const t = video.currentTime || 0;
+    const target = d > 30 ? Math.min(d - 20, t + 85) : t + 85;
+    try { video.currentTime = Math.max(t, target); } catch (e) {}
+    introDismissed = true;
+    hideSkipPill();
+    persist();
+    app.toast('Intro omitido (+85 s)', 2200);
+  }
+
+  skipPill.addEventListener('click', e => {
+    e.stopPropagation();
+    if (!open || nextTimer || el.classList.contains('error')) return;
+    if (activeSkipKind === 'intro') triggerSkipIntro();
+    else if (activeSkipKind === 'credits') goNext();
+  });
+
+  // Al cambiar de estado (cargando → reproduciendo…) se conservan las capas abiertas: barra, lista de canales, número y píldora de salto.
   function setState(s) {
-    const keep = ['osd-on', 'chlist-on', 'num-on'].filter(c => el.classList.contains(c));
+    const keep = ['osd-on', 'chlist-on', 'num-on', 'skip-on'].filter(c => el.classList.contains(c));
     el.className = 'player open ' + mode + ' ' + s + (keep.length ? ' ' + keep.join(' ') : '');
   }
 
   function showOsd(sticky) {
     if (mode === 'movie' && seekTarget == null && hasPlayed) updateTimeline(video.currentTime);
+    if (mode === 'movie' && item && item.type === 'episode' && !introDismissed && (video.currentTime || 0) <= 210) {
+      introShownSec = 0;
+    }
     el.classList.add('osd-on');
     updateClock();
     clearTimeout(osdTimer);
@@ -223,6 +286,7 @@ export function createPlayer(app) {
     seekTarget = null;
     seekDelta.textContent = '';
     el.classList.remove('seeking');
+    hideSkipPill();
   }
 
   function teardown() {
@@ -318,8 +382,16 @@ export function createPlayer(app) {
     showTerminalError();
   }
 
+  function safePlay() {
+    try {
+      const p = video.play();
+      if (p && p.catch) p.catch(() => { /* AbortError al cambiar o cerrar video */ });
+    } catch (e) {}
+  }
+
   function startAttempt() {
     teardown();
+    attemptPlayed = false;
     stallSoftRetried = false;
     networkRetried = false;
     lastProgressTime = -1;
@@ -346,8 +418,7 @@ export function createPlayer(app) {
 
     if (a.engine === 'native') {
       video.src = a.url;
-      const p = video.play();
-      if (p && p.catch) p.catch(() => { /* el evento error decide */ });
+      safePlay();
       return;
     }
     loadHls().then(Hls => {
@@ -378,14 +449,13 @@ export function createPlayer(app) {
       });
       hls.loadSource(a.url);
       hls.attachMedia(video);
-      const p = video.play();
-      if (p && p.catch) p.catch(() => { /* esperar MANIFEST_PARSED */ });
+      safePlay();
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (my !== token) return;
         clearTimeout(watchdog);
         watchdog = setTimeout(() => { if (my === token) fail(); }, 15000);
         applyQualityModeToHls(hls);
-        video.play();
+        safePlay();
       });
       hls.on(Hls.Events.LEVEL_SWITCHED, (evt, data) => {
         if (my !== token || !hls) return;
@@ -397,7 +467,7 @@ export function createPlayer(app) {
         }
       });
       hls.on(Hls.Events.FRAG_LOADED, () => {
-        if (my !== token || hasPlayed) return;
+        if (my !== token || attemptPlayed) return;
         clearTimeout(watchdog);
         watchdog = setTimeout(() => { if (my === token) fail(); }, 10000);
       });
@@ -406,6 +476,7 @@ export function createPlayer(app) {
 
   video.addEventListener('playing', () => {
     hasPlayed = true;
+    attemptPlayed = true;
     if (!watchedSince) watchedSince = Date.now();
     clearTimeout(watchdog);
     clearTimeout(stallTimer);
@@ -419,7 +490,7 @@ export function createPlayer(app) {
   video.addEventListener('waiting', () => {
     if (!open) return;
     el.classList.add('loading');
-    if (video.paused || video.seeking || seekTarget != null || el.classList.contains('error') || recovering || stallTimer) return;
+    if (!attemptPlayed || video.paused || video.seeking || seekTarget != null || el.classList.contains('error') || recovering || stallTimer) return;
     const my = token;
     const stuckAt = video.currentTime || 0;
     const waitMs = mode === 'live' ? 7500 : 6500;
@@ -514,12 +585,30 @@ export function createPlayer(app) {
       updateClock();
       if (seekTarget == null) updateTimeline(video.currentTime);
     }
+    const d = duration();
     if (nextPreloadFn && !nextPreloaded) {
-      const d = duration();
-      if (d > 120 && d - video.currentTime <= 45) {
+      if (d > 120 && d - video.currentTime <= 105) {
         nextPreloaded = true;
         try { nextPreloadFn(); } catch (e) {}
       }
+    }
+    if (hasPlayed && !video.paused && !video.seeking && seekTarget == null && !nextTimer) {
+      const nowP = Date.now();
+      const dtPrompt = lastPromptTickAt > 0 ? Math.min(2, (nowP - lastPromptTickAt) / 1000) : 0;
+      lastPromptTickAt = nowP;
+      if (activeSkipKind === 'intro' && dtPrompt > 0) introShownSec += dtPrompt;
+      updateSkipPill(computeSkipPrompt({
+        mode,
+        isEpisode: !!(item && item.type === 'episode'),
+        currentTime: video.currentTime || 0,
+        duration: d,
+        introDismissed,
+        introShownSec,
+        hasNext: !!nextFn,
+        nextDismissed
+      }));
+    } else {
+      lastPromptTickAt = 0;
     }
     if (Date.now() - lastSave > SAVE_EVERY) persist();
   });
@@ -539,13 +628,18 @@ export function createPlayer(app) {
 
   function goNext() {
     const fn = nextFn;
+    const finishCb = markFinishedFn;
+    markFinishedFn = null;
+    hideSkipPill();
     cancelNext();
     persist();
+    if (finishCb) { try { finishCb(); } catch (e) {} }
     learn();
     if (fn) fn();
   }
 
   function showNext() {
+    hideSkipPill();
     nextLeft = 10;
     nextTitle.textContent = nextLabel;
     nextCount.textContent = 'Empieza en ' + nextLeft + ' s';
@@ -558,6 +652,9 @@ export function createPlayer(app) {
   }
 
   video.addEventListener('ended', () => {
+    const finishCb = markFinishedFn;
+    markFinishedFn = null;
+    if (finishCb) { try { finishCb(); } catch (e) {} }
     persist();
     if (mode !== 'movie') return;
     if (nextFn) showNext(); else close();
@@ -621,7 +718,7 @@ export function createPlayer(app) {
 
   function togglePause() {
     if (mode !== 'movie') { showOsd(); return; }
-    if (video.paused) { video.play(); showOsd(); } else video.pause();
+    if (video.paused) { safePlay(); showOsd(); } else video.pause();
   }
 
   function toggleSubtitles() {
@@ -750,10 +847,16 @@ export function createPlayer(app) {
     // opts.next: función que reproduce lo siguiente; opts.nextLabel: texto de la tarjeta ("T1:E6 · Episodio 6").
     playMovie(movie, resolved, startAt, opts) {
       cancelNext();
+      hideSkipPill();
+      introDismissed = false;
+      nextDismissed = false;
+      introShownSec = 0;
+      lastPromptTickAt = 0;
       nextFn = opts && opts.next || null;
       nextLabel = opts && opts.nextLabel || '';
       nextPreloadFn = opts && opts.preloadNext || null;
       nextPreloaded = false;
+      markFinishedFn = opts && opts.markFinished || null;
       // Campos con "_" no se guardan en el progreso (URLs con token que caducan).
       const m = Object.assign({}, movie, {
         _urls: resolved.urls,
@@ -822,6 +925,8 @@ export function createPlayer(app) {
         { label: 'Salir del canal', icon: 'home', action: close }
       ] : [
         { label: video.paused ? 'Seguir viendo' : 'Pausa', icon: video.paused ? 'play' : 'pause', action: togglePause },
+        (item && item.type === 'episode' && (video.currentTime || 0) < 300) ? { label: 'Omitir intro (+85 s)', icon: 'play', action: triggerSkipIntro } : null,
+        (item && item.type === 'episode' && nextFn) ? { label: 'Siguiente episodio: ' + nextLabel, icon: 'play', action: goNext } : null,
         canSwitchLang ? {
           label: 'Cambiar audio a ' + nextLangDisplay,
           icon: 'globe',
@@ -865,6 +970,19 @@ export function createPlayer(app) {
         if (action === 'enter' || action === 'playpause') { goNext(); return; }
         if (action === 'back' || action === 'stop') { close(); return; }
         return;
+      }
+      if (activeSkipKind && !el.classList.contains('error') && !video.paused) {
+        if (action === 'enter') {
+          if (activeSkipKind === 'intro') triggerSkipIntro();
+          else if (activeSkipKind === 'credits') goNext();
+          return;
+        }
+        if (action === 'back') {
+          if (activeSkipKind === 'intro') introDismissed = true;
+          else nextDismissed = true;
+          hideSkipPill();
+          return;
+        }
       }
       if (action === 'back' || action === 'stop') { close(); return; }
       if (el.classList.contains('error') && action === 'enter') {

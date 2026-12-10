@@ -1,6 +1,6 @@
 // Búsqueda: canales y películas ya cargados al instante, y luego todo Internet Archive.
 import { h, clear, closest } from './dom.js';
-import { focus } from './focus.js';
+import { focus, getFocused } from './focus.js';
 import { createKeyboard, handlePhysicalKey } from './keyboard.js';
 import { itemCard, loadVisibleImages } from './card.js';
 import { icon } from './icons.js';
@@ -24,15 +24,24 @@ export function createSearchScreen(app) {
   let token = 0;
 
   query._onEnter = () => {
+    if (document.activeElement === query && query.value.trim()) {
+      if (app.hideKeyboard) app.hideKeyboard();
+      query.blur();
+      if (results.firstChild) focus(results.firstChild);
+      return;
+    }
     query.focus();
     if (app.showKeyboard) app.showKeyboard();
   };
-  query.addEventListener('input', () => {
+  function onNativeQueryChange() {
     const v = query.value;
     kb.setValue(v);
     clearTimeout(timer);
     timer = setTimeout(() => run(v), 220);
-  });
+  }
+  query.addEventListener('input', onNativeQueryChange);
+  query.addEventListener('change', onNativeQueryChange);
+  query.addEventListener('compositionend', onNativeQueryChange);
   query.addEventListener('keydown', e => {
     if (e.keyCode === 13) {
       if (app.hideKeyboard) app.hideKeyboard();
@@ -83,6 +92,7 @@ export function createSearchScreen(app) {
   function run(q) {
     const my = ++token;
     clearTimeout(remoteTimer);
+    resultsScroll.scrollTop = 0;
     if (!q.trim()) { show([]); status.textContent = 'Escribe el nombre de un canal o película'; return; }
     const local = searchMovies(q).concat(searchSeries(q), searchChannels(app.data.channels, q, 40));
     show(local);
@@ -113,6 +123,10 @@ export function createSearchScreen(app) {
         });
         status.textContent = all.length + ' resultados (incluye PoseidonHD e Internet Archive)';
         loadVisibleImages(el);
+        const cur = getFocused();
+        if (!local.length && results.firstChild && document.activeElement !== query && (!cur || !closest(cur, '.results'))) {
+          focus(results.firstChild);
+        }
       }, () => {
         if (my === token && !local.length) status.textContent = 'Sin resultados';
       });
@@ -125,6 +139,19 @@ export function createSearchScreen(app) {
     lastFocus: null,
     mount() {
       query.value = kb.getValue() || '';
+    },
+    setVoiceStatus(listening, capturedText) {
+      if (listening) {
+        status.textContent = '🎙️ Escuchando… di qué quieres ver';
+        query.placeholder = 'Escuchando tu voz…';
+        return;
+      }
+      query.placeholder = 'Escribe aquí o con el teclado en pantalla…';
+      if (typeof capturedText === 'string' && capturedText.trim()) {
+        query.value = capturedText.trim();
+        kb.setValue(capturedText.trim().toLowerCase());
+        status.textContent = '🎙️ Capturado: "' + capturedText.trim() + '"';
+      }
     },
     // Texto dictado por voz: se escribe en la búsqueda y se busca de inmediato.
     setQuery(text) {

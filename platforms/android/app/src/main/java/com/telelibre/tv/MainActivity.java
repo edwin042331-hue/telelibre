@@ -62,6 +62,8 @@ public class MainActivity extends Activity {
     // Contenido pedido desde "Seguir viendo" de Google TV, esperando a que la app lo recoja.
     private volatile String pendingOpen = null;
     private volatile String pendingVoiceQuery = null;
+    private boolean activityResumed = false;
+    private volatile boolean pendingVoiceDelivery = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -262,10 +264,12 @@ public class MainActivity extends Activity {
 
     private void startVoiceListening() {
         runOnUiThread(() -> {
+            js("window.__telelibreVoiceListening && window.__telelibreVoiceListening(true)");
             Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-419");
             i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+            i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
             i.putExtra(RecognizerIntent.EXTRA_PROMPT, "Di una película, serie o canal en TeleLibre");
             // Con varios reconocedores Android pregunta cuál usar: se va directo al de Google TV si está.
             Intent google = new Intent(i).setPackage(GOOGLE_TV_VOICE);
@@ -274,6 +278,7 @@ public class MainActivity extends Activity {
                 startActivityForResult(i, VOICE_REQUEST);
             } catch (Exception e) {
                 Log.w(TAG, "Sin reconocimiento de voz: " + e);
+                js("window.__telelibreVoiceListening && window.__telelibreVoiceListening(false)");
                 voiceResult(null);
             }
         });
@@ -335,7 +340,20 @@ public class MainActivity extends Activity {
             ArrayList<String> results = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
             if (results != null && !results.isEmpty()) text = results.get(0);
         }
-        voiceResult(text);
+        pendingVoiceQuery = text;
+        pendingVoiceDelivery = true;
+        if (activityResumed) {
+            deliverPendingVoice();
+        }
+    }
+
+    private void deliverPendingVoice() {
+        if (!pendingVoiceDelivery) return;
+        String q = pendingVoiceQuery;
+        pendingVoiceQuery = null;
+        pendingVoiceDelivery = false;
+        js("window.__telelibreVoiceListening && window.__telelibreVoiceListening(false)");
+        voiceResult(q);
     }
 
     private void voiceResult(String text) {
@@ -344,6 +362,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        activityResumed = false;
         // Guardar el punto de la película antes de que Android congele la app (TV apagada o cambio de app).
         web.evaluateJavascript("window.__telelibreHidden && window.__telelibreHidden()", null);
         web.onPause();
@@ -353,9 +372,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        activityResumed = true;
         web.onResume();
         web.requestFocus();
         js("window.__telelibreResume && window.__telelibreResume()");
+        if (pendingVoiceDelivery) {
+            web.postDelayed(this::deliverPendingVoice, 80);
+        }
     }
 
     @Override
@@ -494,6 +517,7 @@ public class MainActivity extends Activity {
         public String takePendingVoice() {
             String q = pendingVoiceQuery;
             pendingVoiceQuery = null;
+            pendingVoiceDelivery = false;
             return q == null ? "" : q;
         }
 

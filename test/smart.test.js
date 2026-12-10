@@ -158,7 +158,15 @@ test('series de Pluto: tarjeta resumida y "Continuar viendo" con un episodio por
   assert.equal(store.lastEpisodeOf('pls:abc').item.key, 'ple:2');
   store.saveProgress(ep(2), 2950, 3000);
   assert.equal(store.isWatched('ple:2'), true);
-  assert.equal(store.lastEpisodeOf('pls:abc').item.key, 'ple:1');
+  assert.equal(store.lastEpisodeOf('pls:abc'), null, 'No debe volver a mostrar episodios viejos tras completar uno posterior');
+  store.advanceSeriesProgress(ep(2), ep(3));
+  const afterNext = store.lastEpisodeOf('pls:abc');
+  assert.ok(afterNext);
+  assert.equal(afterNext.item.key, 'ple:3');
+  assert.equal(afterNext.readyNext, true);
+  assert.equal(store.continueWatching().filter(i => i.seriesKey === 'pls:abc')[0].key, 'ple:3');
+  store.clearProgress('ple:3');
+  store.clearProgress('m1');
 });
 
 test('películas de la API de Pluto: año, género y fila "Estrenos" primero', async () => {
@@ -462,4 +470,31 @@ test('parseVoiceCommand entiende comandos naturales en español sin romper títu
   assert.deepEqual(parseVoiceCommand('búscame El rey Mono 2 en Películas Edwin'), { raw: 'búscame El rey Mono 2 en Películas Edwin', query: 'El rey Mono 2', autoplay: false, preferType: '' });
   assert.deepEqual(parseVoiceCommand('pon el canal Telemicro por favor'), { raw: 'pon el canal Telemicro por favor', query: 'Telemicro', autoplay: true, preferType: 'live' });
   assert.deepEqual(parseVoiceCommand('Dexter'), { raw: 'Dexter', query: 'Dexter', autoplay: false, preferType: '' });
+});
+
+test('computeSkipPrompt muestra Omitir intro y Siguiente episodio en los tramos correctos', async () => {
+  const { computeSkipPrompt } = await import('../src/player-attempts.js');
+  // Película (no episodio): nunca muestra omitir intro
+  assert.equal(computeSkipPrompt({ mode: 'movie', isEpisode: false, currentTime: 30, duration: 5400, introDismissed: false, introShownSec: 0, hasNext: true, nextDismissed: false }), null);
+  // Episodio antes de 5s o muy corto (< 8 min): null
+  assert.equal(computeSkipPrompt({ mode: 'movie', isEpisode: true, currentTime: 3, duration: 2400, introDismissed: false, introShownSec: 0, hasNext: true, nextDismissed: false }), null);
+  assert.equal(computeSkipPrompt({ mode: 'movie', isEpisode: true, currentTime: 20, duration: 300, introDismissed: false, introShownSec: 0, hasNext: true, nextDismissed: false }), null);
+
+  // Intro entre 5s y 210s antes de agotarse 14s de exposición
+  const intro = computeSkipPrompt({ mode: 'movie', isEpisode: true, currentTime: 25, duration: 2700, introDismissed: false, introShownSec: 4, hasNext: true, nextDismissed: false });
+  assert.deepEqual(intro, { kind: 'intro', jumpSec: 85 });
+
+  // Tras 14s en pantalla o descartado manual, desaparece
+  assert.equal(computeSkipPrompt({ mode: 'movie', isEpisode: true, currentTime: 40, duration: 2700, introDismissed: false, introShownSec: 15, hasNext: true, nextDismissed: false }), null);
+  assert.equal(computeSkipPrompt({ mode: 'movie', isEpisode: true, currentTime: 40, duration: 2700, introDismissed: true, introShownSec: 0, hasNext: true, nextDismissed: false }), null);
+
+  // Créditos en los últimos 95s (episodio >= 10 min) cuando hay siguiente episodio
+  const credits = computeSkipPrompt({ mode: 'movie', isEpisode: true, currentTime: 2630, duration: 2700, introDismissed: true, introShownSec: 0, hasNext: true, nextDismissed: false });
+  assert.deepEqual(credits, { kind: 'credits', remainingSec: 70 });
+
+  // Episodio corto (8-10 min -> ventana de 45s) y descarte manual o sin siguiente episodio
+  const shortCredits = computeSkipPrompt({ mode: 'movie', isEpisode: true, currentTime: 510, duration: 540, introDismissed: true, introShownSec: 0, hasNext: true, nextDismissed: false });
+  assert.deepEqual(shortCredits, { kind: 'credits', remainingSec: 30 });
+  assert.equal(computeSkipPrompt({ mode: 'movie', isEpisode: true, currentTime: 2630, duration: 2700, introDismissed: true, introShownSec: 0, hasNext: true, nextDismissed: true }), null);
+  assert.equal(computeSkipPrompt({ mode: 'movie', isEpisode: true, currentTime: 2630, duration: 2700, introDismissed: true, introShownSec: 0, hasNext: false, nextDismissed: false }), null);
 });

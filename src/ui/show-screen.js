@@ -4,7 +4,7 @@ import { icon } from './icons.js';
 import { focus, getFocused } from './focus.js';
 import { loadVisibleImages } from './card.js';
 import { formatTime, formatDuration, ratingLabel, formatLanguagesSummary } from './format.js';
-import { getProgress, isWatched, lastEpisodeOf, isFavorite, toggleFavorite } from '../store.js';
+import { getProgress, clearProgress, isWatched, lastEpisodeOf, isFavorite, toggleFavorite } from '../store.js';
 import { loadSeasons } from '../pluto.js';
 import { loadPoseidonSeasons, refreshPoseidonSeriesSeasons } from '../poseidon.js';
 import { inspectMediaStatus, inspectEpisodeLive, healPoseidonItem } from '../engine.js';
@@ -91,8 +91,46 @@ export function createShowScreen(app) {
     return seasons.reduce((acc, s) => acc.concat(s.episodes), []);
   }
 
+  function findEpisodeMatch(targetItem) {
+    if (!targetItem) return null;
+    const list = allEpisodes();
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].key === targetItem.key) return list[i];
+    }
+    if (targetItem.season && targetItem.number) {
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].season === targetItem.season && list[i].number === targetItem.number) return list[i];
+      }
+    }
+    return null;
+  }
+
+  function resolveResumeTarget() {
+    const list = allEpisodes();
+    if (!list.length) return { ep: null, t: 0, isNext: true };
+    const last = lastEpisodeOf(series.key);
+    const ep = last ? findEpisodeMatch(last.item) : null;
+    let lastWatchedIdx = -1;
+    for (let i = 0; i < list.length; i++) {
+      if (isWatched(list[i].key)) lastWatchedIdx = i;
+    }
+    if (last && (!ep || isWatched(ep.key) || list.indexOf(ep) < lastWatchedIdx)) {
+      clearProgress(last.item.key);
+      return { ep: nextUnwatched(), t: 0, isNext: true };
+    }
+    if (ep && last) {
+      const startSec = (last.readyNext || last.t < 10) ? 0 : last.t;
+      return { ep, t: startSec, isNext: !!(last.readyNext || last.t < 10) };
+    }
+    return { ep: nextUnwatched(), t: 0, isNext: true };
+  }
+
   function play(ep, startAt) {
     const list = allEpisodes();
+    let resumeAt = startAt || 0;
+    if (resumeAt > 0 && ep && ep.runtime > 60 && resumeAt >= ep.runtime - 15) {
+      resumeAt = 0;
+    }
     if (series && series.src === 'poseidon') {
       const st = inspectMediaStatus(ep);
       if (st.totalCount > 0 && st.directCount === 0) {
@@ -101,9 +139,22 @@ export function createShowScreen(app) {
         healPoseidonItem(ep, { force: true }).then(res => {
           if (myLoad !== token || !el.classList.contains('active')) return;
           if (res.status.directCount > 0) {
-            app.playEpisode(ep, list, list.indexOf(ep), startAt, selectedLang);
+            app.playEpisode(ep, list, list.indexOf(ep), resumeAt, selectedLang);
           } else {
-            app.toast('Este episodio solo tiene enlaces externos protegidos en el proveedor', 4500);
+            const curIdx = list.indexOf(ep);
+            const nextAvail = list.filter((e, idx) => idx > curIdx && inspectMediaStatus(e).directCount > 0)[0];
+            if (nextAvail) {
+              app.menu.open({
+                title: 'T' + ep.season + ':E' + ep.number + ' sin enlace directo',
+                subtitle: 'Este episodio solo tiene enlaces protegidos en el proveedor.',
+                items: [
+                  { label: 'Saltar a T' + nextAvail.season + ':E' + nextAvail.number + ' (disponible)', icon: 'play', action: () => play(nextAvail, 0) },
+                  { label: 'Cerrar', icon: 'check' }
+                ]
+              });
+            } else {
+              app.toast('Este episodio solo tiene enlaces externos protegidos en el proveedor', 4500);
+            }
           }
         }).catch(() => {
           if (myLoad !== token || !el.classList.contains('active')) return;
@@ -111,9 +162,9 @@ export function createShowScreen(app) {
         });
         return;
       }
-      app.playEpisode(ep, list, list.indexOf(ep), startAt, selectedLang);
+      app.playEpisode(ep, list, list.indexOf(ep), resumeAt, selectedLang);
     } else {
-      app.playEpisode(ep, list, list.indexOf(ep), startAt);
+      app.playEpisode(ep, list, list.indexOf(ep), resumeAt);
     }
   }
 
@@ -140,16 +191,44 @@ export function createShowScreen(app) {
     ].filter(Boolean).forEach(t => tags.appendChild(h('span', { class: 'tag', text: t })));
   }
 
+  function renderActionsPreservingFocus() {
+    const cur = getFocused();
+    let actionIdx = -1;
+    let seasonIdx = -1;
+    let epKey = null;
+    if (cur && actions.contains(cur)) {
+      for (let i = 0; i < actions.children.length; i++) {
+        if (actions.children[i] === cur) { actionIdx = i; break; }
+      }
+    } else if (cur && seasonsEl.contains(cur)) {
+      seasonIdx = cur._seasonIdx;
+    } else if (cur && episodesEl.contains(cur) && cur._item) {
+      epKey = cur._item.key;
+    }
+    renderActions();
+    if (!el.classList.contains('active')) return;
+    if (actionIdx >= 0 && actions.children.length) {
+      focus(actions.children[Math.min(actionIdx, actions.children.length - 1)]);
+    } else if (seasonIdx >= 0 && seasonsEl.childNodes[seasonIdx]) {
+      focus(seasonsEl.childNodes[seasonIdx], { noScroll: true });
+    } else if (epKey) {
+      const match = toArray(episodesEl.querySelectorAll('.ep.focusable')).filter(r => r._item && r._item.key === epKey)[0];
+      if (match) focus(match, { noScroll: true });
+    }
+  }
+
   function renderActions() {
     clear(actions);
-    if (!seasons.length) return;
-    const last = lastEpisodeOf(series.key);
-    const lastEp = last && allEpisodes().filter(e => e.key === last.item.key)[0];
-    if (lastEp) {
-      actions.appendChild(button('play', 'Continuar T' + lastEp.season + ':E' + lastEp.number + '  ·  ' + formatTime(last.t), () => play(lastEp, last.t), true));
+    const list = allEpisodes();
+    if (!seasons.length || !list.length) return;
+    const res = resolveResumeTarget();
+    const targetEp = res.ep || list[0];
+    const hasAnyWatched = list.some(e => isWatched(e.key));
+    if (!res.isNext && res.t > 0) {
+      actions.appendChild(button('play', 'Continuar T' + targetEp.season + ':E' + targetEp.number + '  ·  ' + formatTime(res.t), () => play(targetEp, res.t), true));
     } else {
-      const ep = nextUnwatched();
-      actions.appendChild(button('play', (isWatched(allEpisodes()[0].key) ? 'Ver ' : 'Empezar ') + 'T' + ep.season + ':E' + ep.number, () => play(ep, 0), true));
+      const verb = hasAnyWatched ? 'Siguiente ' : 'Empezar ';
+      actions.appendChild(button('play', verb + 'T' + targetEp.season + ':E' + targetEp.number, () => play(targetEp, 0), true));
     }
     if (series && series.src === 'poseidon') {
       const availLangs = getSeriesLanguages();
@@ -161,8 +240,7 @@ export function createShowScreen(app) {
           const nextIdx = (availLangs.indexOf(selectedLang) + 1) % availLangs.length;
           selectedLang = availLangs[nextIdx];
           app.toast(formatLangLabel(selectedLang));
-          renderActions();
-          focus(actions.children[1] || actions.firstChild);
+          renderActionsPreservingFocus();
         }));
       }
     }
@@ -170,8 +248,7 @@ export function createShowScreen(app) {
     actions.appendChild(button(fav ? 'check' : 'plus', fav ? 'En Mi lista' : 'Mi lista', () => {
       app.toast(toggleFavorite(series) ? 'Serie agregada a Mi lista' : 'Quitada de Mi lista');
       app.markDirty();
-      renderActions();
-      focus(actions.lastChild);
+      renderActionsPreservingFocus();
     }));
   }
 
@@ -205,8 +282,7 @@ export function createShowScreen(app) {
     if (!series || series.src !== 'poseidon' || !seasons.length) return;
     warmEpTimer = setTimeout(() => {
       if (my !== token || !el.classList.contains('active')) return;
-      const last = lastEpisodeOf(series.key);
-      const ep = (last && allEpisodes().filter(e => e.key === last.item.key)[0]) || nextUnwatched();
+      const ep = resolveResumeTarget().ep;
       if (!ep || inspectMediaStatus(ep).directCount === 0) return;
       resolvePoseidonUrls(ep, selectedLang).catch(() => {});
     }, isLiteTV ? 1200 : 800);
@@ -226,9 +302,7 @@ export function createShowScreen(app) {
         if (row._metaEl) row._metaEl.textContent = buildEpMeta(ep, getProgress(ep.key), isWatched(ep.key));
         if (getFocused() === row) updateEpEngineNote(ep);
         if (getSeriesLanguages().join(',') !== prevLangs) {
-          const cur = getFocused();
-          renderActions();
-          if (cur && el.contains(cur)) focus(cur, { noScroll: true });
+          renderActionsPreservingFocus();
         }
       }).catch(() => {});
     }, 450);
@@ -331,6 +405,7 @@ export function createShowScreen(app) {
       if (my !== token || series !== selected || !res || !res.addedCount) return;
       seasons = res.seasons;
       const focused = getFocused();
+      const actionIdx = focused && actions.contains(focused) ? toArray(actions.children).indexOf(focused) : -1;
       const curEpKey = focused && focused._item ? focused._item.key : null;
       const wasInSeason = focused && seasonsEl.contains(focused);
       const seasonIdx = current;
@@ -338,7 +413,9 @@ export function createShowScreen(app) {
       renderActions();
       renderSeasons();
       renderEpisodes();
-      if (wasInSeason && seasonsEl.childNodes[seasonIdx]) {
+      if (actionIdx >= 0 && actions.children.length) {
+        focus(actions.children[Math.min(actionIdx, actions.children.length - 1)]);
+      } else if (wasInSeason && seasonsEl.childNodes[seasonIdx]) {
         focus(seasonsEl.childNodes[seasonIdx]);
       } else if (curEpKey) {
         const match = toArray(episodesEl.querySelectorAll('.ep.focusable')).filter(r => r._item && r._item.key === curEpKey)[0];
@@ -360,13 +437,16 @@ export function createShowScreen(app) {
       if (my !== token) return;
       seasons = list;
       status.textContent = list.length ? '' : 'Esta serie no tiene episodios disponibles ahora.';
-      // Abrir en la temporada del episodio a continuar (o del pedido desde "Continuar viendo").
+      // Abrir en la temporada del episodio real a continuar (o del pedido desde "Continuar viendo").
       const last = lastEpisodeOf(series.key);
       if (series.src === 'poseidon' && last && last.lang) {
         const l = String(last.lang).toLowerCase();
         selectedLang = l === 'spanish' ? 'castellano' : (l === 'english' ? 'subtitulado' : l);
       }
-      const target = resumeKey || (last && last.item.key);
+      const resumeInfo = resolveResumeTarget();
+      const requested = resumeKey ? findEpisodeMatch({ key: resumeKey }) : null;
+      const chosenEp = (requested && (autoplay || !isWatched(requested.key))) ? requested : resumeInfo.ep;
+      const target = chosenEp ? chosenEp.key : null;
       current = 0;
       seasons.forEach((s, i) => { if (s.episodes.some(e => e.key === target)) current = i; });
       if (target) seasonLastEp[current] = target;
@@ -383,9 +463,9 @@ export function createShowScreen(app) {
       // Abierto desde "Seguir viendo" de Google TV: arrancar ese episodio donde quedó.
       if (autoplay) {
         autoplay = false;
-        const ep = allEpisodes().filter(e => e.key === target)[0];
+        const ep = findEpisodeMatch({ key: target }) || chosenEp;
         const p = ep && getProgress(ep.key);
-        if (ep) play(ep, p ? p.t : 0);
+        if (ep) play(ep, (p && !p.readyNext) ? p.t : 0);
       } else {
         scheduleWarmEpisode(my);
       }
@@ -424,17 +504,23 @@ export function createShowScreen(app) {
       screen.lastFocus = null;
       load();
     },
-    // Al volver del reproductor: progreso, ✓ y "Continuar" al día, sin perder la temporada.
+    // Al volver del reproductor: progreso, ✓ y "Continuar" al día, sin perder la temporada ni el foco del botón superior.
     refresh() {
       if (!seasons.length) return;
       const focused = screen.lastFocus;
+      const actionIdx = focused && actions.contains(focused) ? toArray(actions.children).indexOf(focused) : -1;
+      const seasonIdx = focused && seasonsEl.contains(focused) ? focused._seasonIdx : -1;
       const epKey = focused && focused._item ? focused._item.key : null;
       renderHeaderTags();
       renderActions();
       renderSeasons();
       renderEpisodes();
       screen.lastFocus = null;
-      if (epKey) {
+      if (actionIdx >= 0 && actions.children.length) {
+        screen.lastFocus = actions.children[Math.min(actionIdx, actions.children.length - 1)];
+      } else if (seasonIdx >= 0 && seasonsEl.childNodes[seasonIdx]) {
+        screen.lastFocus = seasonsEl.childNodes[seasonIdx];
+      } else if (epKey) {
         const rows = episodesEl.childNodes;
         for (let i = 0; i < rows.length; i++) if (rows[i]._item && rows[i]._item.key === epKey) screen.lastFocus = rows[i];
       }

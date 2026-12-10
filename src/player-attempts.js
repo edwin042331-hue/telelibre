@@ -166,3 +166,25 @@ export function createAbrController() {
     }
   };
 }
+
+/** Decide cuándo mostrar la píldora de "Omitir intro" o "Siguiente episodio" en créditos de series. */
+export function computeSkipPrompt(opts) {
+  if (!opts || opts.mode !== 'movie' || !opts.isEpisode) return null;
+  const d = opts.duration;
+  const t = opts.currentTime;
+  if (!isFinite(d) || d < 480 || !isFinite(t) || t < 0) return null;
+
+  if (opts.hasNext && !opts.nextDismissed) {
+    const tail = d >= 600 ? 95 : 45;
+    const rem = d - t;
+    if (rem <= tail && rem > 2) {
+      return { kind: 'credits', remainingSec: Math.max(0, Math.round(rem)) };
+    }
+  }
+
+  if (!opts.introDismissed && t >= 5 && t <= 210 && (opts.introShownSec == null || opts.introShownSec < 14)) {
+    return { kind: 'intro', jumpSec: 85 };
+  }
+
+  return null;
+}

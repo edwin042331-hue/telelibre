@@ -75,7 +75,7 @@ export function movieCard(movie, opts) {
       : (promoBadge === 'SERIE NUEVA' ? 'is-new-series' : 'is-top10');
     poster.appendChild(h('span', { class: 'promo-badge ' + promoCls, text: promoBadge }));
   }
-  if (p) poster.appendChild(h('div', { class: 'progress' }, h('div', { class: 'progress-fill', style: 'width:' + Math.round(100 * p.t / p.d) + '%' })));
+  if (p && !p.readyNext && p.t >= 10) poster.appendChild(h('div', { class: 'progress' }, h('div', { class: 'progress-fill', style: 'width:' + Math.round(100 * p.t / p.d) + '%' })));
   if (isContinue) poster.appendChild(h('span', { class: 'resume-play-badge', text: '▶' }));
   const numSeasons = Array.isArray(movie.seasons) ? movie.seasons.length : (movie.seasons || 0);
   const rating = ratingLabel(movie.rating);
@@ -91,7 +91,7 @@ export function movieCard(movie, opts) {
     : [movie.year, rating, !directOk ? '⚠ Solo web' : (movie.quality ? movie.quality.toUpperCase() : ''), movieAudioTag].filter(Boolean).join(' · ');
   if (isContinue) {
     meta = movie.type === 'episode'
-      ? '▶ T' + movie.season + ':E' + movie.number + ' · ' + formatTime(p.t)
+      ? ('▶ T' + movie.season + ':E' + movie.number + ((p.readyNext || p.t < 10) ? ' · Siguiente' : ' · ' + formatTime(p.t)))
       : '▶ Reanudar · ' + formatTime(p.t);
   }
   const card = h('div', { class: 'card movie focusable' + (isContinue ? ' is-continue' : ''), 'data-key': movie.key }, [

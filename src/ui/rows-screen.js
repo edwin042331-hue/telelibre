@@ -45,7 +45,9 @@ export function createRowsScreen(app, name, getRows, emptyText) {
     heroHint.textContent = np
       ? 'Ahora: ' + np.now.title + ' · hasta las ' + formatClock(new Date(np.now.stop)) + (np.next ? '   ·   Después: ' + np.next.title : '')
       : isContinue && item.type === 'episode'
-      ? '▶ OK para reanudar T' + item.season + ':E' + item.number + (p ? ' desde ' + formatTime(p.t) : '') + ' · Mantén OK: episodios o quitar'
+      ? ((p && (p.readyNext || p.t < 10))
+        ? '▶ OK para ver siguiente episodio T' + item.season + ':E' + item.number + ' · Mantén OK: episodios o quitar'
+        : '▶ OK para reanudar T' + item.season + ':E' + item.number + (p ? ' desde ' + formatTime(p.t) : '') + ' · Mantén OK: episodios o quitar')
       : isContinue && isMovie
       ? '▶ OK para reanudar' + (p ? ' desde ' + formatTime(p.t) + ' (quedan ' + formatTime(Math.max(0, p.d - p.t)) + ')' : '') + ' · Mantén OK: detalles o empezar de cero'
       : item.type === 'series'

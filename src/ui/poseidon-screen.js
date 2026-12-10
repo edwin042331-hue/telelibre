@@ -41,23 +41,26 @@ export function createPoseidonScreen(app) {
     tabindex: '-1'
   });
   const searchStatus = h('div', { class: 'search-status', text: 'Escribe para filtrar el catálogo de Películas Edwin' });
-  const voiceSearchBtn = app.canVoice ? h('div', { class: 'btn primary focusable voice-btn', style: 'margin-bottom: 20px;' }, [
+  const voiceSearchBtn = app.canVoice ? h('div', { class: 'btn primary focusable voice-btn edwin-search-voice-btn' }, [
     icon('mic'),
-    h('span', { text: 'Hablar con el micrófono' })
+    h('span', { text: 'Hablar por micrófono' })
   ]) : null;
   const searchBox = h('div', { class: 'edwin-search-box' });
   const searchActions = h('div', { class: 'edwin-search-actions' }, [
-    h('div', { class: 'btn primary focusable', text: 'Ver resultados', style: 'margin-top: 15px;' })
+    h('div', { class: 'btn primary focusable', text: 'Ver todos los resultados', style: 'margin-top: 15px;' })
+  ]);
+  const liveGrid = h('div', { class: 'grid edwin-live-grid' });
+  const liveRight = h('div', { class: 'edwin-search-right', 'data-scroll': 'y', 'data-scroll-pad': '20' }, liveGrid);
+  const searchLeft = h('div', { class: 'edwin-search-left' }, [
+    h('h2', { class: 'edwin-search-title', text: 'Buscar en Películas Edwin' }),
+    voiceSearchBtn,
+    searchInputVal,
+    searchStatus,
+    searchBox,
+    searchActions
   ]);
   const searchModal = h('div', { class: 'edwin-search-modal' }, [
-    h('div', { class: 'edwin-search-card' }, [
-      h('h2', { class: 'edwin-search-title', text: 'Buscar en Películas Edwin' }),
-      voiceSearchBtn,
-      searchInputVal,
-      searchStatus,
-      searchBox,
-      searchActions
-    ])
+    h('div', { class: 'edwin-search-card' }, [searchLeft, liveRight])
   ]);
 
   const el = h('section', { class: 'screen rows-screen poseidon-screen' }, [
@@ -135,19 +138,55 @@ export function createPoseidonScreen(app) {
       .replace(/[úùüû]/g, 'u');
   }
 
-  function countLocalMatches(query) {
+  function getLocalSearchMatches(query) {
     const q = normSearchQuery(query);
-    if (!q) return 0;
     const list = getPoseidonMoviesSync() || [];
-    let count = 0;
+    if (!q) return [];
+    const ok = [];
+    const blocked = [];
     for (let i = 0; i < list.length; i++) {
       const m = list[i];
       const n = normSearchQuery(m.name);
       const o = normSearchQuery(m.overview || m.summary);
       const y = String(m.year || '');
-      if (n.indexOf(q) >= 0 || o.indexOf(q) >= 0 || y === q) count++;
+      if (n.indexOf(q) >= 0 || o.indexOf(q) >= 0 || y === q) {
+        if (hasDirectPoseidonServer(m)) ok.push(m);
+        else blocked.push(m);
+      }
     }
-    return count;
+    return ok.concat(blocked);
+  }
+
+  function countLocalMatches(query) {
+    return getLocalSearchMatches(query).length;
+  }
+
+  function renderLiveModalResults() {
+    clear(liveGrid);
+    liveRight.scrollTop = 0;
+    const q = searchQuery ? searchQuery.trim() : '';
+    let pool = [];
+    if (!q) {
+      pool = (getPoseidonMoviesSync() || []).filter(hasDirectPoseidonServer).slice(0, 8);
+    } else {
+      const seen = {};
+      getLocalSearchMatches(q).concat(liveResults || []).forEach(item => {
+        if (item && item.key && !seen[item.key]) {
+          seen[item.key] = true;
+          pool.push(item);
+        }
+      });
+      pool = pool.slice(0, 12);
+    }
+    pool.forEach((item, i) => {
+      const card = itemCard(item);
+      card._onEnter = () => {
+        closeSearchModal();
+        app.open(item, pool, i);
+      };
+      liveGrid.appendChild(card);
+    });
+    loadVisibleImages(liveRight);
   }
 
   function doLiveSearch(q) {
@@ -163,8 +202,9 @@ export function createPoseidonScreen(app) {
         if (searchModal.classList.contains('open')) {
           const n = countLocalMatches(searchQuery);
           searchStatus.textContent = liveResults.length
-            ? (n + ' en catálogo + ' + liveResults.length + ' en vivo · pulsa Ver resultados')
+            ? (n + ' en catálogo + ' + liveResults.length + ' en vivo · ➡ elige o Ver todos')
             : (n + ' en catálogo para "' + searchQuery.trim() + '"');
+          renderLiveModalResults();
           return;
         }
         if (liveResults.length) {
@@ -173,7 +213,7 @@ export function createPoseidonScreen(app) {
           if (!cur || genreBar.contains(cur) || !rowsEl.contains(getFocused())) focusAfterSearch();
         }
       }).catch(() => {});
-    }, 400);
+    }, 350);
   }
 
   function setHero(item, row) {
@@ -261,12 +301,19 @@ export function createPoseidonScreen(app) {
 
   if (voiceSearchBtn) {
     voiceSearchBtn._onEnter = () => {
-      closeSearchModal();
       app.voiceSearch();
     };
   }
 
   searchInputVal._onEnter = () => {
+    if (document.activeElement === searchInputVal && searchInputVal.value.trim()) {
+      if (app.hideKeyboard) app.hideKeyboard();
+      searchInputVal.blur();
+      const firstLiveCard = liveGrid.querySelector('.focusable');
+      if (firstLiveCard) focus(firstLiveCard);
+      else applySearchAndFocus();
+      return;
+    }
     searchInputVal.focus();
     if (app.showKeyboard) app.showKeyboard();
   };
@@ -280,7 +327,11 @@ export function createPoseidonScreen(app) {
       searchStatus.textContent = 'Escribe para filtrar el catálogo de Películas Edwin';
     }
     doLiveSearch(searchQuery);
-    if (!searchModal.classList.contains('open')) renderRowsOnly(false);
+    if (searchModal.classList.contains('open')) {
+      renderLiveModalResults();
+    } else {
+      renderRowsOnly(false);
+    }
   }
 
   function applySearchAndFocus() {
@@ -291,10 +342,14 @@ export function createPoseidonScreen(app) {
     focusAfterSearch();
   }
 
-  searchInputVal.addEventListener('input', () => {
+  function onNativeInputChange() {
     if (searchKeyboard) searchKeyboard.setValue(searchInputVal.value);
     updateTypingSearch(searchInputVal.value);
-  });
+  }
+
+  searchInputVal.addEventListener('input', onNativeInputChange);
+  searchInputVal.addEventListener('change', onNativeInputChange);
+  searchInputVal.addEventListener('compositionend', onNativeInputChange);
 
   searchInputVal.addEventListener('keydown', e => {
     if (e.keyCode === 13) applySearchAndFocus();
@@ -315,6 +370,7 @@ export function createPoseidonScreen(app) {
     } else {
       searchKeyboard.setValue(searchQuery || '');
     }
+    renderLiveModalResults();
     const firstKey = searchKeyboard.el.querySelector('.key.focusable');
     if (firstKey) focus(firstKey);
   }
@@ -541,7 +597,21 @@ export function createPoseidonScreen(app) {
       return null;
     },
     onEdge(dir, current) {
-      if (searchModal.classList.contains('open')) return false;
+      if (searchModal.classList.contains('open')) {
+        if (dir === 'right' && !liveGrid.contains(current) && liveGrid.firstChild) {
+          focus(liveGrid.firstChild);
+          return true;
+        }
+        if (dir === 'left' && liveGrid.contains(current)) {
+          const targetLeft = (searchKeyboard && searchKeyboard.el.querySelector('.focusable')) || searchInputVal;
+          if (targetLeft) { focus(targetLeft); return true; }
+        }
+        if (dir === 'up' && liveGrid.contains(current)) {
+          focus(searchInputVal);
+          return true;
+        }
+        return false;
+      }
       if (dir === 'up' && (rowsEl.contains(current) || !genreBar.contains(current))) {
         const targetPill = getUpGenreTarget();
         if (targetPill) {
@@ -553,6 +623,10 @@ export function createPoseidonScreen(app) {
       return false;
     },
     onFocus(elFocused) {
+      if (searchModal.classList.contains('open')) {
+        if (liveGrid.contains(elFocused)) loadVisibleImages(liveRight);
+        return;
+      }
       if (genreBar.contains(elFocused)) {
         centerPill(elFocused);
         const gId = elFocused.getAttribute('data-genre');
@@ -584,6 +658,10 @@ export function createPoseidonScreen(app) {
     onAction(action) {
       if (searchModal.classList.contains('open')) {
         if (action === 'back') {
+          if (searchQuery && searchQuery.trim()) {
+            applySearchAndFocus();
+            return true;
+          }
           closeSearchModal();
           const searchPill = genreBar.querySelector('.genre-search');
           if (searchPill) focus(searchPill);
@@ -617,6 +695,18 @@ export function createPoseidonScreen(app) {
       doLiveSearch(searchQuery);
       renderRowsOnly(false);
       focusAfterSearch();
+    },
+    setVoiceStatus(listening, capturedText) {
+      if (listening) {
+        searchStatus.textContent = '🎙️ Escuchando… di el nombre de una película o serie';
+        searchInputVal.placeholder = 'Escuchando tu voz…';
+        return;
+      }
+      searchInputVal.placeholder = 'Escribe aquí o con el teclado en pantalla…';
+      if (typeof capturedText === 'string' && capturedText.trim()) {
+        searchInputVal.value = capturedText.trim();
+        searchStatus.textContent = '🎙️ Capturado: "' + capturedText.trim() + '" · buscando…';
+      }
     },
     onRawKey(e) {
       if (document.activeElement === searchInputVal) return false;

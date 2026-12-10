@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, hasDirectPoseidonServer, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, refreshPoseidonSeriesSeasons, parsePoseidonHomeMovies, syncPoseidonCatalogItem } from '../src/poseidon.js';
-import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers } from '../src/resolvers.js';
+import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers, resetResolverHealth } from '../src/resolvers.js';
 import { inspectMediaStatus, healPoseidonItem } from '../src/engine.js';
 import { itemTags } from '../src/ui/format.js';
 import { attemptsFor } from '../src/player-attempts.js';
@@ -1125,4 +1125,108 @@ test('Fidelidad v1.12.0: hasDirectPoseidonServer distingue enlaces directos y or
   assert.equal(mixedSearch[0].id, 'ps:search');
   assert.equal(mixedSearch[0].items[0].key, 'poseidon:ok1');
   assert.equal(mixedSearch[0].items[1].key, 'poseidon:blk1');
+});
+
+test('Resolvers: hedged fallback acelera arranque ante VidHide lento sin degradar HD->CAM y enfría host caído', async () => {
+  const oldFetch = globalThis.fetch;
+  resetResolverHealth();
+
+  const swFastUrl = 'https://cdn.example/sw-fast-a.m3u8';
+  const vhSlowUrl = 'https://cdn.example/vh-slow-a.m3u8';
+  const vhHdUrl = 'https://cdn.example/vh-hd-b.m3u8';
+  const swCamUrl = 'https://cdn.example/sw-cam-b.m3u8';
+  const deadHost1 = 'https://dead-hls2-node.example/hls2/c1/master.m3u8';
+  const deadHost2 = 'https://dead-hls2-node.example/hls2/c2/master.m3u8';
+  const hls4Cool1 = '/stream/cool1/master.m3u8';
+  const hls4Cool2 = '/stream/cool2/master.m3u8';
+  const pack = (k, v, k2, v2) => k2
+    ? "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\",\"2\":\"3\"}',4,4,'" + k + "|" + v + "|" + k2 + "|" + v2 + "'.split('|')))"
+    : "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\"}',2,2,'" + k + "|" + v + "'.split('|')))";
+
+  let deadHostFetches = 0;
+  const pendingTimers = [];
+  const delay = ms => new Promise(resolve => {
+    const id = setTimeout(resolve, ms);
+    pendingTimers.push(() => { clearTimeout(id); resolve(); });
+  });
+
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('/v/vh_slow_a')) {
+      await delay(180);
+      return { ok: true, status: 200, text: async () => pack('hls2', vhSlowUrl) };
+    }
+    if (u.includes('cdnwish.com/e/sw_fast_a')) {
+      await delay(5);
+      return { ok: true, status: 200, text: async () => pack('hls2', swFastUrl) };
+    }
+    if (u.includes('/v/vh_hd_b')) {
+      await delay(65);
+      return { ok: true, status: 200, text: async () => pack('hls2', vhHdUrl) };
+    }
+    if (u.includes('cdnwish.com/e/sw_cam_b')) {
+      await delay(5);
+      return { ok: true, status: 200, text: async () => pack('hls2', swCamUrl) };
+    }
+    if (u.includes('/v/vh_cool_1')) {
+      return { ok: true, status: 200, text: async () => pack('hls2', deadHost1, 'hls4', hls4Cool1) };
+    }
+    if (u.includes('/v/vh_cool_2')) {
+      return { ok: true, status: 200, text: async () => pack('hls2', deadHost2, 'hls4', hls4Cool2) };
+    }
+    if (u === deadHost1 || u === deadHost2) {
+      deadHostFetches++;
+      const err = new Error('The operation was aborted due to timeout');
+      err.name = 'TimeoutError';
+      throw err;
+    }
+    throw new Error('Unexpected fetch: ' + u);
+  };
+
+  try {
+    // Caso A: VidHide HD lento vs StreamWish HD rápido -> hedged fallback evita esperar 180ms
+    const itemA = {
+      key: 'poseidon:hedge_a',
+      servers: {
+        latino: [
+          { type: 'vidhide', code: 'vh_slow_a', quality: 'HD' },
+          { type: 'streamwish', code: 'sw_fast_a', quality: 'HD' }
+        ]
+      }
+    };
+    const t0 = Date.now();
+    const urlsA = await resolvePoseidonUrls(itemA, 'latino', { hedgeMs: 25 });
+    const elapsedA = Date.now() - t0;
+    assert.equal(urlsA[0], swFastUrl);
+    assert.equal(itemA._actualLang, 'latino');
+    assert.ok(elapsedA < 140, 'Debe resolver rápido sin esperar 180ms (tardó ' + elapsedA + 'ms)');
+
+    // Caso B: VidHide HD vs StreamWish CAM -> NO compite CAM contra HD
+    const itemB = {
+      key: 'poseidon:hedge_b',
+      servers: {
+        latino: [
+          { type: 'vidhide', code: 'vh_hd_b', quality: 'HD' },
+          { type: 'streamwish', code: 'sw_cam_b', quality: 'CAM' }
+        ]
+      }
+    };
+    const urlsB = await resolvePoseidonUrls(itemB, 'latino', { hedgeMs: 25 });
+    assert.equal(urlsB[0], vhHdUrl, 'HD debe esperar al HD y nunca degradarse a CAM por carrera');
+    assert.equal(itemB._actualQuality, 'HD');
+
+    // Caso C: host hls2 con TimeoutError se enfría y promueve hls4 al instante en el siguiente código
+    resetResolverHealth();
+    const cooled1 = await resolveVidHide('vh_cool_1');
+    assert.equal(cooled1, 'https://vidhidepre.com' + hls4Cool1);
+    assert.equal(deadHostFetches, 1);
+
+    const cooled2 = await resolveVidHide('vh_cool_2');
+    assert.equal(cooled2, 'https://vidhidepre.com' + hls4Cool2);
+    assert.equal(deadHostFetches, 1, 'No debe volver a consultar el host hls2 en cooldown');
+  } finally {
+    pendingTimers.forEach(fn => fn());
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
 });

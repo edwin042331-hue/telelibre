@@ -2,6 +2,89 @@
 // Diseñado con XHR para máxima compatibilidad con webOS 3 / Tizen 3 (Chromium 38-47).
 
 const cache = {};
+const HOST_COOLDOWN_MS = 3 * 60 * 1000;
+const hostFailUntil = {};
+const providerFailUntil = {};
+
+export function resetResolverHealth() {
+  Object.keys(hostFailUntil).forEach(k => { delete hostFailUntil[k]; });
+  Object.keys(providerFailUntil).forEach(k => { delete providerFailUntil[k]; });
+}
+
+function hostOf(url) {
+  if (!url || typeof url !== 'string') return '';
+  const m = url.match(/^https?:\/\/([^/:?#]+)/i);
+  return m ? m[1].toLowerCase() : '';
+}
+
+function isNetworkTimeoutError(err) {
+  if (!err) return false;
+  const name = String(err.name || '');
+  const msg = String(err.message || err || '');
+  if (name === 'TimeoutError' || name === 'AbortError') return true;
+  return /tiempo de espera|timeout|aborted|sin conexi[oó]n|fetch failed|network/i.test(msg);
+}
+
+function isHostCooled(url) {
+  const h = hostOf(url);
+  if (!h) return false;
+  const until = hostFailUntil[h] || 0;
+  if (until && until <= Date.now()) {
+    delete hostFailUntil[h];
+    return false;
+  }
+  return until > Date.now();
+}
+
+function markHostFailed(url) {
+  const h = hostOf(url);
+  if (h) hostFailUntil[h] = Date.now() + HOST_COOLDOWN_MS;
+}
+
+function markHostOk(url) {
+  const h = hostOf(url);
+  if (h) delete hostFailUntil[h];
+}
+
+function providerOf(c) {
+  if (!c) return '';
+  const t = typeof c === 'object'
+    ? ((c.type || '') + ' ' + (c.cyberlocker || '') + ' ' + (c.url || '')).toLowerCase()
+    : (typeof c === 'string' ? c.toLowerCase() : '');
+  if (isVidHideHost(t) || t.indexOf('vidhide:') === 0) return 'vidhide';
+  if (t.indexOf('vidara') >= 0) return 'vidara';
+  if (t.indexOf('streamwish') >= 0 || t.indexOf('cdnwish') >= 0 || t.indexOf('hlswish') >= 0) return 'streamwish';
+  return '';
+}
+
+function isProviderCooled(c) {
+  const p = (c === 'vidhide' || c === 'vidara' || c === 'streamwish') ? c : providerOf(c);
+  if (!p) return false;
+  const until = providerFailUntil[p] || 0;
+  if (until && until <= Date.now()) {
+    delete providerFailUntil[p];
+    return false;
+  }
+  return until > Date.now();
+}
+
+function markProviderFailed(name) {
+  if (name) providerFailUntil[name] = Date.now() + HOST_COOLDOWN_MS;
+}
+
+function markProviderOk(name) {
+  if (name) delete providerFailUntil[name];
+}
+
+function orderMirrorsByHealth(mirrors) {
+  const healthy = [];
+  const cooled = [];
+  for (let i = 0; i < mirrors.length; i++) {
+    if (isHostCooled(mirrors[i])) cooled.push(mirrors[i]);
+    else healthy.push(mirrors[i]);
+  }
+  return healthy.concat(cooled);
+}
 
 export const VIDHIDE_HOSTS = [
   'vidhide', 'callistanise', 'filelions', 'dhtpre', 'peytonepre',
@@ -222,15 +305,19 @@ export function resolveVidara(filecode, timeoutMs) {
     filecode: filecode,
     device: 'web',
     codecs: []
-  }, null, timeoutMs || 6000).then(res => {
+  }, null, timeoutMs || 4500).then(res => {
     const stream = res && res.streaming_url;
     if (!stream) throw new Error('Vidara: No se encontró URL de stream');
-    return probeHlsMaster(stream, 3500).then(ok => {
+    return probeHlsMaster(stream, 2400).then(ok => {
       if (!ok) throw new Error('Vidara: CDN sin respuesta');
       // Token dura ~8h -> cache de 4 horas solo si el CDN respondió #EXTM3U
+      markProviderOk('vidara');
       cache[filecode] = { streamUrl: stream, expiresAt: Date.now() + 4 * 3600 * 1000 };
       return stream;
     });
+  }).catch(err => {
+    if (isNetworkTimeoutError(err)) markProviderFailed('vidara');
+    throw err;
   });
 }
 
@@ -254,16 +341,25 @@ function extractPackedHlsCandidates(unpacked, mirrorOrigin) {
 
 function probeHlsMaster(url, timeoutMs) {
   if (!url) return Promise.resolve(false);
-  return requestGetText(url, timeoutMs || 2400).then(txt => {
-    return typeof txt === 'string' && txt.indexOf('#EXTM3U') >= 0;
-  }).catch(() => false);
+  return requestGetText(url, timeoutMs || 2200).then(txt => {
+    const ok = typeof txt === 'string' && txt.indexOf('#EXTM3U') >= 0;
+    if (ok) markHostOk(url);
+    return ok;
+  }).catch(err => {
+    if (isNetworkTimeoutError(err)) markHostFailed(url);
+    return false;
+  });
 }
 
 function selectBestPackedUrls(unpacked, mirrorOrigin) {
   const cands = extractPackedHlsCandidates(unpacked, mirrorOrigin);
   if (!cands.primary) return Promise.resolve([]);
   if (!cands.fallback && !cands.hasAltMarker) return Promise.resolve([cands.primary]);
-  return probeHlsMaster(cands.primary, 3500).then(ok => {
+  if (cands.fallback && isHostCooled(cands.primary)) {
+    altStreamMap[cands.fallback] = cands.primary;
+    return Promise.resolve([cands.fallback, cands.primary]);
+  }
+  return probeHlsMaster(cands.primary, 2200).then(ok => {
     if (ok) {
       if (cands.fallback) {
         altStreamMap[cands.primary] = cands.fallback;
@@ -302,20 +398,24 @@ export function resolveStreamWish(codeOrParam, timeoutMs) {
     return Promise.resolve(cached.streamUrl);
   }
 
-  const mirrors = [
+  const orderedMirrors = orderMirrorsByHealth([
     'https://cdnwish.com/e/' + encodeURIComponent(code),
     'https://hlswish.com/e/' + encodeURIComponent(code)
-  ];
+  ]);
+  let sawNetTimeout = false;
 
   function tryMirror(index) {
-    if (index >= mirrors.length) {
+    if (index >= orderedMirrors.length) {
       return Promise.reject(new Error('StreamWish: no se pudo resolver el stream'));
     }
-    const mirrorUrl = mirrors[index];
+    const mirrorUrl = orderedMirrors[index];
     const originMatch = mirrorUrl.match(/^(https?:\/\/[^/]+)/);
     const mirrorOrigin = originMatch ? originMatch[1] : '';
-    const perTimeout = index === 0 ? (timeoutMs || 6000) : Math.min(timeoutMs || 4500, 4000);
+    const perTimeout = isHostCooled(mirrorUrl)
+      ? Math.min(timeoutMs || 1800, 1800)
+      : (index === 0 ? Math.min(timeoutMs || 4000, 4000) : Math.min(timeoutMs || 2800, 2800));
     return requestGetText(mirrorUrl, perTimeout).then(html => {
+      if (html) markHostOk(mirrorUrl);
       if (!html || html.indexOf('File is no longer available') >= 0 || html.indexOf('File was deleted') >= 0) {
         const gone = new Error('StreamWish: archivo no disponible o expirado');
         gone._fileGone = true;
@@ -330,14 +430,24 @@ export function resolveStreamWish(codeOrParam, timeoutMs) {
         throw new Error('StreamWish: fallo al desempaquetar');
       }
       return selectBestPackedUrls(unpacked, mirrorOrigin).then(urls => {
-        if (!urls.length) throw new Error('StreamWish: no se encontró stream HLS');
+        if (!urls.length) {
+          const dead = new Error('StreamWish: no se encontró stream HLS');
+          dead._deadStream = true;
+          throw dead;
+        }
+        markProviderOk('streamwish');
         // Token dura ~4h -> cache de 2 horas
         cache['sw_' + code] = { streamUrl: urls[0], altUrl: urls[1] || '', expiresAt: now + 2 * 3600 * 1000 };
         return urls[0];
       });
     }).catch(err => {
-      if (err && err._fileGone) throw err;
-      if (index + 1 < mirrors.length) return tryMirror(index + 1);
+      if (isNetworkTimeoutError(err)) {
+        sawNetTimeout = true;
+        markHostFailed(mirrorUrl);
+      }
+      if (err && (err._fileGone || err._deadStream)) throw err;
+      if (index + 1 < orderedMirrors.length) return tryMirror(index + 1);
+      if (sawNetTimeout) markProviderFailed('streamwish');
       throw err;
     });
   }
@@ -365,16 +475,21 @@ export function resolveVidHide(codeOrUrl, timeoutMs) {
   if (typeof codeOrUrl === 'string' && codeOrUrl.indexOf('http') === 0 && codeOrUrl.indexOf('vidhidepro.com') < 0) {
     if (mirrors.indexOf(codeOrUrl) < 0) mirrors.push(codeOrUrl);
   }
+  const orderedMirrors = orderMirrorsByHealth(mirrors);
+  let sawNetTimeout = false;
 
   function tryMirror(index) {
-    if (index >= mirrors.length) {
+    if (index >= orderedMirrors.length) {
       return Promise.reject(new Error('VidHide: no se pudo resolver el stream'));
     }
-    const mirrorUrl = mirrors[index];
+    const mirrorUrl = orderedMirrors[index];
     const originMatch = mirrorUrl.match(/^(https?:\/\/[^/]+)/);
     const mirrorOrigin = originMatch ? originMatch[1] : '';
-    const perTimeout = index === 0 ? (timeoutMs || 6000) : Math.min(timeoutMs || 4500, 4000);
+    const perTimeout = isHostCooled(mirrorUrl)
+      ? Math.min(timeoutMs || 1800, 1800)
+      : (index === 0 ? Math.min(timeoutMs || 4000, 4000) : Math.min(timeoutMs || 2800, 2800));
     return requestGetText(mirrorUrl, perTimeout).then(html => {
+      if (html) markHostOk(mirrorUrl);
       if (!html || html.indexOf('File is no longer available') >= 0 || html.indexOf('File was deleted') >= 0) {
         const gone = new Error('VidHide: archivo no disponible o expirado');
         gone._fileGone = true;
@@ -389,14 +504,24 @@ export function resolveVidHide(codeOrUrl, timeoutMs) {
         throw new Error('VidHide: fallo al desempaquetar');
       }
       return selectBestPackedUrls(unpacked, mirrorOrigin).then(urls => {
-        if (!urls.length) throw new Error('VidHide: no se encontró stream HLS');
+        if (!urls.length) {
+          const dead = new Error('VidHide: no se encontró stream HLS');
+          dead._deadStream = true;
+          throw dead;
+        }
+        markProviderOk('vidhide');
         // Token dura ~36h -> cache de 2 horas
         cache['vh_' + code] = { streamUrl: urls[0], altUrl: urls[1] || '', expiresAt: now + 2 * 3600 * 1000 };
         return urls[0];
       });
     }).catch(err => {
-      if (err && err._fileGone) throw err;
-      if (index + 1 < mirrors.length) return tryMirror(index + 1);
+      if (isNetworkTimeoutError(err)) {
+        sawNetTimeout = true;
+        markHostFailed(mirrorUrl);
+      }
+      if (err && (err._fileGone || err._deadStream)) throw err;
+      if (index + 1 < orderedMirrors.length) return tryMirror(index + 1);
+      if (sawNetTimeout) markProviderFailed('vidhide');
       throw err;
     });
   }
@@ -842,13 +967,21 @@ function serverSortScore(c) {
   return 5;
 }
 
+function isCamCandidate(c) {
+  return !!(typeof c === 'object' && isCamQualityTag(c && c.quality));
+}
+
 function sortServerCandidates(list) {
   return list.slice().sort((a, b) => {
     const resDiff = (isResolvableServer(a) ? 0 : 1) - (isResolvableServer(b) ? 0 : 1);
     if (resDiff) return resDiff;
-    const camA = (typeof a === 'object' && isCamQualityTag(a && a.quality)) ? 1 : 0;
-    const camB = (typeof b === 'object' && isCamQualityTag(b && b.quality)) ? 1 : 0;
-    return (camA - camB) || (serverSortScore(a) - serverSortScore(b));
+    const camA = isCamCandidate(a) ? 1 : 0;
+    const camB = isCamCandidate(b) ? 1 : 0;
+    if (camA !== camB) return camA - camB;
+    const coolA = isProviderCooled(a) ? 1 : 0;
+    const coolB = isProviderCooled(b) ? 1 : 0;
+    if (coolA !== coolB) return coolA - coolB;
+    return serverSortScore(a) - serverSortScore(b);
   });
 }
 
@@ -877,8 +1010,9 @@ function strictLangOrder(pref) {
  * Resolutor universal con cascada estricta de idioma (Latino -> Castellano -> Inglés Subtitulado) y calidad (HD -> CAM):
  * Devuelve un array de URLs funcionales [primaria, respaldo] ordenadas por salud y preferencia.
  */
-export function resolvePoseidonUrls(movieOrServers, preferredLang) {
+export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
   if (!movieOrServers) return Promise.reject(new Error('No hay contenido'));
+  const hedgeMs = (opts && typeof opts.hedgeMs === 'number') ? opts.hedgeMs : 2000;
 
   const rawSlug = typeof movieOrServers === 'object' ? (movieOrServers.slug || '') : '';
   const needsLiveFetch = typeof movieOrServers === 'object' && rawSlug &&
@@ -912,20 +1046,72 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang) {
         return Promise.reject(new Error('Sin servidores para ' + normLang));
       }
 
-      let p = Promise.reject(new Error('Sin servidor inicial'));
-      let primaryIndex = -1;
-      candidates.forEach((candidate, i) => {
-        p = p.catch(() => {
-          const dk = descriptorKey(candidate);
-          if (dk) triedKeys[dk] = true;
-          return resolveSingleDescriptor(candidate, timeoutMs).then(url => {
-            primaryIndex = i;
-            return url;
+      function runCandidate(i) {
+        const candidate = candidates[i];
+        const dk = descriptorKey(candidate);
+        if (dk) triedKeys[dk] = true;
+        return resolveSingleDescriptor(candidate, timeoutMs).then(url => ({ idx: i, url }));
+      }
+
+      function resolvePrimaryCandidate() {
+        const canHedge = hedgeMs > 0 && candidates.length >= 2 && isCamCandidate(candidates[0]) === isCamCandidate(candidates[1]);
+        if (!canHedge) {
+          let seq = Promise.reject(new Error('Sin servidor inicial'));
+          candidates.forEach((_, i) => {
+            seq = seq.catch(() => runCandidate(i));
+          });
+          return seq;
+        }
+
+        const pairPromise = new Promise((resolve, reject) => {
+          let settled = false;
+          let hedgeTimer = null;
+          let p1Started = false;
+          let failures = 0;
+
+          function finishOk(res) {
+            if (settled) return;
+            settled = true;
+            if (hedgeTimer) { clearTimeout(hedgeTimer); hedgeTimer = null; }
+            resolve(res);
+          }
+
+          function onPairFail(err) {
+            failures++;
+            if (failures >= 2 && !settled) {
+              settled = true;
+              if (hedgeTimer) { clearTimeout(hedgeTimer); hedgeTimer = null; }
+              reject(err || new Error('Sin servidor en par inicial'));
+            }
+          }
+
+          function launchSecond() {
+            if (settled || p1Started) return;
+            p1Started = true;
+            if (hedgeTimer) { clearTimeout(hedgeTimer); hedgeTimer = null; }
+            runCandidate(1).then(finishOk, onPairFail);
+          }
+
+          hedgeTimer = setTimeout(launchSecond, hedgeMs);
+
+          runCandidate(0).then(finishOk, err => {
+            if (settled) return;
+            if (!p1Started) launchSecond();
+            onPairFail(err);
           });
         });
-      });
 
-      return p.then(primaryUrl => {
+        if (candidates.length <= 2) return pairPromise;
+        let rest = pairPromise;
+        for (let i = 2; i < candidates.length; i++) {
+          ((idx) => { rest = rest.catch(() => runCandidate(idx)); })(i);
+        }
+        return rest;
+      }
+
+      return resolvePrimaryCandidate().then(winnerRes => {
+        const primaryIndex = winnerRes.idx;
+        const primaryUrl = winnerRes.url;
         if (typeof movieOrServers === 'object') {
           const winner = candidates[primaryIndex];
           movieOrServers._lastError = '';
@@ -937,25 +1123,43 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang) {
         const out = [primaryUrl];
         const packedAlt = altStreamMap[primaryUrl];
         if (packedAlt && out.indexOf(packedAlt) < 0) out.push(packedAlt);
-        if (!includeBackup) return out;
+        if (!includeBackup || out.length >= 2) return out;
 
-        // Respaldo: primero otro servidor del mismo audio; en español, el otro español; nunca mezclar inglés aquí.
-        const altCandidates = candidates.slice(primaryIndex + 1);
+        // Respaldo: primero otro servidor sano del mismo audio (nunca bajar HD -> CAM ni mezclar inglés aquí).
+        const winnerIsCam = isCamCandidate(candidates[primaryIndex]);
+        const sameTierOrOk = c => winnerIsCam || !isCamCandidate(c);
+        const altCandidates = candidates.slice(primaryIndex + 1).filter(c => {
+          const dk = descriptorKey(c);
+          return (!dk || !triedKeys[dk]) && !isProviderCooled(c) && sameTierOrOk(c);
+        });
         if (normLang === 'latino' || normLang === 'castellano') {
           const otherSpanish = normLang === 'latino' ? 'castellano' : 'latino';
-          const spList = collectLangBucket(sMap, otherSpanish).filter(isResolvableServer);
+          const spList = collectLangBucket(sMap, otherSpanish).filter(c => isResolvableServer(c) && !isProviderCooled(c) && sameTierOrOk(c));
           if (spList.length > 0) altCandidates.push(spList[0]);
         }
         if (!altCandidates.length) return out;
 
         let altP = Promise.reject(new Error('Sin alt'));
         altCandidates.forEach(cand => {
-          altP = altP.catch(() => resolveSingleDescriptor(cand, 4000));
+          altP = altP.catch(() => resolveSingleDescriptor(cand, 1500));
         });
-        return altP.then(altUrl => {
+        let capTimer = null;
+        const timeoutP = new Promise(resolve => {
+          capTimer = setTimeout(() => resolve(''), 1500);
+        });
+        return Promise.race([
+          altP.then(altUrl => {
+            if (capTimer) { clearTimeout(capTimer); capTimer = null; }
+            return altUrl;
+          }).catch(() => {
+            if (capTimer) { clearTimeout(capTimer); capTimer = null; }
+            return '';
+          }),
+          timeoutP
+        ]).then(altUrl => {
           if (altUrl && out.indexOf(altUrl) < 0 && out.length < 3) out.push(altUrl);
           return out;
-        }).catch(() => out);
+        });
       });
     }
 

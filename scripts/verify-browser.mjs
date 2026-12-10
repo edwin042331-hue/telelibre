@@ -164,14 +164,28 @@ async function main() {
     await new Promise(r => setTimeout(r, 800));
     console.log('PASS | Películas Edwin y barra de géneros | cards=' + poseidonReady.cards + ' pills=' + poseidonReady.pills);
 
-    // 2c. Verificar búsqueda en Películas Edwin ("breaking bad" -> Arriba devuelve foco a Buscar)
+    // 2c. Verificar búsqueda en vivo dentro del modal + Arriba/Atrás en Películas Edwin
+    await send('Runtime.evaluate', {
+      expression: `(function(){
+        var pill = document.querySelector('.poseidon-screen .genre-search');
+        if (pill && pill._onEnter) pill._onEnter();
+        var inp = document.querySelector('.edwin-native-input');
+        if (inp) {
+          inp.value = 'breaking bad';
+          inp.dispatchEvent(new Event('input'));
+        }
+      })()`
+    });
+    const liveModalCards = await waitFor(
+      () => evalJson(`JSON.stringify({ open: !!document.querySelector('.edwin-search-modal.open'), cards: document.querySelectorAll('.edwin-live-grid .card').length })`),
+      v => v && v.open && v.cards > 0,
+      7000,
+      300
+    );
+    if (!liveModalCards || !liveModalCards.open || !liveModalCards.cards) {
+      throw new Error('No aparecieron tarjetas en vivo dentro del buscador sin pulsar Atrás: ' + JSON.stringify(liveModalCards));
+    }
     const edwinSearchUp = await evalJson(`(function(){
-      var pill = document.querySelector('.poseidon-screen .genre-search');
-      if (!pill || !pill._onEnter) return JSON.stringify({ ok: false, reason: 'no pill' });
-      pill._onEnter();
-      var inp = document.querySelector('.edwin-native-input');
-      inp.value = 'breaking bad';
-      inp.dispatchEvent(new Event('input'));
       document.querySelector('.edwin-search-actions .btn.primary')._onEnter();
       var focusedBefore = document.querySelector('.focused');
       var inRow = !!(focusedBefore && focusedBefore.closest('.poseidon-screen .rows'));
@@ -189,6 +203,7 @@ async function main() {
       var searchTxt = (document.querySelector('.poseidon-screen .genre-search span') || {}).textContent || '';
       return JSON.stringify({
         ok: reachedBar && isSearchPill && stayPoseidon && searchTxt === 'Buscar',
+        liveCards: ${liveModalCards.cards},
         inRow: inRow,
         isSearchPill: isSearchPill,
         stayPoseidon: stayPoseidon,

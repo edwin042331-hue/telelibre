@@ -10,7 +10,10 @@ body {
 
 #app {
   position: absolute; top: 0; left: 0; width: 1920px; height: 1080px; overflow: hidden;
-  background: #0b0b10; -webkit-transform-origin: 0 0; transform-origin: 0 0;
+  background: #090a10;
+  background: -webkit-radial-gradient(top right, ellipse cover, #171929 0%, #090a10 62%);
+  background: radial-gradient(ellipse at top right, #171929 0%, #090a10 62%);
+  -webkit-transform-origin: 0 0; transform-origin: 0 0;
 }
 
 .icon { display: inline-block; width: 40px; height: 40px; vertical-align: middle; }
@@ -18,6 +21,7 @@ body {
 /* ---------- Menú lateral ---------- */
 .sidebar {
   position: absolute; top: 0; left: 0; bottom: 0; width: 120px; z-index: 20; padding-top: 50px;
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
   background: -webkit-linear-gradient(left, rgba(8, 8, 12, 0.98) 60%, rgba(8, 8, 12, 0));
   background: linear-gradient(to right, rgba(8, 8, 12, 0.98) 60%, rgba(8, 8, 12, 0));
   -webkit-transition: width 0.2s ease; transition: width 0.2s ease; overflow: hidden; white-space: nowrap;
@@ -103,13 +107,15 @@ body {
 .card.movie { width: 220px; }
 .tile, .poster {
   position: relative; overflow: hidden; border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   -webkit-transition: -webkit-transform 0.15s ease, box-shadow 0.15s ease; transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 .tile { width: 320px; height: 180px; }
 .poster { width: 220px; height: 330px; background: #1b1b24; }
 .card.focused .tile, .card.focused .poster {
   -webkit-transform: scale(1.09); transform: scale(1.09); z-index: 2;
-  box-shadow: 0 0 0 5px #fff, 0 22px 50px rgba(0, 0, 0, 0.82);
+  border-color: #fff;
+  box-shadow: 0 0 0 4px #fff, 0 24px 56px rgba(0, 0, 0, 0.85);
 }
 .tile img {
   position: absolute; top: 0; left: 0; right: 0; bottom: 0; margin: auto; max-width: 72%; max-height: 64%;
@@ -315,7 +321,7 @@ input.search-query.focused {
 .osd-title { font-size: 48px; font-weight: 800; max-width: 1100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .osd-res {
   display: inline-block; margin-left: 16px; padding: 4px 14px; border-radius: 8px; font-size: 20px; font-weight: 800;
-  letter-spacing: 0.6px; background: rgba(255, 255, 255, 0.16); border: 1px solid rgba(255, 255, 255, 0.24);
+  letter-spacing: 0.6px; background: rgba(255, 59, 92, 0.22); border: 1px solid rgba(255, 59, 92, 0.55);
   color: #fff; white-space: nowrap; -webkit-flex-shrink: 0; flex-shrink: 0;
 }
 .osd-sub { font-size: 26px; color: #c9c9d4; margin-top: 6px; }
@@ -333,10 +339,10 @@ input.search-query.focused {
 .timeline { white-space: nowrap; height: 50px; line-height: 50px; }
 .timeline span { display: inline-block; width: 150px; font-size: 26px; font-weight: 600; vertical-align: middle; }
 .t-dur { text-align: right; }
-.seek { position: relative; display: inline-block; vertical-align: middle; width: 1460px; height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.25); }
-.seek-buf { position: absolute; left: 0; top: 0; height: 100%; border-radius: 4px; background: rgba(255, 255, 255, 0.35); }
-.seek-fill { position: relative; z-index: 1; height: 100%; border-radius: 4px; background: #ff3b5c; }
-.seek-knob { position: absolute; z-index: 2; top: -10px; width: 28px; height: 28px; margin-left: -14px; border-radius: 50%; background: #fff; }
+.seek { position: relative; display: inline-block; vertical-align: middle; width: 1460px; height: 10px; border-radius: 5px; background: rgba(255, 255, 255, 0.25); }
+.seek-buf { position: absolute; left: 0; top: 0; height: 100%; border-radius: 5px; background: rgba(255, 255, 255, 0.35); }
+.seek-fill { position: relative; z-index: 1; height: 100%; border-radius: 5px; background: #ff3b5c; }
+.seek-knob { position: absolute; z-index: 2; top: -9px; width: 28px; height: 28px; margin-left: -14px; border-radius: 50%; background: #fff; box-shadow: 0 0 14px rgba(255, 255, 255, 0.8); }
 .seeking .seek { height: 12px; }
 .live-bar { font-size: 30px; font-weight: 700; color: #ff3b5c; height: 50px; line-height: 50px; }
 .osd-hints { margin-top: 10px; font-size: 24px; color: #c9c9d4; }
@@ -595,6 +601,19 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
 .theme-light .ep-thumb { background: #d6d9e2; }
 .theme-light .ep.focused .ep-meta, .theme-light .ep.focused .ep-desc { color: #c9ccd6; }
 
+/* ---------- Píldora "Omitir intro" / "Siguiente episodio" estilo Netflix ---------- */
+.skip-pill {
+  position: absolute; right: 80px; bottom: 168px; min-width: 340px; max-width: 580px;
+  padding: 20px 30px; border-radius: 16px; display: none; pointer-events: auto; cursor: pointer;
+  background: rgba(14, 14, 22, 0.94); border: 3px solid #fff;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.78);
+}
+.player.skip-on .skip-pill { display: block; }
+.player.next-on .skip-pill, .player.error .skip-pill, .player.paused .skip-pill { display: none; }
+.skip-title { font-size: 30px; font-weight: 800; color: #fff; letter-spacing: 0.2px; }
+.skip-sub { margin-top: 4px; font-size: 22px; font-weight: 600; color: #ff8197; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.skip-hint { margin-top: 8px; font-size: 19px; color: #b8bac6; }
+
 /* ---------- Siguiente episodio ---------- */
 .next-up {
   position: absolute; right: 80px; bottom: 120px; width: 620px; padding: 34px 40px; border-radius: 18px;
@@ -820,7 +839,7 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
   border-color: #15161d !important;
 }
 
-/* Modal de búsqueda en Películas Edwin */
+/* Modal de búsqueda en vivo de 2 columnas en Películas Edwin */
 .edwin-search-modal {
   display: none;
   position: fixed;
@@ -840,18 +859,73 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
   display: flex;
 }
 .edwin-search-card {
-  width: 1000px;
+  width: 1640px;
+  height: 860px;
   background: #15161d;
   border-radius: 24px;
-  padding: 40px;
+  padding: 34px 38px;
   box-shadow: 0 20px 80px rgba(0, 0, 0, 0.8);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  text-align: center;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  display: -webkit-flex;
+  display: flex;
+  text-align: left;
+}
+.edwin-search-left {
+  width: 650px;
+  -webkit-flex-shrink: 0;
+  flex-shrink: 0;
+  padding-right: 34px;
+  border-right: 1px solid rgba(255, 255, 255, 0.1);
+}
+.edwin-search-right {
+  -webkit-flex: 1;
+  flex: 1;
+  height: 100%;
+  overflow: hidden;
+  padding-left: 34px;
+}
+.edwin-live-grid {
+  padding: 12px 10px 120px 10px;
+}
+.edwin-live-grid .card {
+  margin: 0 22px 30px 0;
 }
 .edwin-search-title {
-  font-size: 38px;
+  font-size: 36px;
   font-weight: 800;
-  margin-bottom: 18px;
+  margin-bottom: 14px;
+}
+.edwin-search-voice-btn {
+  margin: 0 0 12px;
+  width: 100%;
+  text-align: center;
+}
+.edwin-search-left .search-query {
+  margin: 12px 0;
+  height: 68px;
+  line-height: 68px;
+  font-size: 30px;
+}
+.edwin-search-left .search-status {
+  padding-left: 4px;
+  font-size: 24px;
+  height: 46px;
+  line-height: 46px;
+  margin-bottom: 6px;
+}
+.edwin-search-left .key {
+  width: 74px;
+  height: 60px;
+  line-height: 60px;
+  font-size: 28px;
+  margin: 0 8px 8px 0;
+}
+.edwin-search-left .key.wide {
+  width: 156px;
+  font-size: 21px;
+}
+.edwin-search-actions {
+  margin-top: 4px;
 }
 .theme-light .edwin-search-modal {
   background: rgba(238, 241, 246, 0.9);
@@ -860,6 +934,9 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
   background: #fff;
   border-color: rgba(0, 0, 0, 0.1);
   box-shadow: 0 20px 80px rgba(20, 24, 40, 0.25);
+}
+.theme-light .edwin-search-left {
+  border-right-color: rgba(21, 22, 29, 0.12);
 }
 
 /* ---------- Continuar viendo estilo Netflix ---------- */
@@ -875,6 +952,7 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
 .card.is-continue .card-meta { color: #ff6b7a; font-weight: 600; }
 
 /* ---------- Modo liviano para Samsung Tizen y LG webOS ---------- */
+.platform-tizen #app, .platform-webos #app { background: #0b0b10; }
 .platform-tizen .hero-bg, .platform-tizen .detail-bg,
 .platform-webos .hero-bg, .platform-webos .detail-bg {
   -webkit-filter: none; filter: none; opacity: 0.22;

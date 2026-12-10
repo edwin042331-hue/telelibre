@@ -189,17 +189,75 @@ function markWatched(key) {
 
 let lastAt = 0;
 
+function isEarlierOrSameEpisode(a, b) {
+  if (!a || !b) return false;
+  const sa = Number(a.season) || 0;
+  const na = Number(a.number) || 0;
+  const sb = Number(b.season) || 0;
+  const nb = Number(b.number) || 0;
+  if (!sa || !na || !sb || !nb) return false;
+  return sa < sb || (sa === sb && na <= nb);
+}
+
 export function saveProgress(item, t, d) {
   if (!d || t < 10) return;
-  // Vista casi completa: sale de "Continuar viendo" (y un episodio queda marcado como visto).
+  // Vista casi completa: sale de "Continuar viendo" (y un episodio queda marcado como visto, limpiando episodios viejos de la serie).
   if (t > d * 0.95) {
     delete state.progress[item.key];
-    if (item.type === 'episode') markWatched(item.key);
+    if (item.type === 'episode') {
+      markWatched(item.key);
+      if (item.seriesKey) {
+        Object.keys(state.progress).forEach(k => {
+          const p = state.progress[k];
+          if (p && p.item && p.item.seriesKey === item.seriesKey &&
+            (k === item.key || isEarlierOrSameEpisode(p.item, item) || isWatched(k))) {
+            delete state.progress[k];
+          }
+        });
+      }
+    }
   } else {
+    if (item.type === 'episode' && item.seriesKey) {
+      Object.keys(state.progress).forEach(k => {
+        const p = state.progress[k];
+        if (k !== item.key && p && p.item && p.item.seriesKey === item.seriesKey) {
+          delete state.progress[k];
+        }
+      });
+    }
     // Siempre creciente: dos guardados en el mismo milisegundo no deben empatar al ordenar.
     lastAt = Math.max(Date.now(), lastAt + 1);
     const lang = (item && (item._actualLang || item._preferredLang)) || '';
-    state.progress[item.key] = { item: snapshot(item), t: Math.floor(t), d: Math.floor(d), lang: lang, at: lastAt };
+    state.progress[item.key] = { item: snapshot(item), t: Math.floor(t), d: Math.floor(d), lang: lang, readyNext: false, at: lastAt };
+  }
+  const keys = Object.keys(state.progress).sort((a, b) => state.progress[b].at - state.progress[a].at);
+  keys.slice(MAX_PROGRESS).forEach(k => { delete state.progress[k]; });
+  save(userKey('progress'), state.progress);
+}
+
+export function advanceSeriesProgress(watchedEp, nextEp) {
+  if (watchedEp && watchedEp.type === 'episode') {
+    markWatched(watchedEp.key);
+    if (watchedEp.seriesKey) {
+      Object.keys(state.progress).forEach(k => {
+        const p = state.progress[k];
+        if (p && p.item && p.item.seriesKey === watchedEp.seriesKey) {
+          delete state.progress[k];
+        }
+      });
+    }
+  }
+  if (nextEp && nextEp.type === 'episode' && !isWatched(nextEp.key)) {
+    lastAt = Math.max(Date.now(), lastAt + 1);
+    const lang = (watchedEp && (watchedEp._actualLang || watchedEp._preferredLang)) || '';
+    state.progress[nextEp.key] = {
+      item: snapshot(nextEp),
+      t: 0,
+      d: nextEp.runtime || 2700,
+      lang: lang,
+      readyNext: true,
+      at: lastAt
+    };
   }
   const keys = Object.keys(state.progress).sort((a, b) => state.progress[b].at - state.progress[a].at);
   keys.slice(MAX_PROGRESS).forEach(k => { delete state.progress[k]; });
@@ -215,11 +273,12 @@ export function clearProgress(key) {
   save(userKey('progress'), state.progress);
 }
 
-// Una entrada por serie (su episodio más reciente), no un episodio por fila.
+// Una entrada por serie (su episodio más reciente no terminado), nunca episodios ya vistos.
 export function continueWatching() {
   const seenSeries = {};
   return Object.keys(state.progress)
     .map(k => state.progress[k])
+    .filter(p => p && p.item && !(p.item.type === 'episode' && isWatched(p.item.key)))
     .sort((a, b) => b.at - a.at)
     .map(p => p.item)
     .filter(item => {
@@ -230,10 +289,10 @@ export function continueWatching() {
     });
 }
 
-// Último episodio con progreso de una serie (para el botón "Continuar T1:E5").
+// Último episodio con progreso no visto de una serie (para el botón "Continuar T1:E5").
 export function lastEpisodeOf(seriesKey) {
   const list = Object.keys(state.progress).map(k => state.progress[k])
-    .filter(p => p.item.type === 'episode' && p.item.seriesKey === seriesKey)
+    .filter(p => p && p.item && p.item.type === 'episode' && p.item.seriesKey === seriesKey && !isWatched(p.item.key))
     .sort((a, b) => b.at - a.at);
   return list[0] || null;
 }
