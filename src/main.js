@@ -96,7 +96,6 @@ let sourcesTotal = 1;
 root.appendChild(sidebar.el);
 root.appendChild(screensEl);
 root.appendChild(loadingEl);
-root.appendChild(toastEl);
 
 const player = createPlayer(app);
 // El video va fuera del contenedor escalado: algunos TV dibujan el video en un plano aparte y no toleran transformaciones.
@@ -105,11 +104,14 @@ document.body.appendChild(player.el);
 const menu = createMenu();
 document.body.appendChild(menu.el);
 app.menu = menu;
+// Los avisos también: dentro de #app quedaban tapados por el video y nunca se veían mientras se reproducía algo.
+const toastLayer = h('div', { class: 'toast-layer' }, toastEl);
+document.body.appendChild(toastLayer);
 
 // Diseño fijo 1920x1080 escalado a la pantalla (en la TV la escala es 1).
 function fit() {
   const s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
-  [root, player.ui, menu.ui].forEach(el => {
+  [root, player.ui, menu.ui, toastLayer].forEach(el => {
     el.style.transform = 'scale(' + s + ')';
     el.style.left = Math.round((window.innerWidth - 1920 * s) / 2) + 'px';
     el.style.top = Math.round((window.innerHeight - 1080 * s) / 2) + 'px';
@@ -442,9 +444,9 @@ app.playMovie = function (movie, list, index, resolved, startAt, preferredLang) 
   }
   // Películas de la API de Pluto o listas VOD de Pluto: la URL lleva la sesión actual (con fallback directo si falla boot).
   if (movie.path) {
-    episodeUrl(movie).then(url => {
+    plutoUrl(movie).then(url => {
       if (myReq !== playReqToken) return;
-      player.playMovie(movie, { urls: [url], subtitles: [], duration: movie.runtime || 0 }, startAt);
+      player.playMovie(movie, { urls: [url], subtitles: [], duration: movie.runtime || 0 }, startAt, { renew: plutoRenew(movie) });
     }, () => {
       if (myReq !== playReqToken) return;
       if (movie.urls && movie.urls.length) {
@@ -463,6 +465,16 @@ app.playMovie = function (movie, list, index, resolved, startAt, preferredLang) 
     if (myReq === playReqToken) app.toast('Internet Archive no respondió, intenta de nuevo');
   });
 };
+
+// La sesión de Pluto a veces vence antes de lo que dice: si falla, se pide otra antes de darse por vencido.
+function plutoUrl(media) {
+  return episodeUrl(media).catch(() => episodeUrl(media, true));
+}
+
+// Enlace nuevo a mitad de la reproducción (el reproductor sigue en el mismo segundo).
+function plutoRenew(media) {
+  return () => episodeUrl(media, true).then(url => [url]);
+}
 
 // Episodio de Pluto o Poseidon: al terminar sigue el próximo de la lista.
 app.syncPlayerEpisodes = function (seriesObj, flatList, prefLang) {
@@ -513,9 +525,10 @@ app.playEpisode = function (ep, list, index, startAt, preferredLang, opts) {
     });
     return;
   }
-  episodeUrl(ep).then(url => {
+  plutoUrl(ep).then(url => {
     if (myReq !== playReqToken) return;
     player.playMovie(ep, { urls: [url], subtitles: [], duration: ep.runtime }, startAt || 0, {
+      renew: plutoRenew(ep),
       next: next ? () => app.playEpisode(next, list, index + 1, 0) : null,
       nextLabel: next ? ('T' + next.season + ':E' + next.number + '  ·  ' + next.title) : '',
       markFinished,
@@ -1431,6 +1444,7 @@ function typingScreen() {
 window.__telelibreKey = runAction;
 window.__telelibreHidden = () => player.onHidden();
 window.__telelibreResume = () => {
+  if (player.isOpen()) player.onShown();
   if (!started || player.isOpen()) return;
   if (Date.now() - lastLiveSyncAt > 15 * 60 * 1000) {
     syncPoseidonLiveFeed(false);
@@ -1481,6 +1495,7 @@ document.addEventListener('visibilitychange', () => {
     player.onHidden();
     return;
   }
+  if (player.isOpen()) player.onShown();
   if (!started || player.isOpen()) return;
   if (Date.now() - lastLiveSyncAt > 15 * 60 * 1000) {
     syncPoseidonLiveFeed(false);

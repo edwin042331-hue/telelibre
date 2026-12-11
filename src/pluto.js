@@ -293,6 +293,8 @@ export function loadSeasons(series) {
 }
 
 // URL de reproducción de un episodio (HLS con AES-128 estándar; incluye los anuncios de Pluto).
-export function episodeUrl(episode) {
+// fresh: pide una sesión nueva aunque la guardada parezca vigente (el enlace venció a mitad de la película).
+export function episodeUrl(episode, fresh) {
+  if (fresh) session = null;
   return plutoSession().then(s => s.stitcher + '/v2' + episode.path + '?' + s.params + '&jwt=' + s.token + '&masterJWTPassthrough=true');
 }

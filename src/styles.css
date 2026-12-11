@@ -281,6 +281,10 @@ input.search-query.focused {
   box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6); opacity: 0; -webkit-transition: opacity 0.25s; transition: opacity 0.25s;
 }
 .toast.show { opacity: 1; }
+.toast-layer {
+  position: absolute; top: 0; left: 0; width: 1920px; height: 1080px; z-index: 150; pointer-events: none; color: #f2f2f5;
+  -webkit-transform-origin: 0 0; transform-origin: 0 0;
+}
 
 .spinner {
   width: 90px; height: 90px; border-radius: 50%; border: 8px solid rgba(255, 255, 255, 0.15); border-top-color: #ff3b5c;
@@ -300,6 +304,8 @@ input.search-query.focused {
 }
 .player-ui .spinner { position: absolute; top: 495px; left: 915px; display: none; }
 .player.loading .player-ui .spinner { display: block; }
+.load-info { position: absolute; top: 620px; left: 0; width: 100%; text-align: center; font-size: 30px; font-weight: 600; color: #fff; text-shadow: 0 2px 12px rgba(0, 0, 0, 0.95); display: none; }
+.player.loading .load-info { display: block; }
 .state-icon { position: absolute; top: 470px; left: 890px; width: 140px; height: 140px; display: none; color: rgba(255, 255, 255, 0.9); }
 .state-icon .icon { width: 140px; height: 140px; }
 .player.paused .state-icon { display: block; }

@@ -20,3 +20,25 @@ export function getText(url, timeoutMs) {
     xhr.send();
   });
 }
+
+// ¿Hay internet? Se pregunta a dos sitios que no tienen que ver con el video: basta con que uno conteste.
+const PING = ['https://edwin042331-hue.github.io/telelibre/version.json', 'https://connectivitycheck.gstatic.com/generate_204'];
+
+export function isOnline(timeoutMs) {
+  if (typeof XMLHttpRequest === 'undefined') return Promise.resolve(true);
+  return new Promise(resolve => {
+    let left = PING.length;
+    function answer(ok) {
+      if (ok) resolve(true);
+      else if (--left === 0) resolve(false);
+    }
+    PING.forEach(url => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('GET', url + '?t=' + Date.now(), true);
+      xhr.timeout = timeoutMs || 6000;
+      xhr.onload = () => answer(true);
+      xhr.onerror = xhr.ontimeout = () => answer(false);
+      try { xhr.send(); } catch (e) { answer(false); }
+    });
+  });
+}

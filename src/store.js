@@ -109,7 +109,7 @@ export function removeProfile(id) {
   if (profiles.list.length < 2) return false;
   profiles.list = profiles.list.filter(p => p.id !== id);
   saveProfiles();
-  USER_DATA.forEach(name => remove('u:' + id + ':' + name));
+  USER_DATA.concat('beat').forEach(name => remove('u:' + id + ':' + name));
   if (profiles.active === id) useProfile(profiles.list[0].id);
   return true;
 }
@@ -133,10 +133,18 @@ export const state = {
 if (!Array.isArray(state.settings.custom)) state.settings.custom = [];
 if (!Array.isArray(state.settings.customVod)) state.settings.customVod = [];
 
+// El último segundo anotado mientras se veía (ver saveHeartbeat): vale si la TV se apagó antes del guardado completo.
+function withBeat(id, progress) {
+  const beat = load('u:' + id + ':beat', null);
+  const p = beat && progress && progress[beat.k];
+  if (p && beat.at > p.at) { p.t = beat.t; p.d = beat.d; p.at = beat.at; p.readyNext = false; }
+  return progress;
+}
+
 function loadUserState() {
   state.favorites = load(userKey('favorites'), []);
   state.recents = load(userKey('recents'), []);
-  state.progress = load(userKey('progress'), {});
+  state.progress = withBeat(profiles.active, load(userKey('progress'), {}));
   state.watched = load(userKey('watched'), {});
 }
 loadUserState();
@@ -233,6 +241,25 @@ export function saveProgress(item, t, d) {
   const keys = Object.keys(state.progress).sort((a, b) => state.progress[b].at - state.progress[a].at);
   keys.slice(MAX_PROGRESS).forEach(k => { delete state.progress[k]; });
   save(userKey('progress'), state.progress);
+}
+
+// Mientras se ve algo solo se anota el segundo, en una llave chiquita. Escribir las 50 fichas completas (cientos de KB)
+// cada cinco segundos le quitaba tiempo a las TVs lentas justo cuando están decodificando video.
+export function saveHeartbeat(item, t, d) {
+  if (!d || t < 10) return;
+  const p = state.progress[item.key];
+  if (t > d * 0.95) {
+    // Ya se marcó como vista: no hay nada nuevo que anotar hasta que termine.
+    if (p || (item.type === 'episode' && !isWatched(item.key))) saveProgress(item, t, d);
+    return;
+  }
+  if (!p) { saveProgress(item, t, d); return; }
+  lastAt = Math.max(Date.now(), lastAt + 1);
+  p.t = Math.floor(t);
+  p.d = Math.floor(d);
+  p.at = lastAt;
+  p.readyNext = false;
+  save(userKey('beat'), { k: item.key, t: p.t, d: p.d, at: p.at });
 }
 
 export function advanceSeriesProgress(watchedEp, nextEp) {

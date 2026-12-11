@@ -2,19 +2,23 @@
 import { h, clear } from './dom.js';
 import { icon } from './icons.js';
 import { isTV, isLiteTV } from '../platform.js';
-import { pushRecent, saveProgress, toggleFavorite, isFavorite, isWatched, state, saveSettings } from '../store.js';
+import { pushRecent, saveProgress, saveHeartbeat, toggleFavorite, isFavorite, isWatched, state, saveSettings, load, save } from '../store.js';
 import { formatTime, formatClock, formatDuration, formatAudioLabel, itemTags } from './format.js';
 import { recordPlayback, isDead, learnFrom } from '../smart.js';
 import { nowNext } from '../epg.js';
 import { refreshPoseidonUrls, isResolvableServer, reportStreamStall } from '../resolvers.js';
-import { attemptsFor, buildHlsConfig, capLevelForSaver, createAbrController, computeSkipPrompt } from '../player-attempts.js';
+import { attemptsFor, buildHlsConfig, createQualityGovernor, computeSkipPrompt } from '../player-attempts.js';
+import { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch } from '../playback-guard.js';
 import { inspectMediaStatus } from '../engine.js';
+import { recordError } from '../diag.js';
+import { isOnline } from '../net.js';
 
 export { attemptsFor };
 
-const LIVE_TIMEOUT = 18000;
-const MOVIE_TIMEOUT = 25000;
 const OSD_HIDE = 5000;
+const SUPERVISE_EVERY = 500;
+// Con la TV apagada más de esto, el enlace de la película probablemente venció: al darle OK se vuelve a pedir.
+const STALE_AFTER = 20 * 60 * 1000;
 const SAVE_EVERY = 5000;
 
 let hlsModule = null;
@@ -31,6 +35,7 @@ function loadHls() {
 export function createPlayer(app) {
   const video = h('video', { class: 'video', preload: 'auto' });
   const spinner = h('div', { class: 'spinner' });
+  const loadInfo = h('div', { class: 'load-info' });
   const errorBox = h('div', { class: 'player-error' });
   const stateIcon = h('div', { class: 'state-icon' });
   const logo = h('img', { class: 'osd-logo', alt: '' });
@@ -78,7 +83,7 @@ export function createPlayer(app) {
   ]);
   // Número de canal que se está marcando ("Canal 2_").
   const numBox = h('div', { class: 'num-box' });
-  const ui = h('div', { class: 'player-ui' }, [spinner, stateIcon, errorBox, osd, skipPill, nextUp, chList, epListEl, numBox]);
+  const ui = h('div', { class: 'player-ui' }, [spinner, loadInfo, stateIcon, errorBox, osd, skipPill, nextUp, chList, epListEl, numBox]);
   const el = h('div', { class: 'player' }, [video, ui]);
 
   let open = false;
@@ -90,11 +95,6 @@ export function createPlayer(app) {
   let attempt = 0;
   let token = 0;
   let hls = null;
-  let watchdog = null;
-  let stallTimer = null;
-  let stallSoftRetried = false;
-  let networkRetried = false;
-  let lastProgressTime = -1;
   let osdTimer = null;
   let lastSave = 0;
   let startAt = 0;
@@ -104,8 +104,6 @@ export function createPlayer(app) {
   let attemptPlayed = false;
   let subtitlesOn = true;
   let activeHeight = 0;
-  let mediaRecoveries = 0;
-  let lastTickAt = 0;
   let introDismissed = false;
   let nextDismissed = false;
   let introShownSec = 0;
@@ -117,7 +115,53 @@ export function createPlayer(app) {
   let epSeasons = [];
   let epSeasonIdx = 0;
   let epSelIdx = 0;
-  const abr = createAbrController();
+  // ---- Vigilancia de la reproducción (ver playback-guard.js) ----
+  const governor = createQualityGovernor();
+  const stallWatch = createStallWatch();
+  const cutCounter = createCutCounter();
+  const jumpGuard = createJumpGuard();
+  const syncWatch = createSyncWatch();
+  let superviseTimer = null;
+  // Tras un corte se acumula video antes de seguir: { goal (s), at, cuts }.
+  let hold = null;
+  let loadingFrags = {};
+  let flowCount = 0;
+  let fragsLoaded = 0;
+  let lastMoveT = -1;
+  let lastMoveAt = 0;
+  let lastSeekAt = 0;
+  // A dónde se pidió ir la última vez (control, retomar): llegar ahí no es un salto solo.
+  let lastSeekTarget = -1;
+  let quietPauseUntil = 0;
+  let playTries = 0;
+  let skipShownAt = 0;
+  let zapTimer = null;
+  let lastTickAt = 0;
+  let stuckStep = 0;
+  let mediaRecoveries = 0;
+  let lastRecoveryAt = 0;
+  let netRetries = 0;
+  let netTimer = null;
+  let checkingNet = false;
+  let resumeTries = 0;
+  // Última posición buena: desde ahí se retoma si hay que cambiar de servidor o recargar.
+  let resumeTarget = 0;
+  let renewFn = null;
+  let renewals = 0;
+  let lastRenewAt = 0;
+  let liveRounds = 0;
+  let liveCounted = false;
+  let lastNetToastAt = 0;
+  let lastFullSave = 0;
+  let hiddenAt = 0;
+  let hiddenPlaying = false;
+  let stale = false;
+  let pausedAt = 0;
+  let lastResyncAt = 0;
+  let framePending = false;
+  let lastFrame = null;
+  let lastQuality = null;
+  let frameChecks = 0;
   // Momento en que empezó a verse el contenido actual (para aprender gustos por tiempo visto).
   let watchedSince = 0;
 
@@ -143,23 +187,79 @@ export function createPlayer(app) {
     try {
       const b = video.buffered;
       const t = video.currentTime || 0;
-      if (!b || !b.length) return 0;
-      for (let i = 0; i < b.length; i++) {
+      for (let i = 0; b && i < b.length; i++) {
         if (t >= b.start(i) - 0.5 && t <= b.end(i)) return Math.max(0, b.end(i) - t);
       }
-      return Math.max(0, b.end(b.length - 1) - t);
-    } catch (e) {
-      return 0;
+    } catch (e) { /* la TV no informa el búfer */ }
+    // En un hueco no hay nada listo para reproducir, aunque más adelante sí haya video.
+    return 0;
+  }
+
+  // Hay video más adelante pero falta un pedazo justo aquí: eso lo resuelve hls.js (lo pide otra vez o lo brinca), y solo
+  // lo hace con el video andando. Si se esperara en pausa no terminaría nunca.
+  function holeAhead() {
+    try {
+      const b = video.buffered;
+      const t = video.currentTime || 0;
+      for (let i = 0; b && i < b.length; i++) if (b.start(i) > t + 0.5 && b.start(i) < t + 60) return true;
+    } catch (e) { /* la TV no informa el búfer */ }
+    return false;
+  }
+
+  // Un número que cambia mientras sigan llegando datos: bytes del trozo en curso, búfer que crece, avisos del navegador.
+  function dataSignal() {
+    let n = flowCount;
+    for (const k in loadingFrags) {
+      const stats = loadingFrags[k] && loadingFrags[k].stats;
+      if (stats) n += stats.loaded || 0;
     }
+    try { const b = video.buffered; if (b && b.length) n += Math.round(b.end(b.length - 1) * 10); } catch (e) { /* sin búfer */ }
+    return n;
+  }
+
+  function setLoadInfo(text) {
+    if (loadInfo.textContent !== text) loadInfo.textContent = text;
+  }
+
+  // Se avisa antes de mover la película a propósito, para que el vigilante no lo confunda con un salto solo.
+  function expectSeek() {
+    lastSeekAt = Date.now();
+    jumpGuard.allow(lastSeekAt, 4000);
+  }
+
+  function seekTo(t) {
+    expectSeek();
+    lastSeekTarget = t;
+    startAt = 0;
+    stallWatch.end();
+    try { video.currentTime = t; resumeTarget = t; } catch (e) { /* stream sin seek */ }
+  }
+
+  // El techo de calidad se aplica a lo que falta por descargar; lo que ya está en el búfer no se toca.
+  function applyCap() {
+    if (hls && hls.autoLevelCapping !== governor.cap()) hls.autoLevelCapping = governor.cap();
   }
 
   function applyQualityModeToHls(hlsInst) {
     if (!hlsInst) return;
-    const q = (state.settings && state.settings.qualityMode) || 'auto';
-    const cap = abr.reset(q, hlsInst.levels);
-    hlsInst.autoLevelCapping = cap;
-    hlsInst.nextLevel = -1;
-    if (cap >= 0 && hlsInst.currentLevel > cap) hlsInst.nextLoadLevel = cap;
+    const dpr = window.devicePixelRatio || 1;
+    governor.reset((state.settings && state.settings.qualityMode) || 'auto', hlsInst.levels, {
+      width: Math.round(window.innerWidth * dpr),
+      height: Math.round(window.innerHeight * dpr)
+    });
+    applyCap();
+  }
+
+  // Ancho de banda que aguantó esta TV: la próxima película arranca directo en la calidad correcta.
+  function rememberBandwidth() {
+    if (!hls || !attemptPlayed || fragsLoaded < 3) return;
+    const bw = Math.round(hls.bandwidthEstimate || 0);
+    if (bw > 0) save('net', { bw, at: Date.now() });
+  }
+
+  function knownBandwidth() {
+    const net = load('net', null);
+    return net && net.bw > 0 && Date.now() - net.at < 24 * 3600 * 1000 ? net.bw : 0;
   }
 
   function learn() {
@@ -188,6 +288,7 @@ export function createPlayer(app) {
       if (activeSkipKind) hideSkipPill();
       return;
     }
+    if (activeSkipKind !== prompt.kind) skipShownAt = Date.now();
     activeSkipKind = prompt.kind;
     const key = prompt.kind + '|' + (prompt.kind === 'credits' ? nextLabel : '85');
     if (lastSkipRender !== key) {
@@ -210,7 +311,7 @@ export function createPlayer(app) {
     const d = duration();
     const t = video.currentTime || 0;
     const target = d > 30 ? Math.min(d - 20, t + 85) : t + 85;
-    try { video.currentTime = Math.max(t, target); } catch (e) {}
+    seekTo(Math.max(t, target));
     introDismissed = true;
     hideSkipPill();
     persist();
@@ -303,9 +404,14 @@ export function createPlayer(app) {
 
   function clearTimers() {
     lastTickAt = 0;
-    clearTimeout(watchdog);
-    clearTimeout(stallTimer);
-    stallTimer = null;
+    clearTimeout(netTimer);
+    netTimer = null;
+    clearTimeout(zapTimer);
+    zapTimer = null;
+    checkingNet = false;
+    hold = null;
+    stallWatch.end();
+    setLoadInfo('');
     clearTimeout(seekTimer);
     seekTarget = null;
     seekDelta.textContent = '';
@@ -315,7 +421,10 @@ export function createPlayer(app) {
 
   function teardown() {
     clearTimers();
+    rememberBandwidth();
+    loadingFrags = {};
     if (hls) { try { hls.destroy(); } catch (e) { /* ya destruido */ } hls = null; }
+    quietPauseUntil = Date.now() + 400;
     try { video.pause(); } catch (e) { /* sin video */ }
     video.removeAttribute('src');
     while (video.firstChild) video.removeChild(video.firstChild);
@@ -353,7 +462,7 @@ export function createPlayer(app) {
 
   function switchServer() {
     if (mode !== 'movie' || !item) return;
-    if (isFinite(video.currentTime) && video.currentTime > 0) startAt = Math.max(startAt, video.currentTime);
+    markResume();
     const curUrl = attempts[attempt] && attempts[attempt].url;
     if (curUrl) reportStreamStall(curUrl);
     let nextOther = -1;
@@ -371,12 +480,44 @@ export function createPlayer(app) {
     fail();
   }
 
+  // Deja apuntado desde dónde retomar: un par de segundos antes de la última posición buena, nunca más adelante.
+  function markResume() {
+    if (mode !== 'movie') return;
+    startAt = attemptPlayed && resumeTarget > 3 ? resumeTarget - 2 : resumeTarget;
+  }
+
+  // Pide el enlace otra vez (los de Pluto vencen) y sigue en el mismo segundo. false = ya se intentó bastante.
+  function renew() {
+    if (Date.now() - lastRenewAt > 180000) renewals = 0;
+    const same = item._urls || [];
+    if (renewals >= (renewFn ? 2 : 1) || (!renewFn && !same.length)) return false;
+    renewals++;
+    lastRenewAt = Date.now();
+    recovering = true;
+    const my = ++token;
+    teardown();
+    setState('loading');
+    (renewFn ? renewFn() : Promise.resolve(same)).then(urls => {
+      if (my !== token || !open) return;
+      recovering = false;
+      item._urls = urls;
+      attempts = buildAttempts(urls);
+      attempt = 0;
+      if (attempts.length) startAttempt(); else showTerminalError();
+    }, () => {
+      if (my !== token || !open) return;
+      recovering = false;
+      showTerminalError();
+    });
+    return true;
+  }
+
   function fail() {
     if (recovering) return;
+    // Se cayó a segundos del final: ya terminó (no volver a empezar por los créditos).
+    if (mode === 'movie' && attemptPlayed && duration() > 120 && duration() - resumeTarget < 6) { onEnded(); return; }
     // Un respaldo de URL también debe retomar donde iba la película.
-    if (mode === 'movie' && isFinite(video.currentTime) && video.currentTime > 0) {
-      startAt = Math.max(startAt, video.currentTime);
-    }
+    markResume();
     if (attempt + 1 < attempts.length) { attempt++; startAttempt(); return; }
     if (mode === 'movie' && item && item.src === 'poseidon' && (item.slug || item.name) && !recoveryTried) {
       recoveryTried = true;
@@ -404,10 +545,14 @@ export function createPlayer(app) {
       });
       return;
     }
+    if (mode === 'movie' && item && item.src !== 'poseidon' && renew()) return;
+    // Un canal que venía funcionando merece otra vuelta por sus direcciones antes de darlo por caído.
+    if (mode === 'live' && hasPlayed && liveRounds < 1) { liveRounds++; attempt = 0; startAttempt(); return; }
     showTerminalError();
   }
 
   function safePlay() {
+    if (el.classList.contains('paused')) return;
     try {
       const p = video.play();
       if (p && p.catch) p.catch(() => { /* AbortError al cambiar o cerrar video */ });
@@ -417,19 +562,27 @@ export function createPlayer(app) {
   function startAttempt() {
     teardown();
     attemptPlayed = false;
-    stallSoftRetried = false;
-    networkRetried = false;
-    lastProgressTime = -1;
     activeHeight = 0;
     mediaRecoveries = 0;
-    lastTickAt = 0;
+    netRetries = 0;
+    resumeTries = 0;
+    playTries = 0;
+    flowCount = 0;
+    fragsLoaded = 0;
+    lastMoveT = -1;
+    lastMoveAt = Date.now();
+    stuckStep = 0;
+    framePending = false;
+    lastFrame = null;
+    lastQuality = null;
+    stale = false;
+    if (mode === 'movie') resumeTarget = startAt;
+    expectSeek();
     const my = ++token;
     const a = attempts[attempt];
     setState('loading');
-    const timeout = (attempt + 1 < attempts.length)
-      ? (mode === 'live' ? 9000 : 14000)
-      : (mode === 'movie' ? MOVIE_TIMEOUT : LIVE_TIMEOUT);
-    watchdog = setTimeout(() => { if (my === token) fail(); }, timeout);
+    // Cuánto esperar lo decide el vigilante mirando si llegan datos, no un reloj fijo.
+    stallWatch.begin(Date.now(), dataSignal());
 
     if (mode === 'movie' && item._subtitles && item._subtitles.length) {
       // crossorigin solo con subtítulos: muchos streams en vivo no envían CORS y fallarían con él.
@@ -452,24 +605,33 @@ export function createPlayer(app) {
       const hlsConfig = buildHlsConfig({
         mode,
         qualityMode: (state.settings && state.settings.qualityMode) || 'auto',
-        isLiteTV
+        isLiteTV,
+        startAt: mode === 'movie' ? startAt : 0,
+        bandwidth: knownBandwidth()
       });
       hls = new Hls(hlsConfig);
       hls.on(Hls.Events.ERROR, (evt, data) => {
         if (my !== token || !data.fatal) return;
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries < 2) {
-          mediaRecoveries++;
-          if (mediaRecoveries === 2) { try { hls.swapAudioCodec(); } catch (e) {} }
-          hls.recoverMediaError();
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          // Un códec que esta TV no soporta no se arregla reintentando.
+          if (/codec/i.test(data.details || '') || !recoverMedia(data)) fail();
           return;
         }
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !networkRetried) {
-          const code = data.response && data.response.code;
-          if (code !== 403 && code !== 404 && code !== 410) {
-            networkRetried = true;
-            try { hls.startLoad(); return; } catch (e) {}
-          }
+        const code = data.response && data.response.code;
+        // 403, 404 y 410: el enlace venció o ya no existe, insistir no sirve. Lo demás casi siempre es la red.
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && code !== 403 && code !== 404 && code !== 410) {
+          if (attemptPlayed && netRetries < 4) {
+            netRetries++;
+            clearTimeout(netTimer);
+            netTimer = setTimeout(() => {
+              netTimer = null;
+              if (my === token && hls) hls.startLoad(-1, true);
+            }, 1000 * netRetries);
+          } else sourceDead();
+          return;
         }
+        // El enlace venció mientras se veía: probarlo con otro motor es perder el tiempo.
+        if (attemptPlayed) attempts = attempts.filter((x, i) => i <= attempt || x.url !== a.url);
         fail();
       });
       hls.loadSource(a.url);
@@ -477,10 +639,24 @@ export function createPlayer(app) {
       safePlay();
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (my !== token) return;
-        clearTimeout(watchdog);
-        watchdog = setTimeout(() => { if (my === token) fail(); }, 15000);
+        flowCount++;
         applyQualityModeToHls(hls);
         safePlay();
+      });
+      hls.on(Hls.Events.LEVEL_LOADED, (evt, data) => {
+        if (my !== token || attemptPlayed) return;
+        flowCount++;
+        // Lo guardado pasa del final (otra versión más corta): empezar desde el principio en vez de quedarse cargando.
+        const d = data.details;
+        if (mode === 'movie' && startAt > 0 && d && !d.live && d.totalduration > 0 && startAt > d.totalduration - 10) {
+          startAt = resumeTarget = 0;
+          hls.config.startPosition = -1;
+          hls.stopLoad();
+          hls.startLoad(0);
+        }
+      });
+      hls.on(Hls.Events.FRAG_LOADING, (evt, data) => {
+        if (my === token && data.frag) loadingFrags[data.frag.type] = data.frag;
       });
       hls.on(Hls.Events.LEVEL_SWITCHED, (evt, data) => {
         if (my !== token || !hls) return;
@@ -492,155 +668,348 @@ export function createPlayer(app) {
         }
       });
       hls.on(Hls.Events.FRAG_LOADED, () => {
-        if (my !== token || attemptPlayed) return;
-        clearTimeout(watchdog);
-        watchdog = setTimeout(() => { if (my === token) fail(); }, 10000);
+        if (my !== token) return;
+        flowCount++;
+        fragsLoaded++;
+        netRetries = 0;
       });
     }, () => fail());
   }
 
-  video.addEventListener('playing', () => {
-    hasPlayed = true;
-    attemptPlayed = true;
-    if (!watchedSince) watchedSince = Date.now();
-    clearTimeout(watchdog);
-    clearTimeout(stallTimer);
-    stallTimer = null;
-    stallSoftRetried = false;
-    lastTickAt = Date.now();
-    lastProgressTime = video.currentTime || 0;
-    setState('playing');
-    if (mode === 'live') { pushRecent(item); recordPlayback(item.key, true); }
-  });
-  video.addEventListener('waiting', () => {
-    if (!open) return;
-    el.classList.add('loading');
-    if (!attemptPlayed || video.paused || video.seeking || seekTarget != null || el.classList.contains('error') || recovering || stallTimer) return;
-    const my = token;
-    const stuckAt = video.currentTime || 0;
+  // El video se trabó por dentro: se reinicia el decodificador en el mismo segundo. false = ya se intentó bastante.
+  function recoverMedia(data) {
+    if (!hls) return false;
+    const now = Date.now();
+    // El navegador y hls.js avisan los dos del mismo tropiezo: con uno basta.
+    if (now - lastRecoveryAt < 1500) return true;
+    if (now - lastRecoveryAt > 60000) mediaRecoveries = 0;
+    if (mediaRecoveries >= (attemptPlayed ? 3 : 1)) return false;
+    mediaRecoveries++;
+    lastRecoveryAt = now;
+    // Cambiar el códec de audio solo si el problema ES el audio: hacerlo por un tropiezo de la imagen desfasaba la voz.
+    if (mediaRecoveries === 2 && data && data.sourceBufferName === 'audio') { try { hls.swapAudioCodec(); } catch (e) { /* sin códec alterno */ } }
+    reattach();
+    return true;
+  }
 
-    function scheduleStallCheck(delayMs) {
-      stallTimer = setTimeout(() => {
-        stallTimer = null;
-        if (my !== token || !open || video.paused || video.seeking || recovering || el.classList.contains('error')) return;
-        if (Math.abs((video.currentTime || 0) - stuckAt) > 0.25) return;
-        const qMode = (state.settings && state.settings.qualityMode) || 'auto';
-        const canStepDown = hls && qMode !== 'hd' && hls.levels && hls.levels.length > 1 &&
-          (hls.currentLevel > 0 || hls.loadLevel > 0 || hls.autoLevelCapping > 0);
-        if (canStepDown) {
-          const curLv = hls.currentLevel >= 0 ? hls.currentLevel : hls.loadLevel;
-          const decision = abr.onStall(hls.levels, curLv, qMode);
-          if (decision.action === 'stepDown') {
-            hls.autoLevelCapping = decision.capLevel;
-            hls.nextLevel = -1;
-            hls.currentLevel = decision.capLevel;
-            renderInfo();
-            app.toast('Red lenta · bajando a ' + (decision.height ? decision.height + 'p' : 'menor calidad') + ' para evitar cortes', 2800);
-            scheduleStallCheck(4500);
-            return;
-          }
-        }
-        if (hls && !stallSoftRetried) {
-          stallSoftRetried = true;
-          if (bufferedAhead() > 0.35) {
-            try { video.currentTime = (video.currentTime || 0) + 0.25; } catch (e) {}
-          }
-          scheduleStallCheck(mode === 'live' ? 7500 : 8000);
-          return;
-        }
-        reportStreamStall(attempts[attempt] && attempts[attempt].url);
-        if (attempt + 1 < attempts.length || (mode === 'movie' && item && item.src === 'poseidon' && !recoveryTried)) {
-          app.toast('Servidor lento · cambiando a una conexión más fluida…', 2600);
-        }
-        fail();
-      }, delayMs);
-    }
+  // Reinicia el decodificador sin cambiar de segundo. Hay que decirle a hls.js dónde iba: por su cuenta retomaría en el
+  // punto en que se abrió la película. Al reiniciarse el video queda en pausa, por eso se arranca.
+  function reattach() {
+    const at = mode === 'movie' ? (resumeTarget || video.currentTime || 0) : 0;
+    expectSeek();
+    quietPauseUntil = Date.now() + 400;
+    hls.recoverMediaError();
+    hls.startLoad(at > 0 ? at : -1);
+    safePlay();
+  }
 
-    const qInit = (state.settings && state.settings.qualityMode) || 'auto';
-    const canDropNow = hls && qInit !== 'hd' && hls.levels && hls.levels.length > 1 &&
-      (hls.currentLevel > 0 || hls.loadLevel > 0 || hls.autoLevelCapping > 0);
-    scheduleStallCheck(canDropNow ? 3200 : (mode === 'live' ? 8500 : 9000));
-  });
-  video.addEventListener('pause', () => {
-    lastTickAt = 0;
-    if (!open || el.classList.contains('error')) return;
+  // Pone en hora la imagen y la voz sin perder el punto. Pedido dos veces seguidas, reinicia el decodificador completo.
+  function resync(manual) {
+    if (!hasPlayed || el.classList.contains('error')) return;
+    const now = Date.now();
+    const again = manual && now - lastResyncAt < 45000;
+    lastResyncAt = now;
+    if (manual && mode === 'live') {
+      // En vivo lo más rápido y seguro es volver a entrar al canal.
+      startAttempt();
+    } else if (again && hls) {
+      reattach();
+    } else if (again) {
+      markResume();
+      startAttempt();
+    } else seekTo(Math.max(0, (video.currentTime || 0) - (manual ? 0.3 : 0)));
+    if (manual) app.toast(again || mode === 'live' ? 'Reiniciando el video para sincronizar la voz…' : 'Voz e imagen sincronizadas · si sigue igual, repítelo', 3200);
+    else recordError('La voz iba desfasada: se sincronizó sola', 'reproductor');
+  }
+
+  function showPaused() {
+    pausedAt = Date.now();
     persist();
+    if (app.onPlayerPaused) app.onPlayerPaused();
+    el.classList.remove('loading');
+    setLoadInfo('');
     stateIcon.innerHTML = '';
     stateIcon.appendChild(icon('pause'));
     el.classList.add('paused');
     showOsd(true);
+  }
+
+  // Un corte de verdad (se acabó lo descargado). Se acumula video antes de seguir: mejor una espera que diez tirones.
+  function onCut(now) {
+    const cuts = cutCounter.add(now);
+    if (hls && governor.onCut(hls.currentLevel, now)) {
+      applyCap();
+      if (now - lastNetToastAt > 120000) {
+        lastNetToastAt = now;
+        app.toast('Internet lento: bajo un poco la calidad para que no se corte', 3200);
+      }
+    }
+    if (!hls || holeAhead()) return;
+    hold = {
+      at: now,
+      cuts,
+      goal: rebufferGoal(cuts, { live: mode === 'live', maxBuffer: hls.config.maxBufferLength, remaining: mode === 'movie' ? duration() - (video.currentTime || 0) : 0 })
+    };
+    try { video.pause(); } catch (e) { /* sin video */ }
+    paintLoad(0);
+  }
+
+  function releaseHold() {
+    hold = null;
+    stallWatch.end();
+    setLoadInfo('');
+    lastMoveAt = Date.now();
+    safePlay();
+  }
+
+  // Vuelve a pedir el trozo que se quedó colgado, sin tocar lo descargado ni la posición.
+  function kick() {
+    if (!hls) return;
+    try { hls.stopLoad(); hls.startLoad(-1, true); } catch (e) { /* hls cerrándose */ }
+  }
+
+  // No llega nada: ¿se cayó el servidor o el internet de la casa? Son dos remedios distintos.
+  function sourceDead() {
+    if (checkingNet) return;
+    checkingNet = true;
+    const my = token;
+    const before = dataSignal();
+    isOnline(6000).then(ok => {
+      checkingNet = false;
+      if (my !== token || !open || el.classList.contains('error')) return;
+      if (!ok) { waitForNetwork(); return; }
+      // Mientras se preguntaba volvió a llegar video: no hacía falta nada.
+      if (attemptPlayed && dataSignal() !== before) return;
+      const url = attempts[attempt] && attempts[attempt].url;
+      if (url) reportStreamStall(url);
+      fail();
+    });
+  }
+
+  function waitForNetwork() {
+    const my = token;
+    const since = Date.now();
+    el.classList.add('loading');
+    (function poll() {
+      setLoadInfo('Sin conexión a internet · se reanuda sola cuando vuelva');
+      netTimer = setTimeout(() => {
+        isOnline(5000).then(ok => {
+          if (my !== token || !open) return;
+          if (!ok && Date.now() - since < 10 * 60000) { poll(); return; }
+          netTimer = null;
+          setLoadInfo('');
+          if (!ok) { fail(); return; }
+          if (hls && attemptPlayed) {
+            stallWatch.end();
+            lastMoveAt = Date.now();
+            hls.startLoad(-1, true);
+          } else {
+            markResume();
+            startAttempt();
+          }
+        });
+      }, 3000);
+    })();
+  }
+
+  function paintLoad(ms) {
+    if (hold) {
+      const pct = Math.max(1, Math.min(99, Math.round(100 * bufferedAhead() / hold.goal)));
+      setLoadInfo('Cargando… ' + pct + ' %' + (hold.cuts > 1 ? '  ·  tu internet está lento' : ''));
+    } else if (ms > 12000) setLoadInfo('Tu internet está lento, sigue cargando…');
+    else setLoadInfo(ms > 5000 ? 'Cargando…' : '');
+  }
+
+  // Cuadros perdidos: si esta TV no da abasto con la resolución, se baja el techo para lo que falta por descargar.
+  function watchFrames() {
+    if (++frameChecks % 10 || !hls || !video.getVideoPlaybackQuality) return;
+    const q = video.getVideoPlaybackQuality();
+    const before = lastQuality;
+    lastQuality = { d: q.droppedVideoFrames, n: q.totalVideoFrames };
+    if (before && governor.onFrames(q.droppedVideoFrames - before.d, q.totalVideoFrames - before.n, hls.currentLevel)) applyCap();
+  }
+
+  // Mide el desfase entre la imagen y la voz (solo donde el navegador informa la hora de cada cuadro).
+  function watchSync() {
+    if (framePending || frameChecks % 2 || !video.requestVideoFrameCallback) return;
+    framePending = true;
+    const my = token;
+    video.requestVideoFrameCallback((when, meta) => {
+      if (my !== token) return;
+      framePending = false;
+      if (video.paused || video.seeking || !attemptPlayed || hold) { lastFrame = null; return; }
+      const at = Date.now();
+      const fps = lastFrame && at > lastFrame.at ? (meta.presentedFrames - lastFrame.n) * 1000 / (at - lastFrame.at) : 0;
+      lastFrame = { n: meta.presentedFrames, at };
+      if (syncWatch.push((video.currentTime || 0) - meta.mediaTime, fps, at)) resync(false);
+    });
+  }
+
+  // Corre dos veces por segundo mientras el reproductor está abierto.
+  function supervise() {
+    if (!open || recovering || checkingNet || netTimer || el.classList.contains('error')) return;
+    const now = Date.now();
+    const t = video.currentTime || 0;
+    if (el.classList.contains('paused')) {
+      stallWatch.end();
+      lastMoveAt = now;
+      lastTickAt = 0;
+      return;
+    }
+    if (Math.abs(t - lastMoveT) > 0.05) {
+      lastMoveT = t;
+      lastMoveAt = now;
+      stuckStep = 0;
+      if (attemptPlayed && !hold && !video.seeking && !video.paused) {
+        stallWatch.end();
+        setLoadInfo('');
+        el.classList.remove('loading');
+      }
+    }
+    // El video está listo pero no arrancó (el navegador a veces rechaza el primer play).
+    if (!attemptPlayed && video.paused && video.readyState >= 3) {
+      if (playTries++ < 3) safePlay(); else showPaused();
+      return;
+    }
+    const ahead = bufferedAhead();
+    const still = now - lastMoveAt;
+    const running = attemptPlayed && !hold && !video.paused && !video.seeking;
+
+    // Colchón listo (o ya no llega más): seguir viendo.
+    if (hold && (ahead >= hold.goal || (ahead > 1 && now - hold.at > 40000) || (ahead < 0.5 && holeAhead()))) { releaseHold(); return; }
+
+    // Hay video descargado y aun así la imagen no avanza: se trabó el decodificador del televisor.
+    if (running && still > 4000 && (hls ? ahead > 1.5 : mode === 'movie' && video.readyState >= 3)) {
+      if (stuckStep === 0) { stuckStep = 1; el.classList.add('loading'); seekTo(t); }
+      else if (still > 9000) { stuckStep = 0; lastMoveAt = now; if (!recoverMedia()) fail(); }
+      return;
+    }
+
+    // Detenido y sin nada descargado (hay TVs que no avisan el corte), o un adelanto que no termina de cargar.
+    if (attemptPlayed && !hold && still > 3000 && !stallWatch.isActive() &&
+      (video.seeking || (running && ahead < 0.5 && (hls || video.readyState < 3)))) {
+      el.classList.add('loading');
+      stallWatch.begin(now, dataSignal());
+    }
+
+    if (!attemptPlayed || hold || stallWatch.isActive()) {
+      stallWatch.begin(now, dataSignal());
+      const verdict = stallWatch.check(now, { bytes: dataSignal(), live: mode === 'live', starting: !attemptPlayed, canFailover: attempt + 1 < attempts.length });
+      if (verdict === 'dead') {
+        if (hold && ahead > 1) releaseHold(); else sourceDead();
+        return;
+      }
+      if (verdict === 'kick') kick();
+      paintLoad(stallWatch.elapsed(now));
+      return;
+    }
+
+    if (!running || seekTarget != null) return;
+    const dtSec = lastTickAt > 0 ? Math.min(3, (now - lastTickAt) / 1000) : 0;
+    lastTickAt = now;
+    if (hls && governor.onTick(dtSec, { bufferAheadSec: ahead, enough: mode === 'live' ? 6 : 14, bandwidthEstimate: hls.bandwidthEstimate || 0 })) applyCap();
+    watchFrames();
+    watchSync();
+  }
+
+  video.addEventListener('playing', () => {
+    // El aviso llegó tarde: ya se estaba acumulando video para seguir.
+    if (hold && video.paused) return;
+    hasPlayed = true;
+    attemptPlayed = true;
+    // El punto para retomar ya se usó: que hls.js no vuelva a él si tiene que reiniciarse.
+    if (hls) hls.config.startPosition = -1;
+    if (!watchedSince) watchedSince = Date.now();
+    hold = null;
+    stallWatch.end();
+    setLoadInfo('');
+    lastTickAt = lastMoveAt = Date.now();
+    lastMoveT = video.currentTime || 0;
+    hiddenAt = 0;
+    setState('playing');
+    if (mode === 'live' && !liveCounted) {
+      liveCounted = true;
+      pushRecent(item);
+      recordPlayback(item.key, true);
+    }
+  });
+  video.addEventListener('waiting', () => {
+    if (!open || el.classList.contains('error')) return;
+    el.classList.add('loading');
+    if (!attemptPlayed || hold || recovering || video.paused || video.seeking || seekTarget != null) return;
+    const now = Date.now();
+    // Justo después de adelantar o retomar siempre carga un momento: eso no es un corte. Y con video ya descargado, tampoco.
+    if (now - lastSeekAt < 4000 || bufferedAhead() > 1) return;
+    onCut(now);
+    stallWatch.begin(now, dataSignal());
+  });
+  video.addEventListener('pause', () => {
+    lastTickAt = 0;
+    // Pausas que hace la propia app (acumular video, cambiar de servidor): no son del usuario.
+    if (!open || hold || recovering || video.ended || Date.now() < quietPauseUntil) return;
+    if (el.classList.contains('error') || el.classList.contains('paused')) return;
+    showPaused();
   });
   video.addEventListener('play', () => el.classList.remove('paused'));
-  video.addEventListener('error', () => { if (open && video.getAttribute('src')) fail(); });
+  video.addEventListener('progress', () => { flowCount++; });
+  video.addEventListener('error', () => {
+    if (!open || recovering || checkingNet || !video.getAttribute('src')) return;
+    // Código 2 = se cortó la red a mitad de un archivo: primero ver si es el internet de la casa.
+    if (!hls && attemptPlayed && video.error && video.error.code === 2) { sourceDead(); return; }
+    if (hls && attemptPlayed && recoverMedia()) return;
+    fail();
+  });
+
+  // Retomar donde quedó: solo al arrancar. Antes se repetía al terminar CADA carga, y si el usuario había adelantado o la
+  // TV no caía exacto en el segundo, la película se iba sola para adelante o para atrás.
+  function applyResume() {
+    if (mode !== 'movie' || !(startAt > 0)) return;
+    if (Math.abs((video.currentTime || 0) - startAt) <= 5 || resumeTries >= 3) { startAt = 0; return; }
+    if (!(startAt < video.duration - 10)) return;
+    resumeTries++;
+    expectSeek();
+    try { video.currentTime = startAt; } catch (e) { /* la TV aún no permite seek */ }
+  }
+
   video.addEventListener('loadedmetadata', () => {
-    if (mode === 'movie' && startAt > 0 && startAt < video.duration - 10) {
-      try { video.currentTime = startAt; } catch (e) { /* se reintenta en canplay */ }
-    }
+    if (!hls) applyResume();
     if (!activeHeight && video.videoHeight > 0) activeHeight = video.videoHeight;
     if (video.textTracks) for (let i = 0; i < video.textTracks.length; i++) video.textTracks[i].mode = subtitlesOn && i === 0 ? 'showing' : 'hidden';
     renderInfo();
   });
-  video.addEventListener('canplay', () => {
-    if (mode !== 'movie' || startAt <= 0 || !(startAt < video.duration - 10)) return;
-    try {
-      if (Math.abs(video.currentTime - startAt) > 1) video.currentTime = startAt;
-      if (Math.abs(video.currentTime - startAt) <= 1) startAt = 0;
-    } catch (e) { /* la TV aún no permite seek */ }
-  });
+  video.addEventListener('canplay', applyResume);
+
   video.addEventListener('timeupdate', () => {
-    if (Math.abs((video.currentTime || 0) - lastProgressTime) > 0.25) {
-      lastProgressTime = video.currentTime || 0;
-      clearTimeout(stallTimer);
-      stallTimer = null;
-      stallSoftRetried = false;
-    }
-    if (hls && hasPlayed && !video.paused && !video.seeking && seekTarget == null) {
-      const nowMs = Date.now();
-      const dtSec = lastTickAt > 0 ? Math.min(3, (nowMs - lastTickAt) / 1000) : 0;
-      lastTickAt = nowMs;
-      if (dtSec > 0) {
-        const decision = abr.onTick(dtSec, {
-          levels: hls.levels,
-          currentLevel: hls.currentLevel,
-          bufferAheadSec: bufferedAhead(),
-          bandwidthEstimate: hls.bandwidthEstimate || 0,
-          qualityMode: (state.settings && state.settings.qualityMode) || 'auto'
-        });
-        if (decision && decision.action === 'stepDown') {
-          hls.autoLevelCapping = decision.capLevel;
-          hls.nextLevel = -1;
-          hls.nextLoadLevel = decision.capLevel;
-          renderInfo();
-          app.toast('Red fluctuante · ajustando a ' + (decision.height ? decision.height + 'p' : 'menor calidad') + ' para evitar cortes', 2400);
-        } else if (decision && decision.action === 'stepUp') {
-          hls.autoLevelCapping = decision.capLevel;
-          hls.nextLevel = -1;
-          renderInfo();
-          app.toast('Red estable · subiendo calidad' + (decision.height ? ' a ' + decision.height + 'p' : ' automáticamente'), 2600);
-        }
+    const now = Date.now();
+    const t = video.currentTime || 0;
+    if (mode !== 'movie') return;
+    if (!attemptPlayed || hold) jumpGuard.allow(now, 3000);
+    else if (hls && !video.seeking) {
+      const back = jumpGuard.onTime(t, now, video.playbackRate);
+      if (back != null && Math.abs(t - lastSeekTarget) > 10) {
+        recordError('El video saltó solo de ' + formatTime(back) + ' a ' + formatTime(t) + ': se devolvió', 'reproductor');
+        seekTo(back);
+        return;
       }
     }
-    if (mode !== 'movie') return;
+    if (attemptPlayed && !startAt && !video.seeking && t > 0) resumeTarget = t;
     if (el.classList.contains('osd-on') || el.classList.contains('paused')) {
       updateClock();
-      if (seekTarget == null) updateTimeline(video.currentTime);
+      if (seekTarget == null) updateTimeline(t);
     }
     const d = duration();
-    if (nextPreloadFn && !nextPreloaded) {
-      if (d > 120 && d - video.currentTime <= 105) {
-        nextPreloaded = true;
-        try { nextPreloadFn(); } catch (e) {}
-      }
+    if (nextPreloadFn && !nextPreloaded && d > 120 && d - t <= 105) {
+      nextPreloaded = true;
+      try { nextPreloadFn(); } catch (e) { /* se pedirá al empezar el siguiente */ }
     }
     if (hasPlayed && !video.paused && !video.seeking && seekTarget == null && !nextTimer) {
-      const nowP = Date.now();
-      const dtPrompt = lastPromptTickAt > 0 ? Math.min(2, (nowP - lastPromptTickAt) / 1000) : 0;
-      lastPromptTickAt = nowP;
+      const dtPrompt = lastPromptTickAt > 0 ? Math.min(2, (now - lastPromptTickAt) / 1000) : 0;
+      lastPromptTickAt = now;
       if (activeSkipKind === 'intro' && dtPrompt > 0) introShownSec += dtPrompt;
       updateSkipPill(computeSkipPrompt({
         mode,
         isEpisode: !!(item && item.type === 'episode'),
-        currentTime: video.currentTime || 0,
+        currentTime: t,
         duration: d,
         introDismissed,
         introShownSec,
@@ -650,7 +1019,7 @@ export function createPlayer(app) {
     } else {
       lastPromptTickAt = 0;
     }
-    if (Date.now() - lastSave > SAVE_EVERY) persist();
+    if (now - lastSave > SAVE_EVERY) persist(true);
   });
   // nextFn/nextLabel: lo que sigue al terminar (episodios). Cuenta regresiva de 10 s, OK para adelantarla.
   let nextFn = null;
@@ -691,14 +1060,17 @@ export function createPlayer(app) {
     }, 1000);
   }
 
-  video.addEventListener('ended', () => {
+  function onEnded() {
+    if (!open) return;
+    // Un canal en vivo no termina: la emisora cerró esa transmisión, hay que volver a entrar.
+    if (mode !== 'movie') { fail(); return; }
     const finishCb = markFinishedFn;
     markFinishedFn = null;
-    if (finishCb) { try { finishCb(); } catch (e) {} }
+    if (finishCb) { try { finishCb(); } catch (e) { /* no impide seguir */ } }
     persist();
-    if (mode !== 'movie') return;
-    if (nextFn) showNext(); else close();
-  });
+    if (nextFn) { if (!nextTimer) showNext(); } else close();
+  }
+  video.addEventListener('ended', onEnded);
 
   function duration() {
     const d = video.duration;
@@ -717,9 +1089,12 @@ export function createPlayer(app) {
   }
 
   // Guarda la posición para "Continuar viendo" (también se llama al pausar, salir o apagar la TV).
-  function persist() {
+  // quick: durante la reproducción solo se anota el segundo; la ficha completa, una vez por minuto y al pausar o salir.
+  function persist(quick) {
     if (mode !== 'movie' || !item || !hasPlayed || !video.currentTime || el.classList.contains('error')) return;
     lastSave = Date.now();
+    if (quick === true && lastSave - lastFullSave < 60000) { saveHeartbeat(item, video.currentTime, duration()); return; }
+    lastFullSave = lastSave;
     saveProgress(item, video.currentTime, duration());
   }
 
@@ -734,6 +1109,8 @@ export function createPlayer(app) {
 
   function seekBy(dir, step) {
     if (mode !== 'movie' || el.classList.contains('error') || !hasPlayed) return;
+    // Sin duración conocida no se puede calcular a dónde ir (antes mandaba la película al principio).
+    if (!(duration() > 10)) { showOsd(); return; }
     if (seekTarget == null) { seekStart = video.currentTime || 0; seekTarget = seekStart; seekPresses = 0; }
     seekPresses++;
     const s = step || (seekPresses > 8 ? 60 : seekPresses > 3 ? 30 : 10);
@@ -744,7 +1121,7 @@ export function createPlayer(app) {
     showOsd();
     clearTimeout(seekTimer);
     seekTimer = setTimeout(() => {
-      try { video.currentTime = seekTarget; } catch (e) { /* stream sin seek */ }
+      seekTo(seekTarget);
       seekTarget = null;
       seekDelta.textContent = '';
       el.classList.remove('seeking');
@@ -757,8 +1134,31 @@ export function createPlayer(app) {
   }, 30000);
 
   function togglePause() {
-    if (mode !== 'movie') { showOsd(); return; }
-    if (video.paused) { safePlay(); showOsd(); } else video.pause();
+    if (mode !== 'movie') {
+      // Un canal que quedó parado (la TV volvió de reposo): OK lo pone al aire otra vez.
+      if (video.paused && !hold) {
+        el.classList.remove('paused');
+        if (attemptPlayed) startAttempt(); else safePlay();
+      }
+      showOsd();
+      return;
+    }
+    if (el.classList.contains('paused')) {
+      el.classList.remove('paused');
+      // Tras mucho rato parado el enlace suele estar vencido: se pide de nuevo en vez de fallar a los dos minutos.
+      if (stale || Date.now() - pausedAt > STALE_AFTER) {
+        stale = false;
+        markResume();
+        if (renewFn && renew()) return;
+      }
+      if (hls && !hls.loadingEnabled) hls.startLoad(-1, true);
+      safePlay();
+      showOsd();
+    } else {
+      hold = null;
+      try { video.pause(); } catch (e) { /* sin video */ }
+      showPaused();
+    }
   }
 
   function toggleSubtitles() {
@@ -777,12 +1177,23 @@ export function createPlayer(app) {
     learn();
     prevIndex = index;
     index = i;
+    goChannel();
+  }
+
+  // La información cambia al instante; el video, cuando se deja de pulsar (pasar 10 canales seguidos no abre 10 videos).
+  function goChannel() {
+    const zapping = !!zapTimer;
     item = list[index];
     attempts = buildAttempts(item.urls);
     attempt = 0;
+    resetSession();
+    token++;
+    teardown();
+    setState('loading');
     renderInfo();
     showOsd();
-    startAttempt();
+    const my = token;
+    zapTimer = setTimeout(() => { zapTimer = null; if (my === token && open) startAttempt(); }, zapping ? 350 : 120);
   }
 
   // ---- Lista de canales ----
@@ -946,12 +1357,25 @@ export function createPlayer(app) {
     // Salta los canales que nunca han funcionado en esta TV.
     let tries = 0;
     do { index = (index + delta + list.length) % list.length; } while (isDead(list[index].key) && ++tries < list.length);
-    item = list[index];
-    attempts = buildAttempts(item.urls);
-    attempt = 0;
-    renderInfo();
-    showOsd();
-    startAttempt();
+    goChannel();
+  }
+
+  // Cuentas que empiezan de cero con cada película o canal.
+  function resetSession() {
+    hasPlayed = false;
+    attemptPlayed = false;
+    liveRounds = 0;
+    liveCounted = false;
+    renewals = 0;
+    hold = null;
+    stale = false;
+    hiddenAt = 0;
+    lastSeekTarget = -1;
+    lastFullSave = 0;
+    resumeTarget = startAt;
+    cutCounter.reset();
+    jumpGuard.reset();
+    syncWatch.reset();
   }
 
   function close() {
@@ -962,6 +1386,8 @@ export function createPlayer(app) {
     teardown();
     open = false;
     token++;
+    clearInterval(superviseTimer);
+    superviseTimer = null;
     el.className = 'player';
     app.onPlayerClosed(item);
   }
@@ -973,12 +1399,15 @@ export function createPlayer(app) {
     index = newIndex;
     item = list[index];
     startAt = (opts && opts.startAt) || 0;
+    renewFn = (opts && opts.renew) || null;
     recoveryTried = false;
     recovering = false;
     hasPlayed = false;
+    resetSession();
     attempts = buildAttempts(item._urls || item.urls || []);
     attempt = 0;
     open = true;
+    if (!superviseTimer) superviseTimer = setInterval(supervise, SUPERVISE_EVERY);
     errorBox.textContent = '';
     updateTimeline(startAt);
     renderInfo();
@@ -1020,9 +1449,9 @@ export function createPlayer(app) {
         _epIndex: opts && typeof opts.epIndex === 'number' ? opts.epIndex : -1,
         runtime: resolved.duration || movie.runtime
       });
-      start('movie', [m], 0, { startAt });
+      start('movie', [m], 0, { startAt, renew: opts && opts.renew });
     },
-    persist,
+    persist() { persist(); },
     updateSeriesEpisodes(epList, seriesKey, callbacks) {
       if (!open || mode !== 'movie' || !item || item.type !== 'episode') return;
       if (seriesKey && item.seriesKey && item.seriesKey !== seriesKey) return;
@@ -1052,7 +1481,31 @@ export function createPlayer(app) {
       if (!open) return;
       persist();
       learn();
+      // Android y el navegador avisan los dos: el segundo aviso no cuenta.
+      if (hiddenAt) return;
+      hiddenAt = Date.now();
+      hiddenPlaying = !el.classList.contains('paused');
+      hold = null;
+      stallWatch.end();
       try { video.pause(); } catch (e) { /* sin video */ }
+      if (hls) { try { hls.stopLoad(); } catch (e) { /* cerrándose */ } }
+    },
+    // La app vuelve a verse. El vivo se retoma al aire; la película sigue sola si fue un momento, o queda en pausa.
+    onShown() {
+      if (!open || !hiddenAt) return;
+      const away = Date.now() - hiddenAt;
+      hiddenAt = 0;
+      if (recovering || el.classList.contains('error')) return;
+      if (mode === 'live') { attempt = 0; startAttempt(); showOsd(); return; }
+      if (away > STALE_AFTER) stale = true;
+      if (!attemptPlayed) { markResume(); startAttempt(); return; }
+      lastMoveAt = Date.now();
+      if (hiddenPlaying && away < 10 * 60 * 1000) {
+        el.classList.remove('paused');
+        if (hls) hls.startLoad(-1, true);
+        safePlay();
+        showOsd();
+      } else showPaused();
     },
     // Opciones de "mantener OK" dentro del reproductor.
     menuOptions() {
@@ -1095,15 +1548,18 @@ export function createPlayer(app) {
         }
       };
 
+      const syncItem = hasPlayed ? { label: 'Sincronizar voz e imagen', icon: 'restart', action: () => resync(true) } : null;
+
       const items = mode === 'live' ? [
         { label: 'Lista de canales', icon: 'live', action: openList },
         prevIndex >= 0 && list[prevIndex] ? { label: 'Canal anterior: ' + list[prevIndex].name, icon: 'prev', action: () => tune(prevIndex) } : null,
         qualityItem,
+        syncItem,
         { label: fav ? 'Quitar de Mi lista' : 'Agregar a Mi lista', icon: fav ? 'check' : 'plus', action: () => this.onAction('red') },
         { label: 'Apagar en…', icon: 'clock', action: () => app.sleepMenu() },
         { label: 'Salir del canal', icon: 'home', action: close }
       ] : [
-        { label: video.paused ? 'Seguir viendo' : 'Pausa', icon: video.paused ? 'play' : 'pause', action: togglePause },
+        { label: el.classList.contains('paused') ? 'Seguir viendo' : 'Pausa', icon: el.classList.contains('paused') ? 'play' : 'pause', action: togglePause },
         (item && item.type === 'episode') ? { label: 'Episodios y temporadas', icon: 'guide', action: openEpList } : null,
         (item && item.type === 'episode' && openSeriesFn) ? { label: 'Ver ficha completa de la serie', icon: 'series', action: openSeriesFn } : null,
         (item && item.type === 'episode' && (video.currentTime || 0) < 300) ? { label: 'Omitir intro (+85 s)', icon: 'play', action: triggerSkipIntro } : null,
@@ -1127,8 +1583,9 @@ export function createPlayer(app) {
           action: switchServer
         } : null,
         qualityItem,
+        syncItem,
         tracks ? { label: subtitlesOn ? 'Quitar subtítulos' : 'Poner subtítulos', icon: 'check', action: toggleSubtitles } : null,
-        { label: item.type === 'episode' ? 'Volver al inicio del episodio' : 'Volver al inicio de la película', icon: 'restart', action: () => { try { video.currentTime = 0; } catch (e) { /* sin seek */ } } },
+        { label: item.type === 'episode' ? 'Volver al inicio del episodio' : 'Volver al inicio de la película', icon: 'restart', action: () => seekTo(0) },
         { label: fav ? 'Quitar de Mi lista' : 'Agregar a Mi lista', icon: fav ? 'check' : 'plus', action: () => this.onAction('red') },
         { label: 'Apagar en…', icon: 'clock', action: () => app.sleepMenu() },
         { label: 'Salir', icon: 'home', action: close }
@@ -1176,7 +1633,8 @@ export function createPlayer(app) {
         return;
       }
       if (activeSkipKind && !el.classList.contains('error') && !video.paused) {
-        if (action === 'enter') {
+        // Si la píldora acaba de salir, el OK iba para pausar: no saltarle 85 segundos a nadie por accidente.
+        if (action === 'enter' && Date.now() - skipShownAt > 900) {
           if (activeSkipKind === 'intro') triggerSkipIntro();
           else if (activeSkipKind === 'credits') goNext();
           return;
@@ -1191,8 +1649,10 @@ export function createPlayer(app) {
       if (action === 'back' || action === 'stop') { close(); return; }
       if (el.classList.contains('error') && action === 'enter') {
         recoveryTried = false;
+        renewals = 0;
+        liveRounds = 0;
         attempt = 0;
-        startAttempt();
+        if (attempts.length) startAttempt(); else fail();
         return;
       }
       if (action === 'up' || action === 'chup') { if (mode === 'live') zap(1); else showOsd(); return; }
