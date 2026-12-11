@@ -22,3 +22,6 @@ AUDITORIA_*.md
 MEJORAS_*.md
 INTEGRACION_*.md
 privado/
+
+# Netlify (enlace local de la CLI)
+.netlify/

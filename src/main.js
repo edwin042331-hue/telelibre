@@ -559,7 +559,7 @@ function publishSeries() {
     if (poseidonSeries.length) {
       rows = [{
         id: 'series:poseidon_top',
-        title: '📺 Series Películas Edwin (' + poseidonSeries.length + ')',
+        title: '📺 Series de la Cartelera (' + poseidonSeries.length + ')',
         items: poseidonSeries
       }].concat(rows);
     }
@@ -947,7 +947,7 @@ window.__telelibreVoice = function (text) {
     screens.poseidon.setQuery(cmd.query, { keepModal: true });
     return;
   }
-  app.toast('🎙️ "' + cmd.query + '" en Películas Edwin…', 3200);
+  app.toast('🎙️ "' + cmd.query + '" en la Cartelera…', 3200);
   if (!current() || current().name !== 'poseidon') navigate('poseidon');
   screens.poseidon.setQuery(cmd.query);
 };

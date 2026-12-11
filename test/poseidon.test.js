@@ -48,7 +48,7 @@ test('Poseidon: formatPoseidonMovie asigna valores por defecto seguros ante obje
   assert.equal(formatted.subs, false);
 });
 
-test('Edwin: exploración pagina sin cargar temporadas ni inventar calidad', async () => {
+test('Cartelera: exploración pagina sin cargar temporadas ni inventar calidad', async () => {
   const originalFetch = globalThis.fetch;
   const requested = [];
   globalThis.fetch = async url => {
@@ -179,7 +179,7 @@ test('Poseidon: unpackDeanEdwards desempaqueta correctamente scripts empaquetado
   assert.equal(unpackDeanEdwards("}('x',1,1,'x'.split('|')"), null, 'Una base inválida no debe colgar la TV');
 });
 
-test('Películas Edwin: el respaldo de reproducción conserva primero el mismo idioma', async () => {
+test('Cartelera: el respaldo de reproducción conserva primero el mismo idioma', async () => {
   const urls = await resolvePoseidonUrls({ servers: {
     latino: ['https://cdn.example/latino-1.mp4', 'https://cdn.example/latino-2.mp4'],
     english: ['https://cdn.example/english.mp4']
@@ -192,7 +192,7 @@ test('Películas Edwin: el respaldo de reproducción conserva primero el mismo i
   assert.deepEqual(soloLatino, ['https://cdn.example/latino.mp4'], 'No debe cambiar a inglés al fallar el video latino');
 });
 
-test('Películas Edwin: filtrado por género y búsqueda de texto dentro del módulo', () => {
+test('Cartelera: filtrado por género y búsqueda de texto dentro del módulo', () => {
   const sampleData = [
     { key: 'poseidon:1', name: 'El sorprendente Hombre Araña', year: 2026, quality: 'HD', type: 'movie', genres: ['accion'] },
     { key: 'poseidon:2', name: 'Spider-Man Sin Camino a Casa', year: 2021, quality: 'HD', type: 'movie', genres: ['accion'] },
@@ -216,14 +216,14 @@ test('Películas Edwin: filtrado por género y búsqueda de texto dentro del mó
   assert.equal(rowsSearch[0].items[0].name, 'Estreno Futurista');
 });
 
-test('Películas Edwin: una película hallada en vivo se puede abrir y buscar sin acentos', () => {
+test('Cartelera: una película hallada en vivo se puede abrir y buscar sin acentos', () => {
   const live = { key: 'poseidon:live', name: 'La última odisea', type: 'movie', slug: 'movies/7/la-ultima-odisea', servers: {} };
   assert.equal(hasPoseidonSource(live), true);
   assert.equal(hasPoseidonSource({ key: 'poseidon:empty', servers: {} }), false);
   assert.deepEqual(buildPoseidonRows([live], 'all', 'ultima')[0].items, [live]);
 });
 
-test('Películas Edwin: recuperación en vivo acepta películas y episodios y conserva los cinco lockers', async () => {
+test('Cartelera: recuperación en vivo acepta películas y episodios y conserva los cinco lockers', async () => {
   const oldFetch = globalThis.fetch;
   const requested = [];
   const types = ['voesx', 'doodstream', 'streamwish', 'vidhide', 'vidara'];
@@ -254,7 +254,7 @@ test('Películas Edwin: recuperación en vivo acepta películas y episodios y co
   }
 });
 
-test('Películas Edwin: un VidHide vencido se reemplaza por un HLS latino obtenido en vivo', async () => {
+test('Cartelera: un VidHide vencido se reemplaza por un HLS latino obtenido en vivo', async () => {
   const oldFetch = globalThis.fetch;
   const requested = [];
   const playerUrl = 'https://player.poseidonhd2.co/player.php?h=fresh';
@@ -278,7 +278,7 @@ test('Películas Edwin: un VidHide vencido se reemplaza por un HLS latino obteni
   }
 });
 
-test('Películas Edwin: un fallo durante la reproducción renueva el HLS aunque el código VidHide no cambie', async () => {
+test('Cartelera: un fallo durante la reproducción renueva el HLS aunque el código VidHide no cambie', async () => {
   const oldFetch = globalThis.fetch;
   const code = 'samecode123';
   const playerUrl = 'https://player.poseidonhd2.co/player.php?h=renew';
@@ -303,7 +303,7 @@ test('Películas Edwin: un fallo durante la reproducción renueva el HLS aunque 
   }
 });
 
-test('Películas Edwin: una actualización de enlaces se aplica aunque no cambie el número de títulos', async () => {
+test('Cartelera: una actualización de enlaces se aplica aunque no cambie el número de títulos', async () => {
   const oldFetch = globalThis.fetch;
   const catalog = [{ key: 'poseidon:1', name: 'Uno', type: 'movie' }, { key: 'poseidon:2', name: 'Dos', type: 'movie' }];
   let remote = JSON.stringify(catalog);
@@ -323,7 +323,7 @@ test('Películas Edwin: una actualización de enlaces se aplica aunque no cambie
   }
 });
 
-test('Películas Edwin: el catálogo conserva las cinco series de Dexter y La Odisea latina', () => {
+test('Cartelera: el catálogo conserva las cinco series de Dexter y La Odisea latina', () => {
   const catalog = JSON.parse(readFileSync(new URL('../public/poseidon.json', import.meta.url), 'utf8'));
   const expected = new Map([
     ['Dexter', [8, 96]], ['Dexter: New Blood', [1, 10]],

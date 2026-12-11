@@ -5,8 +5,8 @@ import { postJson } from './net.js';
 import { reloadTaste } from './smart.js';
 import { pack, hashes, diff, merge, changes, patchUser, twinProfiles } from './sync-data.js';
 
-// Dirección del servidor (carpeta cuentas/). Vacía: la app no muestra nada de usuarios.
-export const SYNC_URL = '';
+// Dirección del servidor (carpeta cuentas/, publicado en Netlify). Vacía: la app no muestra nada de usuarios.
+export const SYNC_URL = 'https://telelibre-cuentas.netlify.app/api';
 
 const AFTER_CHANGE = 4000;
 const WHILE_PLAYING = 3 * 60 * 1000;
@@ -14,6 +14,8 @@ const POLL = 10 * 60 * 1000;
 
 const ERRORS = {
   login: 'El usuario o la clave no son correctos',
+  invite: 'Ese código de invitación no es correcto',
+  tries: 'Muchos códigos equivocados: prueba mañana',
   taken: 'Ese usuario ya existe: prueba con otro',
   easy: 'Esa clave es muy fácil de adivinar: prueba con otra',
   locked: 'Muchos intentos seguidos: espera 15 minutos',
@@ -185,8 +187,14 @@ function setKidsPin(pin) {
 
 // ---------- Crear, entrar y salir ----------
 // Entrar es en dos pasos para poder preguntar qué hacer con lo que ya hay en esta TV: open() y después start().
-export function open(op, user, pin) {
-  return send({ op, user, pin }).then(r => ({ user, token: r.token, rev: r.rev, doc: r.doc || {} }));
+// invite: el código de invitación de la casa (solo al crear el usuario).
+export function open(op, user, pin, invite) {
+  return send({ op, user, pin, invite }).then(r => ({ user, token: r.token, rev: r.rev, doc: r.doc || {} }));
+}
+
+// ¿Sirve este código de invitación? Se pregunta antes de pedir el usuario y la clave.
+export function checkInvite(code) {
+  return send({ op: 'invite', invite: code });
 }
 
 // ¿Hay algo en esta TV que se perdería al dejar solo lo del usuario?

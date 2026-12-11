@@ -767,7 +767,7 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
 .voice-btn { display: block; margin: 22px 0 0; text-align: center; }
 .search-left .search-query { margin-top: 18px; }
 
-/* ---------- Películas Edwin (Barra de Géneros y Búsqueda) ---------- */
+/* ---------- Cartelera (Barra de Géneros y Búsqueda) ---------- */
 .poseidon-screen .hero { height: 408px; }
 .poseidon-screen .hero-text { top: 46px; width: 1060px; }
 .poseidon-screen .hero-title {
@@ -902,8 +902,8 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
   border-color: #15161d !important;
 }
 
-/* Modal de búsqueda en vivo de 2 columnas en Películas Edwin */
-.edwin-search-modal {
+/* Modal de búsqueda en vivo de 2 columnas en la Cartelera */
+.cartelera-search-modal {
   display: none;
   position: fixed;
   left: 0;
@@ -917,11 +917,11 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
   -webkit-justify-content: center;
   justify-content: center;
 }
-.edwin-search-modal.open {
+.cartelera-search-modal.open {
   display: -webkit-flex;
   display: flex;
 }
-.edwin-search-card {
+.cartelera-search-card {
   width: 1640px;
   height: 860px;
   background: #15161d;
@@ -933,72 +933,72 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
   display: flex;
   text-align: left;
 }
-.edwin-search-left {
+.cartelera-search-left {
   width: 650px;
   -webkit-flex-shrink: 0;
   flex-shrink: 0;
   padding-right: 34px;
   border-right: 1px solid rgba(255, 255, 255, 0.1);
 }
-.edwin-search-right {
+.cartelera-search-right {
   -webkit-flex: 1;
   flex: 1;
   height: 100%;
   overflow: hidden;
   padding-left: 34px;
 }
-.edwin-live-grid {
+.cartelera-live-grid {
   padding: 12px 10px 120px 10px;
 }
-.edwin-live-grid .card {
+.cartelera-live-grid .card {
   margin: 0 22px 30px 0;
 }
-.edwin-search-title {
+.cartelera-search-title {
   font-size: 36px;
   font-weight: 800;
   margin-bottom: 14px;
 }
-.edwin-search-voice-btn {
+.cartelera-search-voice-btn {
   margin: 0 0 12px;
   width: 100%;
   text-align: center;
 }
-.edwin-search-left .search-query {
+.cartelera-search-left .search-query {
   margin: 12px 0;
   height: 68px;
   line-height: 68px;
   font-size: 30px;
 }
-.edwin-search-left .search-status {
+.cartelera-search-left .search-status {
   padding-left: 4px;
   font-size: 24px;
   height: 46px;
   line-height: 46px;
   margin-bottom: 6px;
 }
-.edwin-search-left .key {
+.cartelera-search-left .key {
   width: 74px;
   height: 60px;
   line-height: 60px;
   font-size: 28px;
   margin: 0 8px 8px 0;
 }
-.edwin-search-left .key.wide {
+.cartelera-search-left .key.wide {
   width: 156px;
   font-size: 21px;
 }
-.edwin-search-actions {
+.cartelera-search-actions {
   margin-top: 4px;
 }
-.theme-light .edwin-search-modal {
+.theme-light .cartelera-search-modal {
   background: rgba(238, 241, 246, 0.9);
 }
-.theme-light .edwin-search-card {
+.theme-light .cartelera-search-card {
   background: #fff;
   border-color: rgba(0, 0, 0, 0.1);
   box-shadow: 0 20px 80px rgba(20, 24, 40, 0.25);
 }
-.theme-light .edwin-search-left {
+.theme-light .cartelera-search-left {
   border-right-color: rgba(21, 22, 29, 0.12);
 }
 

@@ -181,7 +181,7 @@ export function createShowScreen(app) {
     clear(tags);
     const sCount = seasons.length || (Array.isArray(series.seasons) ? series.seasons.length : (series.seasons || series.seasonsCount || 0));
     const totalEps = seasons.reduce((n, s) => n + (s.episodes ? s.episodes.length : 0), 0);
-    const srcTag = series.src === 'poseidon' ? 'Películas Edwin · Serie' : 'Pluto TV · gratis con anuncios';
+    const srcTag = series.src === 'poseidon' ? 'Cartelera · Serie' : 'Pluto TV · gratis con anuncios';
     [
       series.year || '',
       ratingLabel(series.rating),

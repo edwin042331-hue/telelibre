@@ -178,19 +178,19 @@ export function createDetailScreen(app) {
 
     if (movie.src === 'tmdb') {
       if (tmdbState === 'found' && tmdbMatch) {
-        const label = tmdbMatch.type === 'series' ? 'Ver temporadas y episodios' : 'Ver ahora en Películas Edwin';
+        const label = tmdbMatch.type === 'series' ? 'Ver temporadas y episodios' : 'Ver ahora en la Cartelera';
         actions.appendChild(button('play', label, () => openTmdbMatch(tmdbMatch), true));
       } else if (tmdbState === 'checking') {
-        actions.appendChild(button('search', 'Comprobando disponibilidad en Edwin…', () => {
-          app.toast('Buscando en Películas Edwin…');
+        actions.appendChild(button('search', 'Comprobando disponibilidad en la Cartelera…', () => {
+          app.toast('Buscando en la Cartelera…');
         }, true));
       } else {
-        actions.appendChild(button('search', 'Sin video en Edwin · Reintentar', () => {
+        actions.appendChild(button('search', 'Sin video en la Cartelera · Reintentar', () => {
           checkTmdbAvailability(movie, token);
         }, true));
       }
     } else if (!hasStream) {
-      actions.appendChild(button('clock', 'Próximamente en Películas Edwin', () => {
+      actions.appendChild(button('clock', 'Próximamente en la Cartelera', () => {
         app.toast('Este título aún no tiene enlaces de video disponibles.');
       }, true));
     } else if (movie.src === 'poseidon' && inspectMediaStatus(movie).totalCount > 0 && inspectMediaStatus(movie).directCount === 0) {
@@ -298,7 +298,7 @@ export function createDetailScreen(app) {
       renderEngineNote();
       // Poseidon: catálogo de estrenos HD con sinopsis precargada.
       if (movie.src === 'tmdb') {
-        desc.textContent = movie.overview || 'Ficha informativa de TMDB. Comprobando disponibilidad en Películas Edwin…';
+        desc.textContent = movie.overview || 'Ficha informativa de TMDB. Comprobando disponibilidad en la Cartelera…';
         checkTmdbAvailability(movie, my);
         return;
       }

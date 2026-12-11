@@ -122,14 +122,14 @@ async function main() {
     }
     console.log('PASS | Vitrina Inicio Top 10/Estrenos | badges=' + JSON.stringify(showcaseState.badges));
 
-    // 2. Entrar a Películas Edwin y deslizar por pestañas de género
+    // 2. Entrar a la Cartelera y deslizar por pestañas de género
     await send('Runtime.evaluate', { expression: `document.querySelector('[data-nav="poseidon"]')._onEnter()` });
     const poseidonReady = await waitFor(
       () => evalJson(`JSON.stringify({ cards: document.querySelectorAll('.poseidon-screen .card.movie').length, pills: document.querySelectorAll('.poseidon-screen .genre-pill').length })`),
       v => v && v.cards > 0 && v.pills >= 10,
       10000
     );
-    if (!poseidonReady || !poseidonReady.cards) throw new Error('No cargaron tarjetas en Películas Edwin');
+    if (!poseidonReady || !poseidonReady.cards) throw new Error('No cargaron tarjetas en la Cartelera');
 
     // 2b. Verificar cero solapamiento entre hero-hint y barra de géneros (incluso con título largo)
     const overlapCheck = await evalJson(`(function(){
@@ -162,14 +162,14 @@ async function main() {
       })()`
     });
     await new Promise(r => setTimeout(r, 800));
-    console.log('PASS | Películas Edwin y barra de géneros | cards=' + poseidonReady.cards + ' pills=' + poseidonReady.pills);
+    console.log('PASS | Cartelera y barra de géneros | cards=' + poseidonReady.cards + ' pills=' + poseidonReady.pills);
 
-    // 2c. Verificar búsqueda en vivo dentro del modal + Arriba/Atrás en Películas Edwin
+    // 2c. Verificar búsqueda en vivo dentro del modal + Arriba/Atrás en la Cartelera
     await send('Runtime.evaluate', {
       expression: `(function(){
         var pill = document.querySelector('.poseidon-screen .genre-search');
         if (pill && pill._onEnter) pill._onEnter();
-        var inp = document.querySelector('.edwin-native-input');
+        var inp = document.querySelector('.cartelera-native-input');
         if (inp) {
           inp.value = 'breaking bad';
           inp.dispatchEvent(new Event('input'));
@@ -177,7 +177,7 @@ async function main() {
       })()`
     });
     const liveModalCards = await waitFor(
-      () => evalJson(`JSON.stringify({ open: !!document.querySelector('.edwin-search-modal.open'), cards: document.querySelectorAll('.edwin-live-grid .card').length })`),
+      () => evalJson(`JSON.stringify({ open: !!document.querySelector('.cartelera-search-modal.open'), cards: document.querySelectorAll('.cartelera-live-grid .card').length })`),
       v => v && v.open && v.cards > 0,
       7000,
       300
@@ -185,8 +185,8 @@ async function main() {
     if (!liveModalCards || !liveModalCards.open || !liveModalCards.cards) {
       throw new Error('No aparecieron tarjetas en vivo dentro del buscador sin pulsar Atrás: ' + JSON.stringify(liveModalCards));
     }
-    const edwinSearchUp = await evalJson(`(function(){
-      document.querySelector('.edwin-search-actions .btn.primary')._onEnter();
+    const carteleraSearchUp = await evalJson(`(function(){
+      document.querySelector('.cartelera-search-actions .btn.primary')._onEnter();
       var focusedBefore = document.querySelector('.focused');
       var inRow = !!(focusedBefore && focusedBefore.closest('.poseidon-screen .rows'));
       window.__telelibreKey('up');
@@ -210,11 +210,11 @@ async function main() {
         searchTxt: searchTxt
       });
     })()`);
-    if (!edwinSearchUp || !edwinSearchUp.ok) {
-      throw new Error('Fallo navegación Arriba/Atrás tras búsqueda en Películas Edwin: ' + JSON.stringify(edwinSearchUp));
+    if (!carteleraSearchUp || !carteleraSearchUp.ok) {
+      throw new Error('Fallo navegación Arriba/Atrás tras búsqueda en la Cartelera: ' + JSON.stringify(carteleraSearchUp));
     }
     await new Promise(r => setTimeout(r, 400));
-    console.log('PASS | Búsqueda Películas Edwin -> Arriba vuelve a Buscar y Atrás limpia búsqueda | ' + JSON.stringify(edwinSearchUp));
+    console.log('PASS | Búsqueda en la Cartelera -> Arriba vuelve a Buscar y Atrás limpia búsqueda | ' + JSON.stringify(carteleraSearchUp));
 
     // 3. Abrir película real (asegurando una con año numérico y servidores directos) y reproducir
     const moviePick = await evalJson(`(function(){
@@ -233,7 +233,7 @@ async function main() {
       card._onEnter();
       return JSON.stringify(info);
     })()`);
-    if (!moviePick) throw new Error('No se encontró película en Películas Edwin');
+    if (!moviePick) throw new Error('No se encontró película en la Cartelera');
 
     const playBtn = await waitFor(
       () => evalJson(`JSON.stringify({ ok: !!document.querySelector('.detail-screen.active .btn.primary') })`),
@@ -266,7 +266,7 @@ async function main() {
     }
     console.log('PASS | Reproducción real película (' + moviePick.name + ', year=' + moviePick.year + ') | readyState=' + moviePlayState.readyState + ' playing=' + moviePlayState.playing);
 
-    // Salir del reproductor y volver a Películas Edwin
+    // Salir del reproductor y volver a la Cartelera
     await send('Runtime.evaluate', { expression: `window.__telelibreKey('stop');` });
     await new Promise(r => setTimeout(r, 400));
     await send('Runtime.evaluate', { expression: `window.__telelibreKey('back');` });

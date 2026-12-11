@@ -1,11 +1,11 @@
-// Pantalla de Películas Edwin: catálogo masivo de estrenos con selector interactivo de géneros
+// Pantalla de la Cartelera: catálogo masivo de estrenos con selector interactivo de géneros
 import { h, clear, closest, toArray } from './dom.js';
 import { focus, getFocused } from './focus.js';
 import { itemCard, moreCard, loadVisibleImages, isPosterItem } from './card.js';
 import { itemTags, formatTime, formatClock, formatLanguagesSummary } from './format.js';
 import { getProgress } from '../store.js';
 import { nowNext } from '../epg.js';
-import { EDWIN_GENRES, buildPoseidonRows, getPoseidonMoviesSync, searchPoseidonLive, hasDirectPoseidonServer, matchesSearchQuery } from '../poseidon.js';
+import { CARTELERA_GENRES, buildPoseidonRows, getPoseidonMoviesSync, searchPoseidonLive, hasDirectPoseidonServer, matchesSearchQuery } from '../poseidon.js';
 import { TMDB_SECTIONS, loadTmdbManifest } from '../tmdb.js';
 import { createKeyboard, handlePhysicalKey } from './keyboard.js';
 import { icon } from './icons.js';
@@ -31,36 +31,36 @@ export function createPoseidonScreen(app) {
   const genreBar = h('div', { class: 'genre-bar' });
   const genreBarWrap = h('div', { class: 'genre-bar-wrap' }, genreBar);
   const rowsEl = h('div', { class: 'rows', 'data-scroll': 'y', 'data-scroll-pad': '0' });
-  const empty = h('div', { class: 'empty', text: 'Cargando Películas Edwin…' });
+  const empty = h('div', { class: 'empty', text: 'Cargando la Cartelera…' });
 
-  // Modal / overlay de búsqueda dentro de Películas Edwin
+  // Modal / overlay de búsqueda dentro de la Cartelera
   const searchInputVal = h('input', {
     type: 'text',
-    class: 'search-query edwin-native-input focusable',
+    class: 'search-query cartelera-native-input focusable',
     placeholder: 'Escribe aquí o con el teclado en pantalla…',
     tabindex: '-1'
   });
-  const searchStatus = h('div', { class: 'search-status', text: 'Escribe para filtrar el catálogo de Películas Edwin' });
-  const voiceSearchBtn = app.canVoice ? h('div', { class: 'btn primary focusable voice-btn edwin-search-voice-btn' }, [
+  const searchStatus = h('div', { class: 'search-status', text: 'Escribe para filtrar el catálogo de la Cartelera' });
+  const voiceSearchBtn = app.canVoice ? h('div', { class: 'btn primary focusable voice-btn cartelera-search-voice-btn' }, [
     icon('mic'),
     h('span', { text: 'Hablar por micrófono' })
   ]) : null;
-  const searchBox = h('div', { class: 'edwin-search-box' });
-  const searchActions = h('div', { class: 'edwin-search-actions' }, [
+  const searchBox = h('div', { class: 'cartelera-search-box' });
+  const searchActions = h('div', { class: 'cartelera-search-actions' }, [
     h('div', { class: 'btn primary focusable', text: 'Ver todos los resultados', style: 'margin-top: 15px;' })
   ]);
-  const liveGrid = h('div', { class: 'grid edwin-live-grid' });
-  const liveRight = h('div', { class: 'edwin-search-right', 'data-scroll': 'y', 'data-scroll-pad': '20' }, liveGrid);
-  const searchLeft = h('div', { class: 'edwin-search-left' }, [
-    h('h2', { class: 'edwin-search-title', text: 'Buscar en Películas Edwin' }),
+  const liveGrid = h('div', { class: 'grid cartelera-live-grid' });
+  const liveRight = h('div', { class: 'cartelera-search-right', 'data-scroll': 'y', 'data-scroll-pad': '20' }, liveGrid);
+  const searchLeft = h('div', { class: 'cartelera-search-left' }, [
+    h('h2', { class: 'cartelera-search-title', text: 'Buscar en la Cartelera' }),
     voiceSearchBtn,
     searchInputVal,
     searchStatus,
     searchBox,
     searchActions
   ]);
-  const searchModal = h('div', { class: 'edwin-search-modal' }, [
-    h('div', { class: 'edwin-search-card' }, [searchLeft, liveRight])
+  const searchModal = h('div', { class: 'cartelera-search-modal' }, [
+    h('div', { class: 'cartelera-search-card' }, [searchLeft, liveRight])
   ]);
 
   const el = h('section', { class: 'screen rows-screen poseidon-screen' }, [
@@ -226,7 +226,7 @@ export function createPoseidonScreen(app) {
     el.classList.toggle('hero-movie', isMovie);
     heroBg.style.backgroundImage = art ? 'url("' + art.replace(/"/g, '%22') + '")' : 'none';
     if (art) { heroArt.src = art; heroArt.style.display = ''; } else { heroArt.removeAttribute('src'); heroArt.style.display = 'none'; }
-    heroKicker.textContent = 'PELÍCULAS EDWIN' + (row ? ' · ' + row.title.toUpperCase() : '');
+    heroKicker.textContent = 'CARTELERA' + (row ? ' · ' + row.title.toUpperCase() : '');
     heroKicker.className = 'hero-kicker';
     heroTitle.textContent = item.name;
     clear(heroTags);
@@ -331,7 +331,7 @@ export function createPoseidonScreen(app) {
       const n = countLocalMatches(searchQuery);
       searchStatus.textContent = n + ' en catálogo para "' + searchQuery.trim() + '" · buscando en vivo…';
     } else {
-      searchStatus.textContent = 'Escribe para filtrar el catálogo de Películas Edwin';
+      searchStatus.textContent = 'Escribe para filtrar el catálogo de la Cartelera';
     }
     doLiveSearch(searchQuery);
     if (searchModal.classList.contains('open')) {
@@ -407,7 +407,7 @@ export function createPoseidonScreen(app) {
       genreBar.appendChild(voicePill);
     }
 
-    EDWIN_GENRES.forEach(g => {
+    CARTELERA_GENRES.forEach(g => {
       const isActive = (g.id === activeGenre && !searchQuery);
       const pill = h('div', {
         class: 'genre-pill focusable' + (isActive ? ' active' : ''),

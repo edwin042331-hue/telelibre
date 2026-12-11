@@ -429,7 +429,7 @@ test('parseVoiceCommand entiende comandos naturales en español sin romper títu
   assert.deepEqual(parseVoiceCommand('ponme la serie Monarch'), { raw: 'ponme la serie Monarch', query: 'Monarch', autoplay: true, preferType: 'series' });
   assert.deepEqual(parseVoiceCommand('quiero ver la película La Odisea'), { raw: 'quiero ver la película La Odisea', query: 'La Odisea', autoplay: true, preferType: 'movie' });
   assert.deepEqual(parseVoiceCommand('ponme La Odisea'), { raw: 'ponme La Odisea', query: 'La Odisea', autoplay: true, preferType: '' });
-  assert.deepEqual(parseVoiceCommand('búscame El rey Mono 2 en Películas Edwin'), { raw: 'búscame El rey Mono 2 en Películas Edwin', query: 'El rey Mono 2', autoplay: false, preferType: '' });
+  assert.deepEqual(parseVoiceCommand('búscame El rey Mono 2 en la Cartelera'), { raw: 'búscame El rey Mono 2 en la Cartelera', query: 'El rey Mono 2', autoplay: false, preferType: '' });
   assert.deepEqual(parseVoiceCommand('pon el canal Telemicro por favor'), { raw: 'pon el canal Telemicro por favor', query: 'Telemicro', autoplay: true, preferType: 'live' });
   assert.deepEqual(parseVoiceCommand('Dexter'), { raw: 'Dexter', query: 'Dexter', autoplay: false, preferType: '' });
 });

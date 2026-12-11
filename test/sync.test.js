@@ -103,7 +103,7 @@ test('perfiles con el mismo nombre en dos TVs son la misma persona', () => {
 
 test('de punta a punta: crear el usuario, entrar en otra TV, avanzar y quitar', async t => {
   t.after(sync.stop);
-  const handle = createHandler(memoryStore());
+  const handle = createHandler(memoryStore(), { invite: '13572468' });
   let online = true;
   let calls = 0;
   const call = async body => {
@@ -119,7 +119,11 @@ test('de punta a punta: crear el usuario, entrar en otra TV, avanzar y quitar', 
   assert.equal(sync.hasLocalData(), true);
 
   // TV 1 (la app de verdad) crea el usuario y sube lo suyo.
-  await sync.start(await sync.open('signup', 'casa', '204816'), true);
+  // Sin el código de invitación de la casa no se crea.
+  await assert.rejects(sync.checkInvite('11112222'), /no es correcto/);
+  await assert.rejects(sync.open('signup', 'casa', '204816'), /no es correcto/);
+  await sync.checkInvite('13572468');
+  await sync.start(await sync.open('signup', 'casa', '204816', '13572468'), true);
   assert.equal(sync.username(), 'casa');
   // TV 2 (a mano) entra y ve por dónde iba.
   const tv2 = await call({ op: 'login', user: 'casa', pin: '204816' });

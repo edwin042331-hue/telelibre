@@ -2,6 +2,8 @@
 // dónde va cada película). El servidor no interpreta ese contenido: la TV decide qué sube y cómo se junta.
 //
 // Nada de datos personales: solo un usuario y una clave de 6 números (guardada con scrypt, nunca como se escribió).
+// Crear un usuario pide además el código de invitación de la casa (8 números): vive en Netlify, nunca en el repo, y probar
+// códigos al azar no sirve. Así nadie de afuera puede crear usuarios ni gastar el servidor.
 //
 // store es el almacén: { get(clave) -> { value, tag } | null, put(clave, valor, tag) -> bool, del(clave), count(prefijo) }
 //   put con tag null: solo si no existe · con un tag: solo si nadie lo cambió desde que se leyó · sin tag: siempre.
@@ -9,18 +11,21 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypt
 
 const MAX_BODY = 1024 * 1024;
 const MAX_DOC = 1024 * 1024;
-const MAX_USERS = 300;
+const MAX_USERS = 50;
 const MAX_SESSIONS = 20;
 const SIGNUPS_PER_DAY = 5; // por conexión a internet
 const TRIES = 8;
 const LOCK_MS = 15 * 60 * 1000;
+const INVITE_FAILS = 10; // códigos malos por conexión al día
+const INVITE_FAILS_ALL = 60; // y entre todas las conexiones: pasado eso, ese día nadie crea usuarios
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const USER_RE = /^[a-z0-9]{3,20}$/;
 const PIN_RE = /^\d{6}$/;
+const INVITE_RE = /^\d{8}$/;
 const KEY_RE = /^[a-z0-9]{1,24}\|[^\u0000]{1,400}$/i;
 
-const STATUS = { off: 401, login: 401, taken: 409, busy: 409, big: 413, locked: 429, slow: 429, full: 507, server: 500 };
+const STATUS = { off: 401, login: 401, invite: 403, taken: 409, busy: 409, big: 413, locked: 429, slow: 429, tries: 429, full: 507, server: 500 };
 
 const sha = text => createHash('sha256').update(text).digest('hex');
 const pinHash = (pin, salt) => scryptSync(pin, salt, 32).toString('hex');
@@ -43,8 +48,11 @@ function reply(status, body) {
   });
 }
 
-export function createHandler(store, clock) {
-  const now = clock || Date.now;
+// opts.invite: el código de invitación (sin él no se aceptan usuarios nuevos) · opts.clock: el reloj, para las pruebas.
+export function createHandler(store, opts) {
+  const now = (opts && opts.clock) || Date.now;
+  const code = String((opts && opts.invite) || '').trim();
+  const invite = INVITE_RE.test(code) ? code : '';
 
   // Lee, cambia y guarda; si otra TV guardó en el medio, vuelve a empezar con lo nuevo.
   async function edit(user, change) {
@@ -61,8 +69,33 @@ export function createHandler(store, clock) {
     return typeof token === 'string' && token.length > 30 && account.sessions.indexOf(sha(token)) >= 0;
   }
 
+  // null si es el código de la casa. Los malos se cuentan por conexión y entre todas: pasado el tope, ese día no se
+  // acepta ninguno (ni el bueno), así que probar al azar, aunque sea desde muchas conexiones, no llega a nada.
+  async function wrongInvite(typed, ip) {
+    const text = String(typed || '');
+    if (!INVITE_RE.test(text)) return { error: 'invite' };
+    const mark = 'iv/' + sha('telelibre:' + ip).slice(0, 24);
+    const day = r => r && now() - r.value.t < DAY_MS ? r.value : { n: 0, t: now() };
+    const mine = day(await store.get(mark));
+    const all = day(await store.get('iv/all'));
+    if (mine.n >= INVITE_FAILS || all.n >= INVITE_FAILS_ALL) return { error: 'tries' };
+    if (sameHash(sha(text), sha(invite))) return null;
+    await store.put(mark, { n: mine.n + 1, t: mine.t });
+    await store.put('iv/all', { n: all.n + 1, t: all.t });
+    return { error: 'invite' };
+  }
+
   const ops = {
+    // La TV pregunta si el código sirve antes de pedir el usuario y la clave.
+    async invite(user, b, ip) {
+      if (!invite || await store.count('u/') >= MAX_USERS) return { error: 'full' };
+      return await wrongInvite(b.invite, ip) || { ok: true };
+    },
+
     async signup(user, b, ip) {
+      if (!invite) return { error: 'full' };
+      const bad = await wrongInvite(b.invite, ip);
+      if (bad) return bad;
       if (!PIN_RE.test(b.pin)) return { error: 'pin' };
       if (easyPin(b.pin)) return { error: 'easy' };
       const mark = 'ip/' + sha('telelibre:' + ip).slice(0, 24);
@@ -153,7 +186,7 @@ export function createHandler(store, clock) {
     let b = null;
     try { b = JSON.parse(text); } catch (e) { /* se contesta abajo */ }
     const user = b && String(b.user || '').toLowerCase();
-    if (!b || !Object.hasOwn(ops, b.op) || !USER_RE.test(user)) return reply(400, { error: 'request' });
+    if (!b || !Object.hasOwn(ops, b.op) || (b.op !== 'invite' && !USER_RE.test(user))) return reply(400, { error: 'request' });
     try {
       const r = await ops[b.op](user, b, String(ip || ''));
       return reply(r.error ? STATUS[r.error] || 400 : 200, r);

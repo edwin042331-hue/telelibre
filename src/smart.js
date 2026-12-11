@@ -367,7 +367,7 @@ export function resolveTheme(setting, d) {
 // ---------- Comandos de voz naturales en español ----------
 const VOICE_PLAY_RE = /^(?:dale\s+play|quiero\s+ver|vamos\s+a\s+ver|ponme|poner|pon|reproduce|reproducir|abre|abrir|ver|play)\b\s*/i;
 const VOICE_SEARCH_RE = /^(?:b[uú]scame|buscar|busca|encu[eé]ntrame|encuentra|mu[eé]strame|muestra)\b\s*/i;
-const VOICE_SUFFIX_RE = /\s+(?:en\s+pel[ií]culas\s+edwin|en\s+telelibre|en\s+la\s+app|por\s+favor)$/i;
+const VOICE_SUFFIX_RE = /\s+(?:en\s+(?:la\s+)?cartelera|en\s+telelibre|en\s+la\s+app|por\s+favor)$/i;
 
 export function parseVoiceCommand(rawText) {
   const raw = String(rawText || '').trim();

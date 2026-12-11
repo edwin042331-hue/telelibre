@@ -1,4 +1,4 @@
-// Motor inteligente auto-reparable y auto-explicativo para Películas y Series Edwin.
+// Motor inteligente auto-reparable y auto-explicativo para la Cartelera (películas y series).
 import { isResolvableServer, probePoseidonHealth, fetchLiveServers, findSlugLive, deriveQualityFromServers } from './resolvers.js';
 import { syncPoseidonCatalogItem } from './poseidon.js';
 

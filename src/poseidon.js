@@ -2200,7 +2200,7 @@ export function refreshPoseidonSeriesSeasons(series) {
   }).catch(() => ({ seasons: series.seasons || [], addedCount: 0 }));
 }
 
-export const EDWIN_GENRES = [
+export const CARTELERA_GENRES = [
   { id: 'all', label: '🎬 Inicio' },
   { id: 'latest', label: '🆕 Últimas' },
   { id: 'trending', label: '🔥 Tendencias' },
@@ -2263,7 +2263,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
   const list = movies || getPoseidonMoviesSync();
   const rows = [];
 
-  // Búsqueda por texto dentro de Películas Edwin
+  // Búsqueda por texto dentro de la Cartelera
   if (searchQuery && typeof searchQuery === 'string' && searchQuery.trim()) {
     const qRaw = searchQuery.trim();
     const qNorm = searchText(qRaw).replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -2316,7 +2316,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
 
   const genre = filterGenre || 'all';
 
-  // Si se filtra por un género específico dentro de Películas Edwin
+  // Si se filtra por un género específico dentro de la Cartelera
   if (genre !== 'all') {
     if (genre === 'latest') {
       const fallbackLatest = list.filter(m => m.type !== 'series').slice(0, 30);
@@ -2346,7 +2346,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
         .sort((a, b) => a.featuredRank - b.featuredRank).slice(0, 20);
       const cartela = featured.length ? featured : list.filter(m => m.type !== 'series').slice(0, 20);
       if (cartela.length) {
-        rows.push({ id: 'ps:tab_trending_featured', title: '⭐ Cartelera Estelar Edwin', items: cartela });
+        rows.push({ id: 'ps:tab_trending_featured', title: '⭐ Cartelera Estelar', items: cartela });
       }
       return rows;
     }
@@ -2522,7 +2522,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     });
   }
 
-  // Fila 0: Cartelera Estelar Edwin (prioriza featuredRank dinámico del catálogo, con respaldo estático)
+  // Fila 0: Cartelera Estelar (prioriza featuredRank dinámico del catálogo, con respaldo estático)
   const TOP_IDS = [
     1368337, // La Odisea
     1400837, // Madre siniestra
@@ -2561,7 +2561,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
   if (tendencias.length >= 3) {
     rows.push({
       id: 'ps:tendencias',
-      title: '🔥 Cartelera Estelar Edwin (' + tendencias.length + ')',
+      title: '🔥 Cartelera Estelar (' + tendencias.length + ')',
       items: tendencias
     });
   }
@@ -2615,7 +2615,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
   if (seriesList.length >= 1) {
     rows.push({
       id: 'ps:series',
-      title: '📺 Series Películas Edwin (' + seriesList.length + ')',
+      title: '📺 Series de la Cartelera (' + seriesList.length + ')',
       items: seriesList
     });
   }

@@ -69,7 +69,7 @@ export function formatLanguagesSummary(langs) {
 export function itemTags(item) {
   if (item.type === 'series') {
     const sCount = Array.isArray(item.seasons) ? item.seasons.length : (item.seasons || 0);
-    const srcTag = item.src === 'poseidon' ? 'Películas Edwin' : item.src === 'tmdb' ? 'TMDB · ficha informativa' : 'Pluto TV';
+    const srcTag = item.src === 'poseidon' ? 'Cartelera' : item.src === 'tmdb' ? 'TMDB · ficha informativa' : 'Pluto TV';
     return [item.year, ratingLabel(item.rating), item.genre, sCount ? sCount + (sCount === 1 ? ' temporada' : ' temporadas') : '', srcTag].filter(Boolean).map(String);
   }
   if (item.type === 'episode') {

@@ -109,7 +109,7 @@ export function createSettingsScreen(app) {
 
     section('Películas');
     const poseidonOn = s.sources['poseidon'] !== false;
-    list.appendChild(item('Películas Edwin · Estrenos de Cine y Series', onOff(poseidonOn), () => {
+    list.appendChild(item('Cartelera · Estrenos de cine y series', onOff(poseidonOn), () => {
       s.sources['poseidon'] = !poseidonOn;
       saveSettings();
       app.rebuild();
@@ -210,7 +210,7 @@ export function createSettingsScreen(app) {
     list.appendChild(h('img', { class: 'tmdb-logo', src: './icons/tmdb-logo.svg', alt: 'TMDB' }));
     list.appendChild(h('p', { class: 'about', text: 'This product uses the TMDB API but is not endorsed or certified by TMDB. https://www.themoviedb.org' }));
     list.appendChild(h('p', { class: 'about', text:
-      'TeleLibre ' + __APP_VERSION__ + ' · ' + platformLabel + '. No aloja videos: reúne canales de fuentes comunitarias, películas de Internet Archive y fichas de Películas Edwin. ' +
+      'TeleLibre ' + __APP_VERSION__ + ' · ' + platformLabel + '. No aloja videos: reúne canales de fuentes comunitarias, películas de Internet Archive y fichas de la Cartelera. ' +
       'Las fichas de TMDB son informativas; la disponibilidad de video se comprueba por separado. Si un canal no carga, puede haber cambiado o estar restringido por país.' +
       (app.data.httpsHidden ? ' En la versión web se ocultan ' + app.data.httpsHidden + ' canales http que el navegador bloquea; en la app de la TV sí aparecen.' : '')
     }));

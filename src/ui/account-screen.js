@@ -1,5 +1,6 @@
 // Tu usuario: crearlo, entrar y ver si todo está al día. Con el mismo usuario en cada TV, los perfiles, Mi lista y lo que
-// quedó a medias aparecen solos. No pide correo ni teléfono: un nombre y una clave de 6 números.
+// quedó a medias aparecen solos. No pide correo ni teléfono: un nombre y una clave de 6 números. Crearlo pide además el
+// código de invitación de la casa (8 números), para que nadie de afuera pueda.
 import { h, clear } from './dom.js';
 import { focus, getFocused } from './focus.js';
 import { icon } from './icons.js';
@@ -8,6 +9,7 @@ import { createPinPad, paintDots, digitOf } from './pin-screen.js';
 import * as sync from '../sync.js';
 
 const PIN = 6;
+const CODE = 8;
 
 function isEasy(pin) {
   return /^(\d)\1+$/.test(pin) || '01234567890'.indexOf(pin) >= 0 || '09876543210'.indexOf(pin) >= 0;
@@ -19,11 +21,12 @@ export function createAccountScreen(app) {
   const body = h('div', { class: 'account-body' });
   const el = h('section', { class: 'screen account-screen' }, [title, hint, body]);
 
-  // start (sin usuario) · name · pin · again (repetir la clave) · busy · home (con usuario)
+  // start (sin usuario) · code (código de invitación, al crear) · name · pin · again (repetir la clave) · busy · home
   let step = 'start';
   let mode = 'signup'; // signup · login · change
   let first = '';
   let pin = '';
+  let invite = ''; // el código ya revisado: si vuelve atrás, no se pide otra vez
 
   const nameBox = h('div', { class: 'search-query url-value' });
   const kb = createKeyboard('user', v => {
@@ -55,11 +58,26 @@ export function createAccountScreen(app) {
 
   function showStart() {
     put('start', 'Tu usuario en todas las TVs',
-      'Créalo una sola vez y entra con él en cada televisor: tus perfiles, Mi lista y lo que dejaste a medias te siguen. No pide correo ni teléfono.',
+      'Créalo una sola vez con el código de invitación de la casa y entra con él en cada televisor: tus perfiles, Mi lista y lo que dejaste a medias te siguen. No pide correo ni teléfono.',
       actions([
-        button('plus', 'Crear mi usuario', () => { mode = 'signup'; showName(); }, true),
+        button('plus', 'Crear mi usuario', () => { mode = 'signup'; if (invite) showName(); else showCode(); }, true),
         button('check', 'Ya tengo usuario', () => { mode = 'login'; showName(); })
       ]));
+  }
+
+  function showCode() {
+    pin = '';
+    paintDots(dots, 0, CODE);
+    put('code', 'Código de invitación', 'Son 8 números: te lo da quien maneja TeleLibre en la casa. Sirven los números del control.', [dots, pad]);
+  }
+
+  function afterCode() {
+    const typed = pin;
+    showBusy();
+    sync.checkInvite(typed).then(() => { invite = typed; showName(); }, err => {
+      app.toast(err.message, 5000);
+      if (err.code === 'invite' || !err.code) showCode(); else showStart();
+    });
   }
 
   function showName() {
@@ -84,12 +102,13 @@ export function createAccountScreen(app) {
   }
 
   function press(k) {
-    if (step !== 'pin' && step !== 'again') return;
+    if (step !== 'pin' && step !== 'again' && step !== 'code') return;
+    const size = step === 'code' ? CODE : PIN;
     if (k === 'del') pin = pin.slice(0, -1);
-    else if (k === 'ok') { if (pin.length < PIN) { app.toast('La clave tiene 6 números'); return; } }
-    else if (pin.length < PIN) pin += k;
-    paintDots(dots, pin.length, PIN);
-    if (pin.length === PIN) afterPin();
+    else if (k === 'ok') { if (pin.length < size) { app.toast(step === 'code' ? 'El código tiene 8 números' : 'La clave tiene 6 números'); return; } }
+    else if (pin.length < size) pin += k;
+    paintDots(dots, pin.length, size);
+    if (pin.length === size) { if (step === 'code') afterCode(); else afterPin(); }
   }
 
   function afterPin() {
@@ -121,7 +140,7 @@ export function createAccountScreen(app) {
       }, fail);
       return;
     }
-    sync.open(asked, kb.getValue(), typed).then(session => {
+    sync.open(asked, kb.getValue(), typed, asked === 'signup' ? invite : undefined).then(session => {
       if (asked === 'signup' || !sync.hasLocalData()) { enter(session, asked === 'signup'); return; }
       let chosen = false;
       app.menu.open({
@@ -140,7 +159,7 @@ export function createAccountScreen(app) {
     showBusy();
     sync.start(session, keepLocal);
     kb.setValue('');
-    first = pin = '';
+    first = pin = invite = '';
     app.onSignedIn();
     app.toast(mode === 'signup' ? 'Listo: entra con «' + session.user + '» en tus otras TVs' : 'Listo: esta TV ya está al día con «' + session.user + '»', 5000);
   }
@@ -148,6 +167,7 @@ export function createAccountScreen(app) {
   function fail(err) {
     app.toast(err.message, 5000);
     if (mode === 'change') { if (sync.username()) showHome(); else showStart(); }
+    else if (err.code === 'invite') { invite = ''; showCode(); }
     else if (err.code === 'taken') showName();
     else if (err.code === 'login' || !err.code) showPin();
     else showStart();
@@ -197,8 +217,9 @@ export function createAccountScreen(app) {
     // params.mode: 'signup' o 'login' para ir directo (desde la invitación del inicio).
     mount(params) {
       kb.setValue('');
+      invite = '';
       if (sync.username()) showHome();
-      else if (params.mode) { mode = params.mode; showName(); }
+      else if (params.mode) { mode = params.mode; if (mode === 'signup') showCode(); else showName(); }
       else showStart();
     },
     // Un repintado de fondo no debe mover el foco ni borrar lo que se está escribiendo.
@@ -212,7 +233,7 @@ export function createAccountScreen(app) {
     },
     onRawKey(e) {
       if (step === 'name') return handlePhysicalKey(e, kb);
-      if (step !== 'pin' && step !== 'again') return false;
+      if (step !== 'pin' && step !== 'again' && step !== 'code') return false;
       const d = e.keyCode === 8 && pin ? 'del' : digitOf(e);
       if (d === null) return false;
       press(d);
@@ -221,7 +242,7 @@ export function createAccountScreen(app) {
     onAction(action) {
       if (step === 'busy') return true;
       if (action !== 'back') return false;
-      if (step === 'name') showStart();
+      if (step === 'name' || step === 'code') showStart();
       else if (step === 'pin') { if (mode === 'change') showHome(); else showName(); }
       else if (step === 'again') showPin();
       else return false;
