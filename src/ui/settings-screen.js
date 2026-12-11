@@ -9,6 +9,7 @@ import { VOD_SOURCES, isVodSourceOn } from '../vod.js';
 import { platform, platformLabel } from '../platform.js';
 import { load, storageUsage, profiles, activeProfile, removeProfile } from '../store.js';
 import { recentErrors, clearErrors } from '../diag.js';
+import { available as hasAccounts, username, statusText } from '../sync.js';
 import { formatClock } from './format.js';
 
 function item(label, value, onEnter, extraClass) {
@@ -42,6 +43,12 @@ export function createSettingsScreen(app) {
       if (activeProfile().kids) list.appendChild(item('Cambiar de perfil', 'Pide el PIN', () => app.push('profiles')));
       else list.appendChild(item('Salir del modo infantil', 'Pide el PIN', () => app.push('pin', { mode: 'unlock' })));
       return;
+    }
+
+    if (hasAccounts()) {
+      section('Tu usuario');
+      list.appendChild(username() ? item('Usuario: ' + username(), statusText(), () => app.push('account'))
+        : item('Crear mi usuario o entrar', 'Sigue donde te quedaste en cualquier TV', () => app.push('account')));
     }
 
     section('Perfiles');

@@ -24,12 +24,15 @@ import android.provider.Settings;
 import android.speech.RecognizerIntent;
 import android.util.Log;
 import android.view.KeyEvent;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -59,6 +62,8 @@ public class MainActivity extends Activity {
     // El instalador de Android avisa el resultado abriendo la app con esta acción.
     private static final String ACTION_INSTALL_STATUS = "com.telelibre.tv.INSTALL_STATUS";
     private static final String SHOWCASE_CHANNEL_PROVIDER_ID = "telelibre-showcase";
+
+    private static long lastEngineCrash = 0;
 
     private WebView web;
     // Contenido pedido desde "Seguir viendo" de Google TV, esperando a que la app lo recoja.
@@ -91,6 +96,23 @@ public class MainActivity extends Activity {
             @Override
             public Bitmap getDefaultVideoPoster() {
                 return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+            }
+        });
+        web.setWebViewClient(new WebViewClient() {
+            // Si la TV se queda sin memoria, Android mata el motor web y con él se cerraba la app entera: ahora se vuelve a abrir.
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                Log.w(TAG, "Android cerró el motor web; se abre de nuevo");
+                if (view != web) return true;
+                web = null;
+                if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
+                view.destroy();
+                // Dos veces seguidas en un minuto: algo más grave, mejor cerrar que dar vueltas sin fin.
+                long now = System.currentTimeMillis();
+                boolean again = now - lastEngineCrash < 60000;
+                lastEngineCrash = now;
+                if (again) finish(); else recreate();
+                return true;
             }
         });
         web.addJavascriptInterface(new NativeBridge(), "TeleLibreNative");
@@ -288,7 +310,9 @@ public class MainActivity extends Activity {
     }
 
     private void js(final String code) {
-        runOnUiThread(() -> web.evaluateJavascript(code, null));
+        runOnUiThread(() -> {
+            if (web != null) web.evaluateJavascript(code, null);
+        });
     }
 
     /** Botones que el WebView no convierte en keydown útiles; las flechas, OK y números sí llegan solos. */
@@ -326,10 +350,22 @@ public class MainActivity extends Activity {
     public boolean dispatchKeyEvent(KeyEvent event) {
         String action = actionFor(event.getKeyCode());
         if (action == null) return super.dispatchKeyEvent(event);
-        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+        boolean repeat = event.getRepeatCount() > 0;
+        if ("enter".equals(action)) {
+            // OK: la web necesita saber cuándo se suelta para distinguir un toque de "mantener OK" (opciones).
+            if (down || event.getAction() == KeyEvent.ACTION_UP) {
+                js("window.__telelibreOk && window.__telelibreOk(" + down + "," + repeat + ")");
+            }
+        } else if (down && (!repeat || repeatable(action))) {
             js("window.__telelibreKey && window.__telelibreKey('" + action + "')");
         }
         return true;
+    }
+
+    /** Botones que sí se repiten al dejarlos presionados; los demás (Atrás, Pausa, Menú…) cuentan una sola vez. */
+    private static boolean repeatable(String action) {
+        return "chup".equals(action) || "chdown".equals(action) || "ff".equals(action) || "rw".equals(action);
     }
 
     @Override
@@ -367,8 +403,10 @@ public class MainActivity extends Activity {
     protected void onPause() {
         activityResumed = false;
         // Guardar el punto de la película antes de que Android congele la app (TV apagada o cambio de app).
-        web.evaluateJavascript("window.__telelibreHidden && window.__telelibreHidden()", null);
-        web.onPause();
+        if (web != null) {
+            web.evaluateJavascript("window.__telelibreHidden && window.__telelibreHidden()", null);
+            web.onPause();
+        }
         super.onPause();
     }
 
@@ -376,6 +414,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         activityResumed = true;
+        if (web == null) return;
         web.onResume();
         web.requestFocus();
         js("window.__telelibreResume && window.__telelibreResume()");
@@ -386,7 +425,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        web.destroy();
+        if (web != null) web.destroy();
         super.onDestroy();
     }
 

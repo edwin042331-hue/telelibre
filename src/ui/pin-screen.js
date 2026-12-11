@@ -8,11 +8,33 @@ import { state, saveSettings } from '../store.js';
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'del', '0', 'ok'];
 const LABELS = { del: 'Borrar', ok: 'Listo' };
 
+// Teclado de números con el control (también lo usa la pantalla de usuario).
+export function createPinPad(press) {
+  const pad = h('div', { class: 'pin-pad' });
+  KEYS.forEach((k, i) => {
+    if (i % 3 === 0) pad.appendChild(h('div', { class: 'kb-row' }));
+    const key = h('div', { class: 'key focusable' + (k.length > 1 ? ' wide' : ''), text: LABELS[k] || k });
+    key._onEnter = () => press(k);
+    pad.lastChild.appendChild(key);
+  });
+  return pad;
+}
+
+export function paintDots(dots, n, total) {
+  clear(dots);
+  for (let i = 0; i < total; i++) dots.appendChild(h('span', { class: 'pin-dot' + (i < n ? ' on' : '') }));
+}
+
+// Números del control remoto o del teclado.
+export function digitOf(e) {
+  return e.keyCode >= 48 && e.keyCode <= 57 ? String(e.keyCode - 48) : e.keyCode >= 96 && e.keyCode <= 105 ? String(e.keyCode - 96) : null;
+}
+
 export function createPinScreen(app) {
   const title = h('h1', { class: 'screen-title' });
   const hint = h('p', { class: 'hint' });
   const dots = h('div', { class: 'pin-dots' });
-  const pad = h('div', { class: 'pin-pad' });
+  const pad = createPinPad(press);
   const el = h('section', { class: 'screen pin-screen' }, [title, hint, dots, pad]);
 
   // 'set': crea PIN y activa el modo infantil · 'set-only': solo crea el PIN (perfil infantil nuevo)
@@ -23,8 +45,7 @@ export function createPinScreen(app) {
   let first = '';
 
   function paint() {
-    clear(dots);
-    for (let i = 0; i < 4; i++) dots.appendChild(h('span', { class: 'pin-dot' + (i < value.length ? ' on' : '') }));
+    paintDots(dots, value.length, 4);
   }
 
   function fail(msg) {
@@ -73,13 +94,6 @@ export function createPinScreen(app) {
     if (value.length === 4) submit();
   }
 
-  KEYS.forEach((k, i) => {
-    if (i % 3 === 0) pad.appendChild(h('div', { class: 'kb-row' }));
-    const key = h('div', { class: 'key focusable' + (k.length > 1 ? ' wide' : ''), text: LABELS[k] || k });
-    key._onEnter = () => press(k);
-    pad.lastChild.appendChild(key);
-  });
-
   return {
     name: 'pin',
     el,
@@ -98,9 +112,8 @@ export function createPinScreen(app) {
     firstFocus() {
       return pad.querySelector('.focusable');
     },
-    // Números del control remoto o del teclado.
     onRawKey(e) {
-      const d = e.keyCode >= 48 && e.keyCode <= 57 ? String(e.keyCode - 48) : e.keyCode >= 96 && e.keyCode <= 105 ? String(e.keyCode - 96) : null;
+      const d = digitOf(e);
       if (d === null) return false;
       press(d);
       return true;

@@ -2,7 +2,7 @@
 // MP4 con duración conocida: permite pausar, adelantar y reanudar donde se quedó.
 import { getText } from './net.js';
 import { load, save } from './store.js';
-import { parseM3U } from './m3u.js';
+import { readList } from './m3u.js';
 
 const SEARCH = 'https://archive.org/advancedsearch.php';
 const CACHE_TTL = 24 * 60 * 60 * 1000;
@@ -241,39 +241,36 @@ function searchUrl(query, rows) {
   return SEARCH + '?' + params.join('&');
 }
 
-function parseSource(source, text) {
-  if (source.kind === 'pluto') return parseM3U(text).map(e => plutoMovie(e, source)).filter(Boolean);
-  if (source.kind === 'custom-vod') return parseM3U(text).map((e, i) => customVodMovie(e, source, i)).filter(Boolean);
+function readSource(source, text) {
+  if (source.kind === 'pluto') return readList(text, e => plutoMovie(e, source));
+  if (source.kind === 'custom-vod') return readList(text, (e, i) => customVodMovie(e, source, i));
   return JSON.parse(text).response.docs.map(d => toMovie(d, source)).filter(Boolean);
 }
 
-function fetchSource(source, force) {
-  const cached = source.noCache ? null : load('vod:' + source.id, null);
-  if (!force && cached && Date.now() - cached.t < CACHE_TTL) return Promise.resolve({ source, movies: cached.movies, fromCache: true });
-  const url = (source.kind === 'pluto' || source.kind === 'custom-vod') ? source.url : searchUrl(source.query, source.rows);
-  return getText(url, 30000).then(text => {
-    const movies = parseSource(source, text);
-    if (!source.noCache) save('vod:' + source.id, { t: Date.now(), movies });
-    return { source, movies, fromCache: false };
-  }, err => {
-    if (cached) return { source, movies: cached.movies, fromCache: true, stale: true, error: err.message };
-    return { source, movies: [], error: err.message };
-  });
-}
-
-export function loadMovies(settings, opts) {
-  const customVod = (settings && Array.isArray(settings.customVod) ? settings.customVod : [])
+// Las fuentes de películas encendidas, con las listas propias del usuario al final.
+export function activeVod(settings) {
+  const own = (settings && Array.isArray(settings.customVod) ? settings.customVod : [])
     .filter(c => c && c.enabled)
     .map(c => Object.assign({ kind: 'custom-vod', noCache: true }, c));
-  const sources = VOD_SOURCES.filter(s => isVodSourceOn(s, settings)).concat(customVod);
-  return Promise.all(sources.map(s => fetchSource(s, opts && opts.force).then(r => {
-    if (opts && opts.onProgress) opts.onProgress(r);
-    return r;
-  }))).then(results => {
-    const seen = {};
-    const movies = [];
-    results.forEach(r => r.movies.forEach(m => { if (!seen[m.key]) { seen[m.key] = true; movies.push(m); } }));
-    return { results, movies };
+  return VOD_SOURCES.filter(s => isVodSourceOn(s, settings)).concat(own);
+}
+
+// Mismas opciones que loadSource (sources.js).
+export function loadVod(source, opts) {
+  const o = opts || {};
+  const saved = () => (source.noCache ? null : load('vod:' + source.id, null));
+  const copy = o.force ? null : saved();
+  const old = !!copy && Math.abs(Date.now() - copy.t) >= CACHE_TTL;
+  if (copy && (o.saved || !old)) return Promise.resolve({ source, movies: copy.movies, fromCache: true, old });
+  const url = (source.kind === 'pluto' || source.kind === 'custom-vod') ? source.url : searchUrl(source.query, source.rows);
+  return getText(url, 30000).then(text => readSource(source, text)).then(movies => {
+    if (!movies.length) throw new Error('llegó vacía');
+    if (!source.noCache) save('vod:' + source.id, { t: Date.now(), movies });
+    return { source, movies, fromCache: false };
+  }).catch(err => {
+    const last = copy || saved();
+    if (last) return { source, movies: last.movies, fromCache: true, stale: true, error: err.message };
+    return { source, movies: [], error: err.message };
   });
 }
 

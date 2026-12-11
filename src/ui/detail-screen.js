@@ -1,6 +1,7 @@
 // Ficha de película: póster, datos, sinopsis y acciones (Reanudar / Desde el inicio / Mi lista).
 import { h, clear } from './dom.js';
 import { icon } from './icons.js';
+import { createBackdrop } from './backdrop.js';
 import { focus, getFocused } from './focus.js';
 import { itemTags, formatTime, formatAudioLabel } from './format.js';
 import { getProgress, isFavorite, toggleFavorite } from '../store.js';
@@ -10,7 +11,7 @@ import { resolvePoseidonUrls, isResolvableServer } from '../resolvers.js';
 import { inspectMediaStatus, healPoseidonItem } from '../engine.js';
 
 export function createDetailScreen(app) {
-  const bg = h('div', { class: 'detail-bg' });
+  const bg = createBackdrop('detail-bg', 16 / 9);
   const poster = h('img', { class: 'detail-poster', alt: '' });
   const title = h('h1', { class: 'detail-title' });
   const tags = h('div', { class: 'tags' });
@@ -20,7 +21,7 @@ export function createDetailScreen(app) {
   const actions = h('div', { class: 'actions' });
   const engineNote = h('div', { class: 'engine-note' });
   const el = h('section', { class: 'screen detail-screen' }, [
-    bg, h('div', { class: 'detail-shade' }),
+    bg.el, h('div', { class: 'detail-shade' }),
     h('div', { class: 'detail-body' }, [poster, h('div', { class: 'detail-info' }, [title, tags, progressBar, progressText, actions, engineNote, desc])])
   ]);
 
@@ -288,8 +289,7 @@ export function createDetailScreen(app) {
       const available = getAvailableLangs();
       selectedLang = pickBestInitialLang(available);
       const my = ++token;
-      const artUrl = movie.art || movie.poster;
-      bg.style.backgroundImage = artUrl ? 'url("' + artUrl.replace(/"/g, '%22') + '")' : 'none';
+      bg.load(movie.art || movie.poster);
       poster.removeAttribute('src');
       if (movie.poster) poster.src = movie.poster;
       title.textContent = movie.name;

@@ -185,28 +185,34 @@ function languageOf(name, country, source) {
 // Une las listas: el mismo tvg-id en varias calidades/fuentes queda como un canal con URLs alternativas,
 // que el reproductor prueba en orden si la primera falla.
 export function mergeChannels(lists) {
+  // Guardan la posición en out. Un canal solo se copia cuando hay que juntarlo con otro (las listas no se tocan).
   const byKey = {};
   const byUrl = {};
+  const copied = {};
   const out = [];
   lists.forEach(list => list.forEach(ch => {
     const url = ch.urls[0];
-    const existing = byUrl[url] || byKey[ch.key];
-    if (existing) {
-      if (existing.urls.indexOf(url) < 0) existing.urls.push(url);
-      byUrl[url] = existing;
-      ch.cats.forEach(c => { if (existing.cats.indexOf(c) < 0) existing.cats.push(c); });
-      if (existing.cats.length > 1) existing.cats = existing.cats.filter(c => c !== 'other');
-      // Solo queda marcado como geo-bloqueado / no 24-7 si todas sus URLs lo están.
-      existing.geo = existing.geo && ch.geo;
-      existing.not247 = existing.not247 && ch.not247;
-      if (!existing.logo) existing.logo = ch.logo;
-      if (!existing.country) existing.country = ch.country;
+    let at = byUrl[url];
+    if (at === undefined) at = byKey[ch.key];
+    if (at === undefined) {
+      byKey[ch.key] = byUrl[url] = out.length;
+      out.push(ch);
       return;
     }
-    const copy = Object.assign({}, ch, { urls: ch.urls.slice(), cats: ch.cats.slice() });
-    byKey[copy.key] = copy;
-    byUrl[url] = copy;
-    out.push(copy);
+    byUrl[url] = at;
+    if (!copied[at]) {
+      copied[at] = true;
+      out[at] = Object.assign({}, out[at], { urls: out[at].urls.slice(), cats: out[at].cats.slice() });
+    }
+    const existing = out[at];
+    if (existing.urls.indexOf(url) < 0) existing.urls.push(url);
+    ch.cats.forEach(c => { if (existing.cats.indexOf(c) < 0) existing.cats.push(c); });
+    if (existing.cats.length > 1) existing.cats = existing.cats.filter(c => c !== 'other');
+    // Solo queda marcado como geo-bloqueado / no 24-7 si todas sus URLs lo están.
+    existing.geo = existing.geo && ch.geo;
+    existing.not247 = existing.not247 && ch.not247;
+    if (!existing.logo) existing.logo = ch.logo;
+    if (!existing.country) existing.country = ch.country;
   }));
   return out;
 }
@@ -231,17 +237,24 @@ function qualityRank(q) {
   return parseInt(q, 10) || 0;
 }
 
+// Con logo primero, luego por calidad y por nombre. Lo que se compara se calcula una vez por canal y no en cada
+// comparación: con 13,000 canales eran segundos en una TV lenta.
 export function sortChannels(list) {
-  return list.slice().sort((a, b) => {
-    const logo = (b.logo ? 1 : 0) - (a.logo ? 1 : 0);
-    if (logo) return logo;
-    const q = qualityRank(b.quality) - qualityRank(a.quality);
-    if (q) return q;
-    const an = a.name.toLowerCase();
-    const bn = b.name.toLowerCase();
-    return an < bn ? -1 : an > bn ? 1 : 0;
-  });
+  return list
+    .map((ch, i) => ({ ch, i, logo: ch.logo ? 1 : 0, q: qualityRank(ch.quality), n: ch.name.toLowerCase() }))
+    .sort((a, b) => b.logo - a.logo || b.q - a.q || (a.n < b.n ? -1 : a.n > b.n ? 1 : a.i - b.i))
+    .map(x => x.ch);
 }
+
+// Reparte los canales por lo que diga keysOf (categorías, país…) sin cambiarles el orden.
+function groupBy(channels, keysOf) {
+  const groups = {};
+  channels.forEach(ch => keysOf(ch).forEach(k => { (groups[k] = groups[k] || []).push(ch); }));
+  return groups;
+}
+
+const catsOf = ch => ch.cats;
+const countryOfChannel = ch => (ch.country ? [ch.country] : []);
 
 // Copia liviana para favoritos/recientes/progreso (sirve para canales y películas).
 export function snapshot(item) {
@@ -258,37 +271,41 @@ export function indexByKey(channels) {
 
 // Los favoritos y recientes se guardan como foto del canal; si sigue en el catálogo se usa la versión fresca
 // (las URLs de iptv-org cambian a menudo).
+// Un canal que llegó de otra TV viene sin enlaces: si esta no lo tiene en sus listas, no hay cómo abrirlo y no se muestra.
 export function resolveSaved(saved, byKey) {
-  return saved.map(s => byKey[s.key] || s);
+  return saved.map(s => byKey[s.key] || s).filter(s => s.type || (s.urls && s.urls.length));
 }
 
 // Filas de TV en vivo: RD primero, luego categorías y países con suficientes canales.
+// Se ordena todo una sola vez: cada fila es una parte de esa lista, ya en orden.
 export function buildRows(channels) {
   const rows = [];
-  const dominican = channels.filter(c => c.country === 'do');
-  if (dominican.length) rows.push({ id: 'country:do', title: 'Hecho en RD', items: sortChannels(dominican) });
+  const sorted = sortChannels(channels);
+  const byCat = groupBy(sorted, catsOf);
+  const byCountry = groupBy(sorted, countryOfChannel);
+  if (byCountry.do) rows.push({ id: 'country:do', title: 'Hecho en RD', items: byCountry.do });
 
   CATEGORIES.forEach(c => {
-    const items = channels.filter(ch => ch.cats.indexOf(c[0]) >= 0);
-    if (items.length >= 3) rows.push({ id: 'cat:' + c[0], title: c[1], items: sortChannels(items) });
+    const items = byCat[c[0]] || [];
+    if (items.length >= 3) rows.push({ id: 'cat:' + c[0], title: c[1], items });
   });
 
-  const counts = {};
-  channels.forEach(ch => { if (ROW_COUNTRIES.indexOf(ch.country) >= 0) counts[ch.country] = (counts[ch.country] || 0) + 1; });
-  Object.keys(counts)
-    .filter(code => counts[code] >= 8)
-    .sort((a, b) => counts[b] - counts[a])
+  // En el orden en que aparece cada país (los empates de cantidad quedan así).
+  const codes = [];
+  channels.forEach(ch => { if (ROW_COUNTRIES.indexOf(ch.country) >= 0 && codes.indexOf(ch.country) < 0) codes.push(ch.country); });
+  codes
+    .filter(code => byCountry[code].length >= 8)
+    .sort((a, b) => byCountry[b].length - byCountry[a].length)
     .slice(0, 12)
     .forEach(code => {
-      rows.push({ id: 'country:' + code, title: 'Desde ' + countryName(code), items: sortChannels(channels.filter(ch => ch.country === code)) });
+      rows.push({ id: 'country:' + code, title: 'Desde ' + countryName(code), items: byCountry[code] });
     });
   return rows;
 }
 
 // Sección "Del mundo": canales en otros idiomas, una fila por país (los que tienen suficientes canales).
 export function buildWorldRows(channels, limit) {
-  const byCountry = {};
-  channels.forEach(ch => { if (ch.country) (byCountry[ch.country] = byCountry[ch.country] || []).push(ch); });
+  const byCountry = groupBy(channels, countryOfChannel);
   return Object.keys(byCountry)
     .filter(code => byCountry[code].length >= 15)
     .sort((a, b) => byCountry[b].length - byCountry[a].length)
@@ -299,24 +316,45 @@ export function buildWorldRows(channels, limit) {
 // TV en inglés: mismas categorías pero en filas propias, para no mezclarlas con las de español.
 export function buildEnglishRows(channels) {
   const rows = [];
+  const byCat = groupBy(sortChannels(channels), catsOf);
   CATEGORIES.forEach(c => {
-    const items = channels.filter(ch => ch.cats.indexOf(c[0]) >= 0);
-    if (items.length >= 3) rows.push({ id: 'en:cat:' + c[0], title: c[1] + ' · en inglés', items: sortChannels(items) });
+    const items = byCat[c[0]] || [];
+    if (items.length >= 3) rows.push({ id: 'en:cat:' + c[0], title: c[1] + ' · en inglés', items });
   });
   return rows;
 }
 
 export function normalizeText(s) {
-  return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const low = String(s || '').toLowerCase();
+  // Casi todo viene sin acentos: quitarlos es lo caro.
+  return /[^\x00-\x7f]/.test(low) ? low.normalize('NFD').replace(/[\u0300-\u036f]/g, '') : low;
+}
+
+// Nombre y texto buscable de cada canal. Se prepara en la primera letra que se escribe y sirve para las siguientes.
+let textsOf = null;
+let texts = [];
+const labelText = {};
+
+function searchTexts(channels) {
+  if (textsOf === channels) return texts;
+  textsOf = channels;
+  texts = channels.map(ch => {
+    const name = normalizeText(ch.name);
+    const about = ch.country + '|' + ch.cats.join('|');
+    if (labelText[about] === undefined) labelText[about] = normalizeText(countryName(ch.country)) + ' ' + normalizeText(ch.cats.map(categoryLabel).join(' '));
+    return { name, about: labelText[about] };
+  });
+  return texts;
 }
 
 export function searchChannels(channels, query, limit) {
   const tokens = normalizeText(query).split(/\s+/).filter(Boolean);
   if (!tokens.length) return [];
   const scored = [];
-  channels.forEach(ch => {
-    const name = normalizeText(ch.name);
-    const hay = name + ' ' + normalizeText(countryName(ch.country)) + ' ' + normalizeText(ch.cats.map(categoryLabel).join(' '));
+  const ready = searchTexts(channels);
+  channels.forEach((ch, at) => {
+    const name = ready[at].name;
+    const hay = name + ' ' + ready[at].about;
     for (let i = 0; i < tokens.length; i++) if (hay.indexOf(tokens[i]) < 0) return;
     const score = name.indexOf(tokens[0]) === 0 ? 0 : name.indexOf(tokens[0]) >= 0 ? 1 : 2;
     scored.push({ ch, score });

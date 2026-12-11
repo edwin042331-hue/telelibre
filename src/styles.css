@@ -15,6 +15,8 @@ body {
   background: radial-gradient(ellipse at top right, #171929 0%, #090a10 62%);
   -webkit-transform-origin: 0 0; transform-origin: 0 0;
 }
+/* Con un video puesto no se ve: sin pintarlo, esa memoria queda para el video. */
+#app.behind { visibility: hidden; }
 
 .icon { display: inline-block; width: 40px; height: 40px; vertical-align: middle; }
 
@@ -41,7 +43,8 @@ body {
   display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center;
   border-radius: 0 16px 16px 0; color: #8d8d99;
 }
-.nav-item .icon { width: 38px; height: 38px; }
+/* Sin flex-shrink: 0 la etiqueta (oculta) le quitaba todo el ancho al icono y el menú compacto salía vacío. */
+.nav-item .icon { width: 38px; height: 38px; -webkit-flex-shrink: 0; flex-shrink: 0; }
 .nav-label { margin-left: 28px; font-size: 30px; font-weight: 600; opacity: 0; -webkit-transition: opacity 0.2s; transition: opacity 0.2s; }
 .sidebar.expanded .nav-label { opacity: 1; }
 .nav-item.active { color: #fff; }
@@ -66,8 +69,15 @@ body {
   position: absolute; top: -60px; right: -60px; width: 1300px; height: 600px; background-size: cover; background-position: center;
   -webkit-filter: blur(30px) saturate(1.3); filter: blur(30px) saturate(1.3); opacity: 0.4;
 }
-.hero-art { position: absolute; right: 140px; top: 90px; max-width: 520px; max-height: 280px; }
-.hero-movie .hero-art { right: 100px; top: 40px; max-height: 400px; border-radius: 14px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.7); }
+/* En las filas es un lienzo diminuto estirado (ui/backdrop.js): ya sale difuminado, sin gastar en filtros. */
+canvas.hero-bg { -webkit-filter: none; filter: none; }
+/* Encima del degradado: de día la dejaba lavada. */
+.hero-art {
+  position: absolute; z-index: 1; right: 140px; top: 90px; max-width: 520px; max-height: 280px;
+  -webkit-transition: opacity 0.2s ease; transition: opacity 0.2s ease;
+}
+.hero-art.out { opacity: 0; }
+.hero-movie .hero-art { right: 100px; top: 84px; max-height: 350px; border-radius: 14px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.7); }
 .hero-shade {
   position: absolute; top: 0; left: 0; right: 0; bottom: 0;
   background: -webkit-linear-gradient(left, #0b0b10 38%, rgba(11, 11, 16, 0.55) 70%, rgba(11, 11, 16, 0.12));
@@ -81,8 +91,8 @@ body {
 .hero-kicker { font-size: 24px; font-weight: 700; letter-spacing: 2px; color: #c9c9d4; }
 .hero-kicker.live { color: #ff3b5c; }
 .hero-title {
-  font-size: 68px; font-weight: 800; line-height: 1.08; margin: 14px 0 22px; letter-spacing: -1px;
-  max-height: 150px; overflow: hidden; word-wrap: break-word; text-shadow: 0 4px 30px rgba(0, 0, 0, 0.6);
+  font-size: 68px; font-weight: 800; line-height: 1.08; margin: 14px 0; padding-bottom: 8px; letter-spacing: -1px;
+  max-height: 158px; overflow: hidden; word-wrap: break-word; text-shadow: 0 4px 30px rgba(0, 0, 0, 0.6);
 }
 .tags { margin-bottom: 22px; }
 .tag {
@@ -100,6 +110,9 @@ body {
 /* Fila aún sin tarjetas (se llenan al acercarse): reserva su alto para que el desplazamiento no salte. */
 .track.pending.live { height: 290px; }
 .track.pending.movie { height: 460px; }
+/* El mismo alto con nombres de una o de dos líneas: si no, al avanzar por una fila las de abajo brincaban. */
+.track.steady.live { min-height: 303px; }
+.track.steady.movie { min-height: 507px; }
 
 /* ---------- Tarjetas ---------- */
 .card { position: relative; display: inline-block; vertical-align: top; margin-right: 26px; white-space: normal; }
@@ -108,7 +121,7 @@ body {
 .tile, .poster {
   position: relative; overflow: hidden; border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.08);
-  -webkit-transition: -webkit-transform 0.15s ease, box-shadow 0.15s ease; transition: transform 0.15s ease, box-shadow 0.15s ease;
+  -webkit-transition: -webkit-transform 0.15s ease; transition: transform 0.15s ease;
 }
 .tile { width: 320px; height: 180px; }
 .poster { width: 220px; height: 330px; background: #1b1b24; }
@@ -117,15 +130,15 @@ body {
   border-color: #fff;
   box-shadow: 0 0 0 4px #fff, 0 24px 56px rgba(0, 0, 0, 0.85);
 }
-.tile img {
+.tile img, .tile canvas {
   position: absolute; top: 0; left: 0; right: 0; bottom: 0; margin: auto; max-width: 72%; max-height: 64%;
   opacity: 0; -webkit-transition: opacity 0.25s; transition: opacity 0.25s;
 }
-.poster img {
+.poster img, .poster canvas {
   position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover;
   opacity: 0; -webkit-transition: opacity 0.25s; transition: opacity 0.25s;
 }
-.img-ready img { opacity: 1; }
+.img-ready img, .img-ready canvas { opacity: 1; }
 .tile:not(.has-img) img, .poster:not(.has-img) img { display: none; }
 .initials {
   position: absolute; top: 0; left: 0; right: 0; line-height: 180px; text-align: center;
@@ -163,10 +176,12 @@ body {
 .progress-fill { height: 100%; background: #ff3b5c; }
 .progress.big { position: relative; width: 640px; height: 10px; border-radius: 5px; overflow: hidden; margin: 6px 0 10px; }
 .card-name {
-  margin-top: 14px; font-size: 24px; color: #a8a8b5; line-height: 1.25; max-height: 60px; overflow: hidden;
+  margin-top: 14px; padding-bottom: 3px; font-size: 24px; color: #a8a8b5; line-height: 1.25; max-height: 63px; overflow: hidden;
 }
 .card.focused .card-name { color: #fff; font-weight: 600; }
-.card-meta { font-size: 20px; color: #6f6f7c; margin-top: 2px; }
+.card-meta { font-size: 20px; color: #6f6f7c; }
+/* Por encima de la sombra del afiche, que los oscurecía. */
+.card.focused .card-name, .card.focused .card-meta { position: relative; z-index: 3; }
 .more .tile, .more .poster { background: rgba(255, 255, 255, 0.07); text-align: center; }
 .more-icon { display: block; width: 56px; height: 56px; margin: 0 auto; padding-top: 0; }
 .more .tile .more-icon { margin-top: 42px; }
@@ -180,10 +195,7 @@ body {
 .grid .more .poster .more-text { padding-top: 110px; }
 
 /* ---------- Detalle de película ---------- */
-.detail-bg {
-  position: absolute; top: -80px; left: -80px; right: -80px; bottom: -80px; background-size: cover; background-position: center;
-  -webkit-filter: blur(40px) brightness(0.5); filter: blur(40px) brightness(0.5);
-}
+.detail-bg { position: absolute; top: 0; left: 0; width: 100%; height: 100%; opacity: 0.5; }
 .detail-shade {
   position: absolute; top: 0; left: 0; right: 0; bottom: 0;
   background: -webkit-linear-gradient(left, rgba(11, 11, 16, 0.95) 30%, rgba(11, 11, 16, 0.5));
@@ -238,10 +250,11 @@ input.search-query.focused {
 .search-query.placeholder:before { content: "Buscar…"; color: #6f6f7c; }
 .kb-row { white-space: nowrap; }
 .key {
-  display: inline-block; width: 80px; height: 70px; line-height: 70px; margin: 0 8px 10px 0; border-radius: 10px;
+  display: inline-block; vertical-align: top; width: 80px; height: 70px; line-height: 70px; margin: 0 8px 10px 0; border-radius: 10px;
   text-align: center; font-size: 32px; font-weight: 600; background: rgba(255, 255, 255, 0.08);
 }
 .key.wide { width: 168px; font-size: 24px; }
+.kb-search .key.wide { width: 138px; }
 .key.focused { background: #fff; color: #0b0b10; }
 .kb-url .key { width: 92px; }
 .kb-url .key.wide { width: 192px; }
@@ -262,7 +275,9 @@ input.search-query.focused {
 .setting.focused .setting-value { color: #3a3a45; }
 .about { margin-top: 12px; font-size: 24px; line-height: 1.6; color: #8d8d99; }
 .tmdb-logo { display: block; width: 190px; height: auto; margin: 18px 0 8px; }
-.addlist-screen { padding: 56px 60px; }
+.addlist-screen, .account-screen { padding: 56px 60px; }
+.account-body .actions { margin-top: 34px; }
+.account-body .spinner { margin: 80px 0 0 20px; }
 
 /* ---------- Carga y avisos ---------- */
 .loading {
@@ -404,7 +419,7 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
 .theme-light .card.focused .tile, .theme-light .card.focused .poster { box-shadow: 0 0 0 5px #15161d, 0 18px 40px rgba(20, 24, 40, 0.35); }
 .theme-light .poster { background: #d5dae3; }
 .theme-light .more .tile, .theme-light .more .poster { background: rgba(21, 22, 29, 0.08); color: #2a2c36; }
-.theme-light .detail-bg { -webkit-filter: blur(40px) brightness(1.1) saturate(0.8); filter: blur(40px) brightness(1.1) saturate(0.8); }
+.theme-light .detail-bg { opacity: 0.45; }
 .theme-light .detail-shade {
   background: -webkit-linear-gradient(left, rgba(238, 241, 246, 0.96) 30%, rgba(238, 241, 246, 0.6));
   background: linear-gradient(to right, rgba(238, 241, 246, 0.96) 30%, rgba(238, 241, 246, 0.6));
@@ -438,42 +453,38 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
 .theme-light .player .spinner { border-color: rgba(255, 255, 255, 0.15); border-top-color: #ff3b5c; }
 
 /* ---------- Portada de arranque ---------- */
-.loading.splash { padding-top: 0; background: #07070b; overflow: hidden; -webkit-transition: opacity 0.8s ease; transition: opacity 0.8s ease; }
+.loading.splash { padding-top: 0; background: #07070b; overflow: hidden; -webkit-transition: opacity 0.6s ease; transition: opacity 0.6s ease; }
 .loading.splash.leaving { opacity: 0; }
 .splash-bg { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
+/* Degradados y no círculos desenfocados: se ven igual y la TV no los recalcula en cada cuadro, justo cuando más ocupada está. */
 .blob {
-  position: absolute; border-radius: 50%; opacity: 0.55;
-  -webkit-filter: blur(90px); filter: blur(90px);
+  position: absolute; opacity: 0.55;
   -webkit-animation: drift 14s ease-in-out infinite alternate; animation: drift 14s ease-in-out infinite alternate;
 }
-.blob.b1 { width: 900px; height: 900px; left: -200px; top: -300px; background: #ff3b5c; }
-.blob.b2 { width: 800px; height: 800px; right: -220px; bottom: -320px; background: #7b2ff7; -webkit-animation-delay: -5s; animation-delay: -5s; }
-.blob.b3 { width: 600px; height: 600px; left: 700px; top: 520px; background: #1aa3ff; opacity: 0.3; -webkit-animation-delay: -9s; animation-delay: -9s; }
+.blob.b1 { width: 1260px; height: 1260px; left: -380px; top: -480px; background: radial-gradient(closest-side, rgba(255, 59, 92, 0.98) 43%, rgba(255, 59, 92, 0.93) 50%, rgba(255, 59, 92, 0.84) 57%, rgba(255, 59, 92, 0.69) 64%, rgba(255, 59, 92, 0.5) 71%, rgba(255, 59, 92, 0.31) 79%, rgba(255, 59, 92, 0.16) 86%, rgba(255, 59, 92, 0.07) 93%, rgba(255, 59, 92, 0)); }
+.blob.b2 { width: 1160px; height: 1160px; right: -400px; bottom: -500px; background: radial-gradient(closest-side, rgba(123, 47, 247, 0.98) 38%, rgba(123, 47, 247, 0.93) 46%, rgba(123, 47, 247, 0.84) 53%, rgba(123, 47, 247, 0.69) 61%, rgba(123, 47, 247, 0.5) 69%, rgba(123, 47, 247, 0.31) 77%, rgba(123, 47, 247, 0.16) 84%, rgba(123, 47, 247, 0.07) 92%, rgba(123, 47, 247, 0)); -webkit-animation-delay: -5s; animation-delay: -5s; }
+.blob.b3 { width: 960px; height: 960px; left: 520px; top: 340px; background: radial-gradient(closest-side, rgba(26, 163, 255, 0.98) 25%, rgba(26, 163, 255, 0.93) 34%, rgba(26, 163, 255, 0.84) 44%, rgba(26, 163, 255, 0.69) 53%, rgba(26, 163, 255, 0.5) 63%, rgba(26, 163, 255, 0.31) 72%, rgba(26, 163, 255, 0.16) 81%, rgba(26, 163, 255, 0.07) 91%, rgba(26, 163, 255, 0)); opacity: 0.3; -webkit-animation-delay: -9s; animation-delay: -9s; }
 @-webkit-keyframes drift { from { -webkit-transform: translate(0, 0) scale(1); } to { -webkit-transform: translate(120px, 80px) scale(1.15); } }
 @keyframes drift { from { transform: translate(0, 0) scale(1); } to { transform: translate(120px, 80px) scale(1.15); } }
 
 .splash-center { position: absolute; left: 0; right: 0; top: 230px; text-align: center; }
-.splash-logo {
-  display: inline-block; border-radius: 34px;
-  -webkit-animation: pop 0.9s cubic-bezier(0.2, 1.4, 0.4, 1) both, glow 2.6s ease-in-out 0.9s infinite;
-  animation: pop 0.9s cubic-bezier(0.2, 1.4, 0.4, 1) both, glow 2.6s ease-in-out 0.9s infinite;
+.splash-logo { position: relative; display: inline-block; border-radius: 34px; }
+.splash-logo:before {
+  content: ""; position: absolute; top: 0; left: 0; right: 0; bottom: 0; border-radius: 38px; opacity: 0.4;
+  box-shadow: 0 0 110px rgba(255, 59, 92, 0.75);
+  -webkit-animation: glow 2.6s ease-in-out infinite; animation: glow 2.6s ease-in-out infinite;
 }
-.splash-logo .brand-mark.big { width: 150px; height: 150px; line-height: 150px; font-size: 92px; border-radius: 38px; }
-@-webkit-keyframes pop { from { opacity: 0; -webkit-transform: scale(0.4) rotate(-12deg); } to { opacity: 1; -webkit-transform: scale(1) rotate(0); } }
-@keyframes pop { from { opacity: 0; transform: scale(0.4) rotate(-12deg); } to { opacity: 1; transform: scale(1) rotate(0); } }
-@-webkit-keyframes glow { 0%, 100% { box-shadow: 0 0 40px rgba(255, 59, 92, 0.35); } 50% { box-shadow: 0 0 110px rgba(255, 59, 92, 0.75); } }
-@keyframes glow { 0%, 100% { box-shadow: 0 0 40px rgba(255, 59, 92, 0.35); } 50% { box-shadow: 0 0 110px rgba(255, 59, 92, 0.75); } }
-.splash-name {
-  margin-top: 40px; font-size: 110px; font-weight: 900; letter-spacing: -3px; color: #fff;
-  -webkit-animation: rise 0.9s ease 0.35s both; animation: rise 0.9s ease 0.35s both;
-}
+.splash-logo .brand-mark.big { position: relative; width: 150px; height: 150px; line-height: 150px; font-size: 92px; border-radius: 38px; }
+@-webkit-keyframes glow { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
+@keyframes glow { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
+.splash-name { margin-top: 40px; font-size: 110px; font-weight: 900; letter-spacing: -3px; color: #fff; }
 .splash-tagline {
   margin-top: 8px; font-size: 30px; letter-spacing: 4px; text-transform: uppercase; color: rgba(255, 255, 255, 0.7);
-  -webkit-animation: rise 0.9s ease 0.6s both; animation: rise 0.9s ease 0.6s both;
+  -webkit-animation: rise 0.6s ease both; animation: rise 0.6s ease both;
 }
 .splash-hello {
   margin-top: 70px; font-size: 38px; font-weight: 600; color: #fff;
-  -webkit-animation: rise 0.9s ease 0.85s both; animation: rise 0.9s ease 0.85s both;
+  -webkit-animation: rise 0.6s ease 0.15s both; animation: rise 0.6s ease 0.15s both;
 }
 @-webkit-keyframes rise { from { opacity: 0; -webkit-transform: translateY(30px); } to { opacity: 1; -webkit-transform: translateY(0); } }
 @keyframes rise { from { opacity: 0; transform: translateY(30px); } to { opacity: 1; transform: translateY(0); } }
@@ -485,6 +496,13 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
 .splash-status { margin-top: 20px; font-size: 24px; color: rgba(255, 255, 255, 0.75); height: 32px; }
 .splash-tip { margin: 60px auto 0; width: 1100px; font-size: 26px; color: rgba(255, 255, 255, 0.6); font-style: italic; }
 .splash .loading-lines { display: none; }
+/* El logo mientras llega el programa, en el mismo lugar y tamaño que tendrá en la portada. Va en vw porque nadie ha ajustado la escala todavía. */
+.preboot { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: #07070b; text-align: center; padding-top: 11.98vw; }
+.preboot span {
+  display: inline-block; width: 7.8125vw; height: 7.8125vw; line-height: 7.8125vw; font-size: 4.79vw; border-radius: 1.98vw; font-weight: 800; color: #fff; vertical-align: middle;
+  background: -webkit-linear-gradient(315deg, #ff3b5c, #7b2ff7); background: linear-gradient(135deg, #ff3b5c, #7b2ff7);
+}
+.preboot b { display: block; margin-top: 2.083vw; font-size: 5.73vw; font-weight: 900; letter-spacing: -0.156vw; color: #fff; }
 /* La portada siempre es oscura y cinematográfica, también de día. */
 .theme-light .loading.splash { background: #07070b; }
 
@@ -730,7 +748,7 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
 }
 .avatar.big { width: 200px; height: 200px; line-height: 200px; border-radius: 40px; font-size: 100px; }
 .avatar.add { background: rgba(255, 255, 255, 0.1); color: #c9c9d4; }
-.avatar.add .icon { width: 90px; height: 90px; margin-top: -10px; }
+.avatar.add .icon { display: block; width: 90px; height: 90px; margin: 55px auto 0; line-height: normal; }
 .avatar-kids {
   position: absolute; left: 50%; bottom: 14px; width: 120px; margin-left: -60px; line-height: 34px; border-radius: 10px;
   background: rgba(0, 0, 0, 0.45); font-size: 20px; letter-spacing: 2px;
@@ -997,9 +1015,9 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
 .card.is-continue .card-meta { color: #ff6b7a; font-weight: 600; }
 
 /* ---------- Modo liviano para Samsung Tizen y LG webOS ---------- */
-.platform-tizen #app, .platform-webos #app { background: #0b0b10; }
-.platform-tizen .hero-bg, .platform-tizen .detail-bg,
-.platform-webos .hero-bg, .platform-webos .detail-bg {
+.platform-tizen.theme-dark #app, .platform-webos.theme-dark #app { background: #0b0b10; }
+/* Donde el fondo todavía es la imagen a tamaño completo, en una TV va sin desenfoque. */
+.platform-tizen div.hero-bg, .platform-webos div.hero-bg {
   -webkit-filter: none; filter: none; opacity: 0.22;
 }
 .platform-tizen .splash-bg .blob, .platform-webos .splash-bg .blob { display: none; }
@@ -1011,6 +1029,10 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
 .platform-webos .card.focused .tile, .platform-webos .card.focused .poster {
   -webkit-transform: scale(1.06); transform: scale(1.06);
   box-shadow: 0 0 0 4px #fff;
+}
+.theme-light.platform-tizen .card.focused .tile, .theme-light.platform-tizen .card.focused .poster,
+.theme-light.platform-webos .card.focused .tile, .theme-light.platform-webos .card.focused .poster {
+  box-shadow: 0 0 0 4px #15161d;
 }
 .platform-tizen .hero-movie .hero-art, .platform-tizen .detail-poster,
 .platform-webos .hero-movie .hero-art, .platform-webos .detail-poster {

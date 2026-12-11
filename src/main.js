@@ -14,18 +14,20 @@ import { createGuideScreen } from './ui/guide-screen.js';
 import { createPinScreen } from './ui/pin-screen.js';
 import { createShowScreen } from './ui/show-screen.js';
 import { createMenu } from './ui/menu.js';
-import { loadSeriesCatalog, episodeUrl, plutoApiMovies } from './pluto.js';
+import { loadSeriesCatalog, savedSeries, episodeUrl, plutoApiMovies } from './pluto.js';
 import { keyAction, registerKeys, exitApp, platform, isLiteTV } from './platform.js';
-import { state, toggleFavorite, continueWatching, isFavorite, profiles, activeProfile, useProfile, getProgress, clearProgress, advanceSeriesProgress } from './store.js';
-import { activeSources, loadSources } from './sources.js';
-import { loadMovies, buildMovieRows, buildAnimeMovieRows, resolveMovie, VOD_SOURCES, isVodSourceOn } from './vod.js';
-import { loadPoseidonCatalog, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, loadPoseidonLiveUpdates, resetLiveUpdatesCache, buildPoseidonRows, getPoseidonMoviesSync, refreshPoseidonRemote, hasPoseidonSource, autoUpgradeCamFromLiveFeed, hasDirectPoseidonServer } from './poseidon.js';
+import { load, save, state, toggleFavorite, continueWatching, isFavorite, profiles, activeProfile, useProfile, getProgress, clearProgress, advanceSeriesProgress } from './store.js';
+import { activeSources, loadSource, isBigList } from './sources.js';
+import { activeVod, loadVod, buildMovieRows, buildAnimeMovieRows, resolveMovie } from './vod.js';
+import { loadPoseidonCatalog, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, loadPoseidonLiveUpdates, resetLiveUpdatesCache, getPoseidonMoviesSync, refreshPoseidonRemote, hasPoseidonSource, autoUpgradeCamFromLiveFeed, hasDirectPoseidonServer } from './poseidon.js';
 import { inspectMediaStatus, healPoseidonItem } from './engine.js';
 import { loadTmdbBrowsePage, resetTmdbManifestCache } from './tmdb.js';
 import { resolvePoseidon, resolvePoseidonUrls } from './resolvers.js';
 import { applyFilters, buildRows, buildEnglishRows, buildWorldRows, sortChannels, indexByKey, resolveSaved, mergeChannels, searchChannels, normalizeText } from './catalog.js';
-import { orderForTime, recommendations, rankByHealth, isDead, greeting, resolveTheme, surprise, reloadTaste, buildShowcaseItems, parseVoiceCommand } from './smart.js';
+import { orderForTime, recommendations, rankByHealth, withoutDead, greeting, resolveTheme, surprise, reloadTaste, buildShowcaseItems, parseVoiceCommand } from './smart.js';
 import { createProfilesScreen, createNewProfileScreen } from './ui/profiles-screen.js';
+import { createAccountScreen } from './ui/account-screen.js';
+import * as sync from './sync.js';
 import { loadVerified, checkUpdate, downloadAndStageOta, clearOtaUpdate } from './remote.js';
 import { dueReminders } from './reminders.js';
 import { installErrorCapture } from './diag.js';
@@ -33,13 +35,13 @@ import { installErrorCapture } from './diag.js';
 // Lo primero: capturar errores para verlos en Ajustes → Diagnóstico.
 installErrorCapture();
 import { buildDominicanRows } from './dominican.js';
-import { loadEpg, loadPlutoEpg } from './epg.js';
+import { loadEpg, useSavedEpg, epgIsOld, loadPlutoEpg } from './epg.js';
 import { formatClock, formatAudioLabel, formatTime } from './ui/format.js';
 
 const HTTPS_ONLY = location.protocol === 'https:';
 
 const app = {
-  data: { channels: [], movies: [], byKey: {}, moviesByKey: {}, liveRows: [], movieRows: [], poseidonRows: [], animeRows: [], animeTrending: [], animeFilms: [], liveLatestMovies: [], liveTrendingMovies: [], livePremierMovies: [], liveLatestSeries: [], liveEpisodes: [], liveTrendingSeries: [], rdRows: [], seriesRows: [], seriesAll: [], stats: {}, httpsHidden: 0 },
+  data: { channels: [], movies: [], visibleMovies: [], byKey: {}, animeTrending: [], animeFilms: [], liveLatestMovies: [], liveTrendingMovies: [], livePremierMovies: [], liveLatestSeries: [], liveEpisodes: [], liveTrendingSeries: [], seriesRows: [], seriesAll: [], stats: {}, httpsHidden: 0 },
   raw: []
 };
 
@@ -54,6 +56,7 @@ app.canSelfUpdate = !!(window.TeleLibreNative && window.TeleLibreNative.installU
 
 // ---------- Estructura ----------
 const root = document.getElementById('app');
+clear(root);
 const sidebar = createSidebar(id => navigate(id));
 const screensEl = h('main', { class: 'screens' });
 const toastEl = h('div', { class: 'toast' });
@@ -147,13 +150,7 @@ function homeRows() {
   if (!kidsOn()) {
     const cw = continueWatching();
     if (cw.length) rows.push({ id: 'continue', title: 'Continuar viendo', items: cw });
-    const showcase = buildShowcaseItems(app.data.movies, {
-      latestMovies: app.data.liveLatestMovies,
-      trendingMovies: app.data.liveTrendingMovies,
-      premierMovies: app.data.livePremierMovies,
-      latestSeries: app.data.liveLatestSeries,
-      trendingSeries: app.data.liveTrendingSeries
-    }, app.data.seriesAll);
+    const showcase = app.data.showcase;
     if (showcase.items.length >= 3) {
       rows.push({
         id: 'home:showcase',
@@ -169,7 +166,7 @@ function homeRows() {
     recommendations(app.data.channels, app.data.movies, recents, mine, cw).forEach(r => rows.push(r));
   }
 
-  const live = app.data.liveRows.filter(r => r.id === 'country:do' || r.id.indexOf('cat:') === 0);
+  const live = app.data.spanishRows.filter(r => r.id === 'country:do' || r.id.indexOf('cat:') === 0);
   const movies = app.data.movieRows.filter(r => r.id.indexOf('mv:en:') < 0);
   const mixed = [];
   const max = Math.max(live.length, movies.length);
@@ -212,7 +209,8 @@ const screens = {
   show: createShowScreen(app),
   pin: createPinScreen(app),
   profiles: createProfilesScreen(app),
-  'profile-new': createNewProfileScreen(app)
+  'profile-new': createNewProfileScreen(app),
+  account: createAccountScreen(app)
 };
 for (const k in screens) screensEl.appendChild(screens[k].el);
 
@@ -229,9 +227,14 @@ function focusScreen(scr) {
   if (target) { sidebar.expand(false); focus(target); } else openSidebar();
 }
 
+function hide(scr) {
+  if (scr.onHide) scr.onHide();
+  scr.el.classList.remove('active');
+}
+
 function activate(scr, params, isReturn) {
   const prev = current();
-  if (prev && prev !== scr) prev.el.classList.remove('active');
+  if (prev && prev !== scr) hide(prev);
   scr.el.classList.add('active');
   if (!isReturn) scr.mount(params || {});
   else if (scr.refresh) scr.refresh();
@@ -244,16 +247,17 @@ function activate(scr, params, isReturn) {
 function show(name, params, nav) {
   navId = nav || name;
   const scr = screens[name];
-  const prev = current();
+  // Se quitan todas, no solo la de arriba: quien llega con la pila vacía (elegir perfil, abrir desde Google TV)
+  // dejaba la pantalla anterior encima de la nueva.
+  for (const k in screens) if (screens[k] !== scr) hide(screens[k]);
   stack = [scr];
-  if (prev && prev !== scr) prev.el.classList.remove('active');
   activate(scr, params, false);
 }
 
 app.push = function (name, params) {
   const scr = screens[name];
   const prev = current();
-  if (prev) prev.el.classList.remove('active');
+  if (prev) hide(prev);
   stack.push(scr);
   activate(scr, params, false);
 };
@@ -261,7 +265,7 @@ app.push = function (name, params) {
 app.replace = function (name, params) {
   const scr = screens[name];
   const prev = current();
-  if (prev && prev !== scr) prev.el.classList.remove('active');
+  if (prev && prev !== scr) hide(prev);
   if (stack.length) stack[stack.length - 1] = scr;
   else stack = [scr];
   activate(scr, params, false);
@@ -270,7 +274,7 @@ app.replace = function (name, params) {
 app.pop = function () {
   if (stack.length < 2) return false;
   const leaving = stack.pop();
-  leaving.el.classList.remove('active');
+  hide(leaving);
   activate(current(), null, true);
   return true;
 };
@@ -547,6 +551,7 @@ app.playEpisode = function (ep, list, index, startAt, preferredLang, opts) {
 // Catálogo de series: se carga una vez (en segundo plano o al entrar a Series) y las filas aparecen a medida que llegan.
 let seriesLoading = null;
 let seriesRaw = [];
+let seriesOld = true;
 function publishSeries() {
   const poseidonSeries = (getPoseidonMoviesSync() || []).filter(m => m.type === 'series');
   let rows = kidsOn() ? seriesRaw.map(r => Object.assign({}, r, { items: r.items.filter(s => s.kids) })).filter(r => r.items.length >= 3) : seriesRaw.slice();
@@ -598,10 +603,25 @@ function publishSeries() {
   }
 }
 app.publishSeries = publishSeries;
+// El catálogo guardado se muestra enseguida; si ya está vencido, se renueva por detrás.
+function useSavedSeries() {
+  const saved = seriesRaw.length ? null : savedSeries();
+  if (!saved) return;
+  seriesRaw = saved.rows;
+  seriesOld = saved.old;
+  publishSeries();
+}
 app.loadSeries = function () {
   if (seriesLoading) return seriesLoading;
+  if (!seriesRaw.length) {
+    useSavedSeries();
+    if (seriesRaw.length) { mergeMovies(); rebuildSoon(current() === screens.movies); }
+  }
+  if (!seriesOld) return Promise.resolve();
+  const empty = !seriesRaw.length;
   let pending = null;
-  seriesLoading = loadSeriesCatalog(false, row => {
+  seriesLoading = loadSeriesCatalog(row => {
+    if (!empty) return;
     seriesRaw.push(row);
     seriesRaw.sort((a, b) => a.order - b.order);
     clearTimeout(pending);
@@ -609,10 +629,11 @@ app.loadSeries = function () {
   }).then(rows => {
     clearTimeout(pending);
     seriesRaw = rows;
+    seriesOld = false;
     publishSeries();
     // El mismo catálogo trajo películas con fecha de estreno: se suman a Películas (fila "Estrenos").
     mergeMovies();
-    app.rebuild(player.isOpen() || current() === screens.movies);
+    rebuildSoon(current() === screens.movies);
   }, () => {
     seriesLoading = null;
     screens.series.dirty = true;
@@ -623,14 +644,29 @@ app.loadSeries = function () {
 app.onPlayerClosed = function () {
   playReqToken++;
   nativeCall('keepScreenOn', false);
+  clearTimeout(behindTimer);
+  root.classList.remove('behind');
   tick();
   app.markDirty();
   refreshCurrent();
   publishWatchNext();
+  sync.soon(1500);
+  // Lo que quedó esperando a que terminara el video.
+  if (pending) armRebuild(1500);
+  setTimeout(nextErrand, 3000);
 };
 
+// En pausa: se sube enseguida por dónde va, por si sigue viéndola en otra TV.
+app.onPlayerPaused = function () {
+  sync.soon(3000);
+};
+
+// Con el video andando lo de atrás no se ve: se deja de pintar y esa memoria queda para el video.
+let behindTimer = null;
 app.onPlayerOpened = function () {
   nativeCall('keepScreenOn', true);
+  clearTimeout(behindTimer);
+  behindTimer = setTimeout(() => root.classList.add('behind'), 5000);
 };
 
 // autoplay: desde "Seguir viendo" de Google TV, el episodio arranca solo donde quedó.
@@ -693,13 +729,7 @@ function publishShowcaseChannel() {
     }
     return;
   }
-  const showcase = buildShowcaseItems(app.data.movies, {
-    latestMovies: app.data.liveLatestMovies,
-    trendingMovies: app.data.liveTrendingMovies,
-    premierMovies: app.data.livePremierMovies,
-    latestSeries: app.data.liveLatestSeries,
-    trendingSeries: app.data.liveTrendingSeries
-  }, app.data.seriesAll);
+  const showcase = app.data.showcase;
   const items = showcase.items.map(it => ({
     key: it.key,
     type: it.type === 'series' ? 'series' : 'movie',
@@ -998,42 +1028,88 @@ function mergeMovies() {
   });
 }
 
+// Lo que se arma a partir de los canales y películas se hace la primera vez que alguien lo mira, no todo junto cada vez
+// que llega algo nuevo: en una TV era más de un segundo con el control trabado.
+const recipes = {
+  moviesByKey: () => indexByKey(app.data.movies),
+  // Español en las filas principales; el inglés va en su propia sección al final; otros idiomas en "Del mundo".
+  spanishRows: () => bestFirst(buildRows(inLanguage('es'))),
+  liveRows: () => app.data.spanishRows.concat(bestFirst(buildEnglishRows(inLanguage('en')).concat(buildWorldRows(inLanguage('other'))))),
+  rdRows: () => buildDominicanRows(inLanguage('es')),
+  movieRows: () => buildMovieRows(app.data.visibleMovies),
+  animeRows: () => (kidsOn() ? [] : buildAnimeRows(inLanguage('es'), inLanguage('en'), app.data.visibleMovies, app.data.animeTrending, app.data.animeFilms)),
+  showcase: () => buildShowcaseItems(app.data.movies, {
+    latestMovies: app.data.liveLatestMovies,
+    trendingMovies: app.data.liveTrendingMovies,
+    premierMovies: app.data.livePremierMovies,
+    latestSeries: app.data.liveLatestSeries,
+    trendingSeries: app.data.liveTrendingSeries
+  }, app.data.seriesAll)
+};
+let made = {};
+Object.keys(recipes).forEach(name => Object.defineProperty(app.data, name, {
+  get() {
+    if (!made[name]) made[name] = recipes[name]();
+    return made[name];
+  }
+}));
+
+function inLanguage(lang) {
+  return app.data.channels.filter(c => c.lang === lang);
+}
+
+function bestFirst(rows) {
+  rows.forEach(r => { r.items = rankByHealth(r.items); });
+  return rows;
+}
+
 // quiet: recalcula los datos sin repintar la pantalla que el usuario está mirando.
 app.rebuild = function (quiet) {
   const s = state.settings;
   let visible = applyFilters(app.raw, { hideGeo: s.hideGeo, hideNot247: s.hideNot247 });
   // Canales que nunca han funcionado en esta TV (3 fallos seguidos): fuera, salvo que el usuario lo desactive.
-  if (s.hideDead !== false) visible = visible.filter(c => !isDead(c.key));
+  if (s.hideDead !== false) visible = withoutDead(visible);
   if (kidsOn()) visible = visible.filter(c => c.cats.indexOf('kids') >= 0 || c.cats.indexOf('family') >= 0);
   const channels = HTTPS_ONLY ? applyFilters(visible, { httpsOnly: true }) : visible;
   app.data.httpsHidden = visible.length - channels.length;
   app.data.channels = channels;
   app.data.byKey = indexByKey(channels);
-  // Español en las filas principales; el inglés va en su propia sección al final; otros idiomas en "Del mundo".
-  const spanish = channels.filter(c => c.lang === 'es');
-  const english = channels.filter(c => c.lang === 'en');
-  const world = channels.filter(c => c.lang === 'other');
-  const liveRows = buildRows(spanish).concat(buildEnglishRows(english), buildWorldRows(world));
-  liveRows.forEach(r => { r.items = rankByHealth(r.items); });
-  app.data.liveRows = liveRows;
-  app.data.rdRows = buildDominicanRows(spanish);
-  const movies = kidsOn() ? app.data.movies.filter(m => (m.genres || []).indexOf('animacion') >= 0 || (m.genres || []).indexOf('familia') >= 0) : app.data.movies;
-  app.data.visibleMovies = movies;
-  app.data.movieRows = buildMovieRows(movies);
-  app.data.poseidonRows = buildPoseidonRows(getPoseidonMoviesSync(), 'all', '', [], {
-    latestMovies: app.data.liveLatestMovies,
-    trendingMovies: app.data.liveTrendingMovies,
-    premierMovies: app.data.livePremierMovies,
-    latestSeries: app.data.liveLatestSeries,
-    episodes: app.data.liveEpisodes,
-    trendingSeries: app.data.liveTrendingSeries
-  });
-  app.data.animeRows = kidsOn() ? [] : buildAnimeRows(spanish, english, movies, app.data.animeTrending, app.data.animeFilms);
-  app.data.moviesByKey = indexByKey(app.data.movies);
+  app.data.visibleMovies = kidsOn() ? app.data.movies.filter(m => (m.genres || []).indexOf('animacion') >= 0 || (m.genres || []).indexOf('familia') >= 0) : app.data.movies;
+  made = {};
   app.markDirty();
   if (started) publishShowcaseChannel();
   if (!quiet) refreshCurrent();
 };
+
+// Las listas, la guía, las series y los estrenos llegan cada uno por su lado y cada uno pedía rearmar todo en plena
+// navegación. Ahora se juntan y se hace una sola vez, cuando el control lleva un momento quieto y nunca viendo algo.
+let pending = null;
+let rebuildTimer = null;
+let lastKeyAt = 0;
+
+// lists: llegaron canales o películas nuevas y hay que volver a unir las listas.
+function rebuildSoon(quiet, lists) {
+  if (!started) return;
+  if (!pending) pending = { since: Date.now(), quiet: true, lists: false };
+  if (!quiet) pending.quiet = false;
+  if (lists) pending.lists = true;
+  armRebuild(lists ? 1500 : 400);
+}
+
+function armRebuild(ms) {
+  clearTimeout(rebuildTimer);
+  rebuildTimer = setTimeout(() => {
+    if (!pending || player.isOpen()) return;
+    const now = Date.now();
+    const busy = 1200 - (now - lastKeyAt);
+    if (busy > 0 && now - pending.since < 20000) { armRebuild(busy); return; }
+    const p = pending;
+    pending = null;
+    if (p.lists) publishLists();
+    // En la ficha de una película no hay nada que repintar, y hacerlo devolvía el foco al primer botón.
+    app.rebuild(p.quiet || current() === screens.detail);
+  }, ms);
+}
 
 let started = false;
 
@@ -1051,110 +1127,189 @@ function progressLine(r, unit) {
   splashStatus.textContent = (ok ? 'Listo: ' : 'Sin respuesta: ') + r.source.name + '  ·  ' + sourcesDone + ' de ' + sourcesTotal;
 }
 
-// full: muestra la pantalla de carga (inicio o "Actualizar ahora"); si no, recarga en segundo plano.
+// ---------- Listas ----------
+// Al abrir se usa la copia guardada de cada lista, aunque esté vencida, y así Inicio sale al momento. Renovar las
+// vencidas, la guía y las listas grandes se hace después: una cosa a la vez y nunca quitándole internet a un video.
+const LOADERS = { live: loadSource, vod: loadVod };
+const UNITS = { live: 'canales', vod: 'películas' };
+const HOURS = 60 * 60 * 1000;
+let wanted = [];       // las listas encendidas, en su orden
+const got = {};        // lo último que trajo cada una
+const queued = {};
+const errands = [];    // lo que falta por traer
+let errandOn = false;
+
+function itemsOf(r) {
+  return (r && (r.channels || r.movies)) || [];
+}
+
+// Las que no se guardan o son un extra grande: no vale la pena hacer esperar por ellas.
+function isExtra(list) {
+  return list.kind === 'vod' ? !!list.source.noCache : isBigList(list.source);
+}
+
+function publishLists() {
+  const channels = [];
+  app.data.listMovies = [];
+  wanted.forEach(l => {
+    const items = itemsOf(got[l.id]);
+    if (l.kind === 'live') channels.push(items);
+    else items.forEach(m => app.data.listMovies.push(m));
+  });
+  app.raw = mergeChannels(channels);
+  mergeMovies();
+}
+
+function fetchList(list, opts) {
+  return LOADERS[list.kind](list.source, opts).then(r => {
+    r.at = Date.now();
+    // Si falló, no se pierde lo que ya había.
+    if (!r.error || !itemsOf(got[list.id]).length) got[list.id] = r;
+    progressLine(r, UNITS[list.kind]);
+    return r;
+  });
+}
+
+function fetchLater(list, opts, tries) {
+  if (queued[list.id]) return;
+  queued[list.id] = true;
+  errands.push(() => {
+    queued[list.id] = false;
+    if (!wanted.some(l => l.id === list.id)) return Promise.resolve();
+    return fetchList(list, opts).then(r => {
+      if (!r.error) {
+        rebuildSoon(false, true);
+        if (r.old) fetchLater(list, { force: true });
+        return;
+      }
+      // La TV enciende antes que el wifi, o la página está caída: se vuelve a intentar un par de veces.
+      const n = (tries || 0) + 1;
+      if (n <= 3) setTimeout(() => { fetchLater(list, { force: true }, n); nextErrand(); }, 30000 * n);
+    });
+  });
+}
+
+function nextErrand() {
+  if (errandOn || !errands.length || player.isOpen()) return;
+  errandOn = true;
+  const done = () => { errandOn = false; setTimeout(nextErrand, 300); };
+  errands.shift()().then(done, done);
+}
+
+function guideErrand() {
+  if (queued.guide) return;
+  queued.guide = true;
+  errands.push(() => {
+    queued.guide = false;
+    return loadEpg().then(ok => { if (ok) rebuildSoon(false); });
+  });
+}
+
+// Lo que se trae con Inicio ya abierto: la guía, las películas, lo vencido, las series y al final lo grande.
+function runErrands() {
+  const turn = l => (l.source.kind === 'custom-vod' ? 0 : !isExtra(l) ? 2 : l.source.lang === 'en' ? 4 : l.kind === 'vod' ? 1 : 3);
+  const lists = wanted.filter(l => isExtra(l) || (got[l.id] && (got[l.id].old || got[l.id].error))).sort((a, b) => turn(a) - turn(b));
+  const bring = l => fetchLater(l, { force: true });
+  if (epgIsOld()) guideErrand();
+  lists.filter(l => turn(l) < 3).forEach(bring);
+  // En las TVs livianas, las series solo si se entra a esa sección.
+  if (!isLiteTV) errands.push(() => app.loadSeries());
+  lists.filter(l => turn(l) >= 3).forEach(bring);
+  errands.push(() => refreshPlutoGuide());
+  nextErrand();
+}
+
+// Una TV puede pasar días sin cerrar la app: lo que se fue poniendo viejo se renueva solo.
+function renewOld() {
+  if (!started) return;
+  wanted.filter(l => !isExtra(l) && got[l.id] && Date.now() - got[l.id].at > 6 * HOURS).forEach(l => fetchLater(l, { force: true }));
+  if (platform !== 'web' && epgIsOld()) guideErrand();
+  nextErrand();
+}
+
+let tipTimer = null;
+let earlyTimer = null;
+let openHome = null;
+
+// force o la primera vez: con la pantalla de carga. Si no (cambió una fuente en Ajustes), por detrás.
 app.reload = function (force) {
-  const full = force || !started;
-  const sources = activeSources(state.settings);
-  const customVodList = (state.settings.customVod || []).filter(c => c && c.enabled);
-  if (full) {
-    const now = new Date();
-    clear(loadingLines);
-    sourcesDone = 0;
-    sourcesTotal = Math.max(1, sources.filter(s => s.enabled).length + VOD_SOURCES.filter(s => isVodSourceOn(s, state.settings)).length + customVodList.length);
-    splashFill.style.width = '3%';
-    splashHello.textContent = greeting(now) + '  ·  ' + DAYS[now.getDay()] + ' ' + now.getDate() + ' de ' + MONTHS[now.getMonth()];
-    rotateTip();
-    loadingEl.classList.remove('leaving');
-    loadingEl.classList.add('show');
-  } else app.toast('Actualizando fuentes…');
-  const tipTimer = setInterval(rotateTip, 3500);
-  // La guía de RD se pide en paralelo desde el principio: así el apartado RD ya trae "Ahora" al abrir.
-  // Si llega después de abrir Inicio, se repintan las filas para que aparezca.
+  if (openHome) return Promise.resolve();
+  wanted = activeSources(state.settings).filter(s => s.enabled).map(source => ({ id: 'live:' + source.id, kind: 'live', source }))
+    .concat(activeVod(state.settings).map(source => ({ id: 'vod:' + source.id, kind: 'vod', source })));
+
+  if (started && !force) {
+    app.toast('Actualizando fuentes…');
+    // Las que ya están en memoria no se vuelven a bajar, y las que se apagaron desaparecen.
+    wanted.forEach(l => { if (!itemsOf(got[l.id]).length) fetchLater(l, { saved: true }); });
+    rebuildSoon(false, true);
+    nextErrand();
+    return Promise.resolve();
+  }
+
+  const now = new Date();
+  const first = wanted.filter(l => !isExtra(l));
+  clear(loadingLines);
+  sourcesDone = 0;
+  sourcesTotal = Math.max(1, first.length);
+  splashFill.style.width = '3%';
+  splashStatus.textContent = 'Conectando…';
+  splashHello.textContent = greeting(now) + '  ·  ' + DAYS[now.getDay()] + ' ' + now.getDate() + ' de ' + MONTHS[now.getMonth()];
+  rotateTip();
+  loadingEl.classList.remove('leaving');
+  loadingEl.classList.add('show');
+  tipTimer = setInterval(rotateTip, 3500);
   if (force) {
     resetTmdbManifestCache();
     resetLiveUpdatesCache();
-  }
-  loadEpg(force).then(ok => { if (ok && started) app.rebuild(player.isOpen()); });
+  } else useSavedEpg();
 
-  // Arranque progresivo: con lo que llegue en los primeros segundos ya se abre Inicio; las listas lentas
-  // (la mundial de 11,000 canales, Pluto VOD) se suman después sin que el usuario espere.
-  const liveSources = sources.filter(s => s.enabled);
-  const liveParts = [];
-  const vodById = {};
-  let opened = false;
-  let partialTimer = null;
-
-  function publish() {
-    app.raw = mergeChannels(liveParts.filter(Boolean).map(r => r.channels));
-    app.data.listMovies = [];
-    VOD_SOURCES.concat(customVodList).forEach(s => {
-      const r = vodById[s.id];
-      if (r && r.movies) r.movies.forEach(m => app.data.listMovies.push(m));
-    });
-    mergeMovies();
-  }
-
-  function open() {
-    if (opened) return;
-    opened = true;
+  openHome = function () {
+    openHome = null;
     clearInterval(tipTimer);
-    publish();
+    clearTimeout(earlyTimer);
     const firstRun = !started;
+    // En las TVs livianas las series se cargan al entrar a esa sección.
+    if (firstRun && !isLiteTV) useSavedSeries();
+    publishLists();
     started = true;
     if (typeof window.__telelibreBootOk === 'function') window.__telelibreBootOk();
     app.rebuild();
     // Con más de un perfil, primero "¿Quién está viendo?".
     if (firstRun) { if (profiles.list.length > 1) show('profiles'); else { profileChosen = true; show('home'); } }
-    if (firstRun) { publishWatchNext(); publishShowcaseChannel(); setTimeout(() => window.__telelibreCheckOpen(), 300); }
+    if (firstRun) { publishWatchNext(); publishShowcaseChannel(); setTimeout(() => window.__telelibreCheckOpen(), 300); setTimeout(inviteToSignIn, 5000); }
     if (firstRun && window.__telelibreOta && window.__telelibreOta.justUpdated) {
       setTimeout(() => app.toast('TeleLibre actualizada a la versión ' + __APP_VERSION__, 5000), 1800);
     }
-    if (full) {
-      splashFill.style.width = '100%';
-      splashStatus.textContent = app.data.channels.length.toLocaleString('es') + ' canales y ' + app.data.movies.length.toLocaleString('es') + ' películas listos';
-      // Salida suave: el inicio aparece detrás mientras la portada se desvanece.
-      setTimeout(() => loadingEl.classList.add('leaving'), 700);
-      setTimeout(() => { loadingEl.classList.remove('show'); loadingEl.classList.remove('leaving'); }, 1500);
-    }
-  }
+    splashFill.style.width = '100%';
+    splashStatus.textContent = app.data.channels.length.toLocaleString('es') + ' canales y ' + app.data.movies.length.toLocaleString('es') + ' películas listos';
+    // Salida suave: el inicio aparece detrás mientras la portada se desvanece.
+    setTimeout(() => loadingEl.classList.add('leaving'), 300);
+    setTimeout(() => { loadingEl.classList.remove('show'); loadingEl.classList.remove('leaving'); }, 900);
+    setTimeout(runErrands, 2500);
+  };
+  // Con internet lento no se espera por todas: a los 6 segundos se abre con lo que haya.
+  earlyTimer = setTimeout(() => { if (openHome && wanted.some(l => l.kind === 'live' && itemsOf(got[l.id]).length)) openHome(); }, 6000);
 
-  // Lo que llega después de abrir se integra cada 1.5 s como máximo, sin repintar mientras se ve algo.
-  function arrivedLate() {
-    clearTimeout(partialTimer);
-    partialTimer = setTimeout(() => { publish(); app.rebuild(player.isOpen()); }, 1500);
-  }
-
-  const earlyTimer = setTimeout(() => { if (liveParts.some(r => r && r.channels.length)) open(); }, 6000);
-
-  return Promise.all([
-    loadSources(sources, { force, onProgress: r => {
-      progressLine(r, 'canales');
-      liveParts[liveSources.indexOf(r.source)] = r;
-      if (opened) arrivedLate();
-    } }),
-    loadMovies(state.settings, { force, onProgress: r => {
-      progressLine(r, 'películas');
-      if (r && r.source && r.source.id) vodById[r.source.id] = r;
-      if (opened) arrivedLate();
-    } }),
-    loadPoseidonCatalog(force).catch(() => {})
-  ]).then(() => {
-    clearTimeout(earlyTimer);
-    if (opened) { clearTimeout(partialTimer); publish(); app.rebuild(player.isOpen()); } else open();
-    refreshPlutoGuide();
-    if (!app.raw.length && !app.data.movies.length) app.toast('Sin conexión y sin copia guardada. Revisa el internet de la TV.');
+  const arrived = () => { if (!openHome) rebuildSoon(false, true); };
+  return Promise.all(first.map(l => fetchList(l, force ? { force: true } : { saved: true }).then(arrived))
+    .concat(loadPoseidonCatalog(force).catch(() => {}).then(arrived))
+  ).then(() => {
+    if (openHome) openHome();
+    if (!wanted.some(l => itemsOf(got[l.id]).length)) app.toast('Sin internet. Revisa la conexión de la TV: se sigue intentando.', 6000);
   });
 };
 
 // La programación cambia: cada 10 minutos se rearma "Ahora en la TV dominicana" y el orden por hora del día.
-setInterval(() => { if (started && !player.isOpen()) app.rebuild(true); }, 10 * 60 * 1000);
+setInterval(() => { renewOld(); rebuildSoon(true); }, 10 * 60 * 1000);
 
 // "Ahora:" en los canales de Pluto TV. Su API no permite CORS: solo en las apps de TV.
 function refreshPlutoGuide() {
-  if (platform === 'web' || player.isOpen()) return;
-  loadPlutoEpg(app.raw || []).then(ok => { if (ok && started && !player.isOpen()) app.rebuild(true); });
+  if (platform === 'web' || player.isOpen()) return Promise.resolve();
+  const channels = [];
+  wanted.forEach(l => { if (l.kind === 'live') itemsOf(got[l.id]).forEach(c => channels.push(c)); });
+  return loadPlutoEpg(channels).then(ok => { if (ok) rebuildSoon(true); });
 }
-setInterval(refreshPlutoGuide, 60 * 60 * 1000);
+setInterval(refreshPlutoGuide, HOURS);
 
 // Sincronización automática silenciosa del catálogo Poseidon desde GitHub Pages
 function isCurrentEmpty() {
@@ -1167,7 +1322,7 @@ function autoSyncPoseidon() {
   refreshPoseidonRemote(newMovies => {
     if (newMovies && started) {
       mergeMovies();
-      app.rebuild(player.isOpen() || !isCurrentEmpty());
+      rebuildSoon(!isCurrentEmpty());
     }
   });
 }
@@ -1195,11 +1350,11 @@ function syncPoseidonLiveFeed(force) {
     app.data.liveEpisodes = feed.episodes || [];
     app.data.liveTrendingSeries = feed.trendingSeries || [];
     publishSeries();
-    if (started) app.rebuild(player.isOpen() || !isCurrentEmpty());
+    rebuildSoon(!isCurrentEmpty());
     autoUpgradeCamFromLiveFeed(feed).then(upgraded => {
       if (upgraded > 0 && started) {
         mergeMovies();
-        app.rebuild(player.isOpen() || !isCurrentEmpty());
+        rebuildSoon(!isCurrentEmpty());
       }
     }).catch(() => {});
   }).catch(() => {});
@@ -1240,7 +1395,7 @@ function refreshAnimeTrending() {
     if (results[0]) app.data.animeTrending = results[0];
     if (results[1]) app.data.animeFilms = results[1];
     if (results[0] && results[1]) animeUpdatedAt = Date.now();
-    if (started) app.rebuild(player.isOpen());
+    rebuildSoon(false);
   });
 }
 setInterval(() => { if (current() === screens.anime) refreshAnimeTrending(); }, 30 * 60 * 1000);
@@ -1367,17 +1522,25 @@ function openContextMenu() {
 const LONG_PRESS = 600;
 let okTimer = null;
 let okLong = false;
+let okAt = 0;
 
-function onOkDown(e) {
-  e.preventDefault();
-  if (e.repeat || okTimer) return;
+// repeat: el control sigue mandando "OK" porque no lo han soltado.
+function okDown(repeat) {
+  const now = Date.now();
+  lastKeyAt = now;
+  const sameHold = okLong && (repeat || now - okAt < 400);
+  okAt = now;
+  // El menú lo abrió esta misma pulsación: sin soltar, las repeticiones elegían la primera opción sin querer.
+  if (sameHold) return;
+  // OK con pulsación larga: solo donde no se está escribiendo (en el teclado en pantalla OK siempre es OK).
+  if (started && !menu.isOpen() && typingScreen()) { runAction('enter'); return; }
+  if (!started || menu.isOpen()) { if (!repeat) runAction('enter'); return; }
+  if (repeat || okTimer) return;
   okLong = false;
-  okTimer = setTimeout(() => { okTimer = null; okLong = true; openContextMenu(); }, LONG_PRESS);
+  okTimer = setTimeout(() => { okTimer = null; okLong = true; okAt = Date.now(); openContextMenu(); }, LONG_PRESS);
 }
 
-function onOkUp(e) {
-  if (e.keyCode !== 13) return;
-  e.preventDefault();
+function okUp() {
   if (okLong) { okLong = false; return; }
   if (!okTimer) return;
   clearTimeout(okTimer);
@@ -1385,9 +1548,15 @@ function onOkUp(e) {
   runAction('enter');
 }
 
+function onOkUp(e) {
+  if (e.keyCode !== 13) return;
+  e.preventDefault();
+  okUp();
+}
+
 function onKey(e) {
-  // OK con pulsación larga: solo donde no se está escribiendo (en el teclado en pantalla OK siempre es OK).
-  if (e.keyCode === 13 && started && !menu.isOpen() && !typingScreen()) { onOkDown(e); return; }
+  lastKeyAt = Date.now();
+  if (e.keyCode === 13) { e.preventDefault(); okDown(!!e.repeat); return; }
   // Teclado físico: las pantallas con texto (búsqueda, URL) usan las letras antes de traducirlas a acciones.
   if (started && !player.isOpen() && !menu.isOpen()) {
     const scr = current();
@@ -1402,7 +1571,12 @@ function onKey(e) {
 }
 
 // Acción ya traducida (del teclado/control o del puente nativo de Android).
+let lastActionAt = 0;
 function runAction(a) {
+  lastKeyAt = Date.now();
+  // Alguien volvió a tomar el control: ver si en otra TV avanzó algo.
+  if (Date.now() - lastActionAt > 60000 && !player.isOpen()) sync.wake(60000);
+  lastActionAt = Date.now();
   if (!started) { if (a === 'back') tryExit(); return; }
   if (menu.isOpen()) { menu.onAction(a); return; }
   if (a === 'menu') { openContextMenu(); return; }
@@ -1438,12 +1612,15 @@ document.addEventListener('keyup', onOkUp);
 
 function typingScreen() {
   const scr = current();
-  return !player.isOpen() && !!scr && (scr.name === 'search' || scr.name === 'addlist' || scr.name === 'pin' || (scr.name === 'poseidon' && scr.isSearching && scr.isSearching()));
+  return !player.isOpen() && !!scr && (scr.name === 'search' || scr.name === 'addlist' || scr.name === 'pin' || scr.name === 'account' || scr.name === 'profile-new' || (scr.name === 'poseidon' && scr.isSearching && scr.isSearching()));
 }
 // Android TV entrega Atrás, canales, multimedia y colores por aquí (ver MainActivity.java).
 window.__telelibreKey = runAction;
-window.__telelibreHidden = () => player.onHidden();
+// OK aparte: Android avisa cuándo se presiona y cuándo se suelta, para que "mantener OK" abra las opciones.
+window.__telelibreOk = (down, repeat) => { if (down) okDown(!!repeat); else okUp(); };
+window.__telelibreHidden = () => { player.onHidden(); sync.syncNow(); };
 window.__telelibreResume = () => {
+  sync.wake(20000);
   if (player.isOpen()) player.onShown();
   if (!started || player.isOpen()) return;
   if (Date.now() - lastLiveSyncAt > 15 * 60 * 1000) {
@@ -1493,8 +1670,10 @@ document.addEventListener('paste', e => {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     player.onHidden();
+    sync.syncNow();
     return;
   }
+  sync.wake(20000);
   if (player.isOpen()) player.onShown();
   if (!started || player.isOpen()) return;
   if (Date.now() - lastLiveSyncAt > 15 * 60 * 1000) {
@@ -1554,6 +1733,40 @@ app.onKidsChanged = function () {
   navigate('home');
 };
 
+// ---------- Usuario en la nube ----------
+// Llegaron novedades de otra TV. Viendo algo no se repinta nada: se hace al salir.
+function onSynced(info) {
+  if (!started) return;
+  if (info.switched) { switchProfile(profiles.active); return; }
+  tick();
+  if (player.isOpen()) return;
+  app.markDirty();
+  publishWatchNext();
+  if (current() === screens.profiles) { screens.profiles.mount(); focusScreen(screens.profiles); } else refreshCurrent();
+}
+
+// Acaba de entrar con su usuario: "¿Quién está viendo?" si hay varios perfiles, o directo a Inicio.
+app.onSignedIn = function () {
+  switchProfile(profiles.active);
+  if (profiles.list.length > 1) show('profiles');
+};
+
+// Una sola vez por TV, para que se sepa que existe.
+function inviteToSignIn() {
+  if (!sync.available() || sync.username() || kidsOn() || load('invited', false)) return;
+  if (player.isOpen() || menu.isOpen() || current() !== screens.home) return;
+  save('invited', true);
+  menu.open({
+    title: 'Nuevo: tu usuario en todas las TVs',
+    subtitle: 'Sigue cada película y serie donde la dejaste, en cualquier televisor.',
+    items: [
+      { label: 'Crear mi usuario', icon: 'plus', action: () => app.push('account', { mode: 'signup' }) },
+      { label: 'Ya tengo usuario', icon: 'check', action: () => app.push('account', { mode: 'login' }) },
+      { label: 'Ahora no', icon: 'clock' }
+    ]
+  });
+}
+
 // ---------- Sorpréndeme ----------
 app.surprise = function () {
   const movies = app.data.visibleMovies || app.data.movies;
@@ -1596,14 +1809,34 @@ setInterval(() => {
 }, 20000);
 
 registerKeys();
-app.reload(false);
+// Antes que las listas: si llega a tiempo, Inicio ya abre con lo que se vio en las otras TVs.
+if (sync.available()) {
+  sync.init({
+    playing: () => player.isOpen(),
+    changed: onSynced,
+    closed: () => { app.toast('Se cerró tu sesión: entra otra vez en Ajustes → Tu usuario', 7000); if (started) refreshCurrent(); }
+  });
+}
+// En Samsung y LG, si la versión bajada por internet no arranca en 8 segundos se abre la de fábrica. Con internet lento
+// Inicio tarda más y se abrían las dos a la vez: basta con saber que el código corrió. El contador de intentos fallidos
+// se deja puesto hasta abrir Inicio, por si la versión nueva se queda trabada en el camino.
+if (window.__telelibreOta && typeof window.__telelibreBootOk === 'function') {
+  const FAILS = 'telelibre:ota:fails';
+  try {
+    const fails = localStorage.getItem(FAILS);
+    window.__telelibreBootOk();
+    if (fails) localStorage.setItem(FAILS, fails);
+  } catch (e) { /* sin almacenamiento */ }
+}
+// Primero que se vea la portada; leer las copias guardadas ocupa a la TV un momento.
+loadingEl.classList.add('show');
+setTimeout(() => app.reload(false), 30);
+window.addEventListener('online', () => { if (started) { wanted.filter(l => got[l.id] && got[l.id].error).forEach(l => fetchLater(l, { force: true })); nextErrand(); } });
 // Precargar hls.js en reposo para que la primera película arranque casi al instante.
 setTimeout(() => { if (!player.isOpen() && player.preloadHls) player.preloadHls(); }, isLiteTV ? 6000 : 3500);
-// Las series se cargan en segundo plano poco después de abrir (en TVs livianas, bajo demanda al entrar a Series).
-setTimeout(() => { if (!isLiteTV && !player.isOpen()) app.loadSeries(); }, 20000);
 
 // Señales del proyecto en GitHub Pages: canales verificados anoche y aviso de versión nueva en la TV.
-loadVerified().then(ok => { if (ok && started) app.rebuild(true); });
+loadVerified().then(ok => { if (ok) rebuildSoon(true); });
 if (platform !== 'web') {
   setTimeout(() => checkAndPromptUpdate(true), 12000);
 }

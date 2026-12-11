@@ -1,0 +1,242 @@
+// Usuario en la nube: los mismos perfiles, Mi lista y "por dónde iba" en todas las TVs.
+// Sin internet la TV sigue igual que siempre: todo se guarda primero aquí y se sube cuando se puede.
+import { load, save, remove, state, saveSettings, profiles, readUser, writeUser, setProfile, removeProfile, moveProfile, watchUserData } from './store.js';
+import { postJson } from './net.js';
+import { reloadTaste } from './smart.js';
+import { pack, hashes, diff, merge, changes, patchUser, twinProfiles } from './sync-data.js';
+
+// Dirección del servidor (carpeta cuentas/). Vacía: la app no muestra nada de usuarios.
+export const SYNC_URL = '';
+
+const AFTER_CHANGE = 4000;
+const WHILE_PLAYING = 3 * 60 * 1000;
+const POLL = 10 * 60 * 1000;
+
+const ERRORS = {
+  login: 'El usuario o la clave no son correctos',
+  taken: 'Ese usuario ya existe: prueba con otro',
+  easy: 'Esa clave es muy fácil de adivinar: prueba con otra',
+  locked: 'Muchos intentos seguidos: espera 15 minutos',
+  slow: 'Hoy se crearon muchos usuarios desde esta casa: prueba mañana',
+  full: 'Por ahora no se aceptan usuarios nuevos',
+  off: 'La sesión se cerró: entra otra vez con tu usuario'
+};
+
+// { user, token, rev, at }: la sesión de esta TV · base: huella de lo último sincronizado.
+let link = load('sync', null);
+let base = load('syncbase', null) || {};
+let post = body => postJson(SYNC_URL, body);
+let hooks = { playing: () => false, changed() {}, closed() {} };
+let running = null;
+let timer = null;
+let timerAt = 0;
+let poll = null;
+let failures = 0;
+let lastTry = 0;
+let applying = false;
+
+export function available() {
+  return !!SYNC_URL;
+}
+
+export function username() {
+  return link ? link.user : '';
+}
+
+export function statusText() {
+  if (!link) return '';
+  if (failures) return 'Sin conexión: lo nuevo se subirá cuando vuelva el internet';
+  const min = link.at ? Math.floor((Date.now() - link.at) / 60000) : -1;
+  return min < 0 ? 'Conectando…' : min < 1 ? 'Al día hace un momento' : min < 60 ? 'Al día hace ' + min + ' min' : 'Al día hace ' + Math.floor(min / 60) + ' h';
+}
+
+// h: playing() (se está viendo algo) · changed({ switched }) (llegaron novedades de otra TV; switched: quitaron el perfil
+// que estaba en uso) · closed() (cerraron la sesión desde otra TV).
+export function init(h) {
+  hooks = Object.assign(hooks, h);
+  if (h.post) post = h.post;
+  watchUserData(() => { if (!applying) soon(hooks.playing() ? WHILE_PLAYING : AFTER_CHANGE); });
+  poll = setInterval(() => { if (!hooks.playing()) wake(POLL); }, POLL);
+  return syncNow();
+}
+
+export function stop() {
+  clearInterval(poll);
+  clearTimeout(timer);
+}
+
+// Sincroniza dentro de ms (si ya hay una cita antes, se queda esa).
+export function soon(ms) {
+  if (!link) return;
+  if (failures) ms = Math.max(ms, 20000);
+  const at = Date.now() + ms;
+  if (timer && timerAt <= at) return;
+  clearTimeout(timer);
+  timerAt = at;
+  timer = setTimeout(syncNow, ms);
+}
+
+// El usuario volvió a la TV: ver si hay novedades, si hace rato que no se pregunta.
+export function wake(quietMs) {
+  if (link && Date.now() - lastTry > quietMs) soon(0);
+}
+
+export function syncNow() {
+  clearTimeout(timer);
+  timer = null;
+  if (!link) return Promise.resolve();
+  if (running) { soon(1500); return running; }
+  lastTry = Date.now();
+  const me = link;
+  running = round(me, 0).then(() => {
+    running = null;
+    if (link !== me) return;
+    failures = 0;
+    me.at = Date.now();
+    save('sync', me);
+  }, err => {
+    running = null;
+    if (link !== me) return;
+    if (err.code === 'off') { forget(); hooks.closed(); return; }
+    failures++;
+    soon(Math.min(30000 * Math.pow(2, failures - 1), 15 * 60 * 1000));
+  });
+  return running;
+}
+
+function send(body) {
+  return post(body).then(r => {
+    if (!r || !r.error) return r;
+    const err = new Error(ERRORS[r.error] || 'El servidor no respondió: prueba de nuevo');
+    err.code = r.error;
+    throw err;
+  }, () => { throw new Error('Sin conexión: revisa el internet de la TV'); });
+}
+
+function ask(op, extra) {
+  return send(Object.assign({ op, user: link.user, token: link.token }, extra));
+}
+
+function here() {
+  return pack(profiles.list, readUser, state.settings.kids && state.settings.kids.pin);
+}
+
+function remember(me) {
+  save('sync', me);
+  save('syncbase', base);
+}
+
+function round(me, n) {
+  const before = here();
+  const d = diff(base, before.map, before.lost);
+  return ask('sync', { rev: d.recover ? -1 : me.rev, set: d.set, del: d.del }).then(r => {
+    if (link !== me) return null;
+    if (!r.stale) {
+      Object.assign(base, hashes(d.set));
+      d.del.forEach(k => { delete base[k]; });
+      me.rev = r.rev;
+      if (!d.empty) remember(me);
+      return null;
+    }
+    // Otra TV subió algo: se junta con lo de aquí (tal como está ahora, no como estaba al preguntar).
+    const now = here();
+    const done = apply(changes(now.map, merge(base, now.map, r.doc, now.lost)));
+    if (!done) return null;
+    base = hashes(r.doc);
+    me.rev = r.rev;
+    remember(me);
+    if (done.changed) hooks.changed(done);
+    const left = here();
+    return n < 3 && !diff(base, left.map, left.lost).empty ? round(me, n + 1) : null;
+  });
+}
+
+// Devuelve null si no se puede ahora mismo: quitaron en otra TV el perfil de quien está viendo algo en esta.
+function apply(list) {
+  const active = profiles.active;
+  const gone = list.filter(c => c.profile && !c.v).map(c => c.profile);
+  if (gone.indexOf(active) >= 0 && hooks.playing()) return null;
+  const users = {};
+  applying = true;
+  try {
+    list.forEach(c => {
+      if (c.profile) { if (c.v) setProfile(c.profile, c.v); }
+      else if (c.id === 'K') { if (c.v) setKidsPin(c.v); }
+      else (users[c.id] = users[c.id] || []).push(c);
+    });
+    gone.forEach(removeProfile);
+    Object.keys(users).forEach(id => {
+      if (!profiles.list.some(p => p.id === id)) return;
+      const u = readUser(id);
+      const names = patchUser(u, users[id]);
+      writeUser(id, u, names);
+    });
+  } finally {
+    applying = false;
+  }
+  if (list.length) reloadTaste();
+  return { changed: list.length > 0, switched: profiles.active !== active };
+}
+
+function setKidsPin(pin) {
+  state.settings.kids = { on: !!(state.settings.kids && state.settings.kids.on), pin: String(pin) };
+  saveSettings();
+}
+
+// ---------- Crear, entrar y salir ----------
+// Entrar es en dos pasos para poder preguntar qué hacer con lo que ya hay en esta TV: open() y después start().
+export function open(op, user, pin) {
+  return send({ op, user, pin }).then(r => ({ user, token: r.token, rev: r.rev, doc: r.doc || {} }));
+}
+
+// ¿Hay algo en esta TV que se perdería al dejar solo lo del usuario?
+export function hasLocalData() {
+  return profiles.list.length > 1 || profiles.list.some(p => {
+    const u = readUser(p.id);
+    return (u.favorites && u.favorites.length) || (u.progress && Object.keys(u.progress).length);
+  });
+}
+
+// keepLocal: juntar lo de esta TV con lo del usuario; si no, queda solo lo del usuario.
+export function start(session, keepLocal) {
+  const doc = session.doc;
+  // Un usuario recién creado todavía no tiene nada que poner en esta TV.
+  if (!Object.keys(doc).some(k => k.indexOf('P|') === 0)) keepLocal = true;
+  if (keepLocal) {
+    applying = true;
+    twinProfiles(profiles.list, doc).forEach(t => moveProfile(t[0], t[1]));
+    applying = false;
+  }
+  const now = here();
+  apply(changes(now.map, keepLocal ? merge({}, now.map, doc, now.lost) : doc));
+  base = hashes(doc);
+  failures = 0;
+  link = { user: session.user, token: session.token, rev: session.rev };
+  remember(link);
+  return syncNow();
+}
+
+function forget() {
+  link = null;
+  base = {};
+  failures = 0;
+  clearTimeout(timer);
+  timer = null;
+  remove('sync');
+  remove('syncbase');
+}
+
+// Lo guardado en esta TV se queda en ella.
+export function signOut() {
+  const bye = ask('logout').catch(() => {});
+  forget();
+  return bye;
+}
+
+export function changePin(pin) {
+  return ask('pin', { pin });
+}
+
+export function erase() {
+  return ask('erase').then(forget);
+}

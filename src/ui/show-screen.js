@@ -1,6 +1,7 @@
 // Ficha de serie estilo Netflix/Apple TV+: cabecera cinematográfica, píldoras horizontales de temporadas y tarjetas ricas con miniatura.
 import { h, clear, closest, toArray } from './dom.js';
 import { icon } from './icons.js';
+import { createBackdrop } from './backdrop.js';
 import { focus, getFocused } from './focus.js';
 import { loadVisibleImages } from './card.js';
 import { formatTime, formatDuration, ratingLabel, formatLanguagesSummary } from './format.js';
@@ -12,7 +13,7 @@ import { resolvePoseidonUrls } from '../resolvers.js';
 import { isLiteTV } from '../platform.js';
 
 export function createShowScreen(app) {
-  const bg = h('div', { class: 'detail-bg' });
+  const bg = createBackdrop('detail-bg', 16 / 9);
   const poster = h('img', { class: 'show-poster', alt: '' });
   const title = h('h1', { class: 'show-title' });
   const tags = h('div', { class: 'tags' });
@@ -24,7 +25,7 @@ export function createShowScreen(app) {
   const episodesScroll = h('div', { class: 'show-episodes-scroll', 'data-scroll': 'y', 'data-scroll-pad': '16' }, episodesEl);
   const status = h('div', { class: 'show-status' });
   const el = h('section', { class: 'screen show-screen' }, [
-    bg, h('div', { class: 'detail-shade' }),
+    bg.el, h('div', { class: 'detail-shade' }),
     h('div', { class: 'show-top' }, [poster, h('div', { class: 'show-info' }, [title, tags, summary, actions])]),
     seasonsEl,
     epEngineNote,
@@ -451,8 +452,7 @@ export function createShowScreen(app) {
       current = 0;
       seasons.forEach((s, i) => { if (s.episodes.some(e => e.key === target)) current = i; });
       if (target) seasonLastEp[current] = target;
-      const artLoad = series.art || series.poster;
-      bg.style.backgroundImage = artLoad ? 'url("' + artLoad.replace(/"/g, '%22') + '")' : 'none';
+      bg.load(series.art || series.poster);
       if (series.poster) poster.src = series.poster;
       if (series.overview && !summary.textContent) summary.textContent = series.overview;
       renderHeaderTags();
@@ -493,8 +493,7 @@ export function createShowScreen(app) {
       selectedLang = 'latino';
       seasonLastEp = {};
       seasons = [];
-      const artMount = series.art || series.poster;
-      bg.style.backgroundImage = artMount ? 'url("' + artMount.replace(/"/g, '%22') + '")' : 'none';
+      bg.load(series.art || series.poster);
       poster.removeAttribute('src');
       if (series.poster) poster.src = series.poster;
       title.textContent = series.name;

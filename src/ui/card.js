@@ -22,12 +22,51 @@ function initials(name) {
   return (words.length > 1 ? words[0].charAt(0) + words[1].charAt(0) : name.slice(0, 2)).toUpperCase();
 }
 
+// Logos y afiches vienen a veces de 3000 px para un cuadro de 230: ocupan memoria y la TV tarda en dibujarlos. Se pide la
+// copia chica que ofrece el mismo sitio; si no existe, quien la usa vuelve a la original.
+const WIKIMEDIA = /^(https:\/\/(?:upload|thumb)\.wikimedia\.org\/wikipedia\/[a-z-]+\/)(?:thumb\/)?([0-9a-f]\/[0-9a-f]{2}\/([^\/?#]+\.(?:png|jpe?g|svg)))(?:\/(\d+)px-[^\/?#]+)?$/i;
+
+export function smallImage(url, large) {
+  const m = WIKIMEDIA.exec(url || '');
+  if (m) {
+    const px = large ? 500 : 330;
+    if (m[4] && +m[4] <= px) return url;
+    return m[1] + 'thumb/' + m[2] + '/' + px + 'px-' + m[3] + (/\.svg$/i.test(m[3]) ? '.png' : '');
+  }
+  if (/^https:\/\/images\.pluto\.tv\/[^?#]+\.(?:png|jpe?g)$/i.test(url || '')) return url + '?w=' + (large ? 520 : 320);
+  return url && url.replace(/^(https:\/\/image\.tmdb\.org\/t\/p\/)(?:original|w1280|w780|w500)\//, '$1' + (large ? 'w780' : 'w342') + '/');
+}
+
+const noSmall = {};
+
+// Hay logos de 3200x2400 (30 MB de memoria) para verse de 230 px: al llegar se cambian por una copia del tamaño que se ve.
+function shrink(img) {
+  const k = 500 / Math.max(img.naturalWidth, img.naturalHeight);
+  const copy = h('canvas', { width: String(Math.round(img.naturalWidth * k)), height: String(Math.round(img.naturalHeight * k)) });
+  try {
+    const ctx = copy.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, copy.width, copy.height);
+    img.parentNode.replaceChild(copy, img);
+  } catch (e) { /* se queda la original */ }
+}
+
 // La imagen se carga después (data-src) para no pedir mil logos al abrir la app.
 function lazyImage(src, holder) {
-  const img = h('img', { 'data-src': src, alt: '' });
+  const small = noSmall[src] ? src : smallImage(src);
+  let spare = small === src ? '' : src;
+  const img = h('img', { 'data-src': small, alt: '' });
   img.decoding = 'async';
-  img.onerror = () => holder.classList.remove('has-img');
-  img.onload = () => holder.classList.add('img-ready');
+  img.onerror = () => {
+    if (!spare) { holder.classList.remove('has-img'); return; }
+    noSmall[src] = true;
+    img.src = spare;
+    spare = '';
+  };
+  img.onload = () => {
+    holder.classList.add('img-ready');
+    if (img.parentNode && img.naturalWidth * img.naturalHeight > 600000) shrink(img);
+  };
   return img;
 }
 
@@ -109,6 +148,18 @@ export function isPosterItem(item) {
 
 export function itemCard(item, opts) {
   return isPosterItem(item) ? movieCard(item, opts) : liveCard(item);
+}
+
+// Todo lo que decide cómo se ve una tarjeta: si no cambió, la fila se deja quieta en vez de volver a dibujarla
+// (los afiches parpadeaban cada vez que se regresaba a Inicio).
+export function cardSign(item, opts) {
+  const poster = isPosterItem(item);
+  const p = poster && getProgress(item.key);
+  const np = !poster && nowNext(item);
+  return [item.key, item.name, item.seriesName, item.title, item.logo, item.poster, item.quality, item.year, item.rating, item.season, item.number,
+    Array.isArray(item.seasons) ? item.seasons.length : item.seasons, item.subs, (item.languages || []).join(), poster && hasDirectPoseidonServer(item),
+    isFavorite(item.key), p ? p.t + '/' + p.d + '/' + !!p.readyNext : '', np ? np.now.title : '',
+    !!(opts && opts.continueRow), (opts && opts.promoBadge) || ''].join('|');
 }
 
 export function moreCard(count, kind, label) {

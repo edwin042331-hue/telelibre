@@ -8,11 +8,14 @@ import { searchChannels } from '../catalog.js';
 import { searchArchive } from '../vod.js';
 import { searchPoseidonLive, matchesSearchQuery } from '../poseidon.js';
 
+// Resultados que se dibujan de una vez: crear 90 tarjetas por cada letra escrita trababa la TV.
+const PAGE = 20;
+
 export function createSearchScreen(app) {
   const query = h('input', {
     type: 'text',
     class: 'search-query search-native-input focusable',
-    placeholder: 'Escribe aquí o con el teclado en pantalla…',
+    placeholder: '¿Qué quieres ver?',
     tabindex: '-1'
   });
   const status = h('div', { class: 'search-status', text: 'Escribe el nombre de un canal o película' });
@@ -22,6 +25,7 @@ export function createSearchScreen(app) {
   let remoteTimer = null;
   let imgTimer = null;
   let token = 0;
+  let found = [];
 
   query._onEnter = () => {
     if (document.activeElement === query && query.value.trim()) {
@@ -65,9 +69,16 @@ export function createSearchScreen(app) {
 
   function show(items) {
     clear(results);
-    items.forEach((item, i) => {
+    found = items;
+    showMore();
+  }
+
+  function showMore() {
+    const from = results.childNodes.length;
+    found.slice(from, from + PAGE).forEach((item, i) => {
       const card = itemCard(item);
-      card._onEnter = () => app.open(item, items, i);
+      card._index = from + i;
+      card._onEnter = () => app.open(item, found, card._index);
       results.appendChild(card);
     });
     loadVisibleImages(el);
@@ -108,13 +119,9 @@ export function createSearchScreen(app) {
         if (!extra.length) { if (!local.length) status.textContent = 'Sin resultados para "' + q + '"'; return; }
         const all = local.concat(extra);
         // Si el usuario está navegando los resultados no se le mueve el foco: solo se agregan al final.
-        extra.forEach((item, j) => {
-          const card = itemCard(item);
-          card._onEnter = () => app.open(item, all, local.length + j);
-          results.appendChild(card);
-        });
+        found = all;
+        if (results.childNodes.length < PAGE) showMore();
         status.textContent = all.length + ' resultados (incluye PoseidonHD e Internet Archive)';
-        loadVisibleImages(el);
         const cur = getFocused();
         if (!local.length && results.firstChild && document.activeElement !== query && (!cur || !closest(cur, '.results'))) {
           focus(results.firstChild);
@@ -138,7 +145,7 @@ export function createSearchScreen(app) {
         query.placeholder = 'Escuchando tu voz…';
         return;
       }
-      query.placeholder = 'Escribe aquí o con el teclado en pantalla…';
+      query.placeholder = '¿Qué quieres ver?';
       if (typeof capturedText === 'string' && capturedText.trim()) {
         query.value = capturedText.trim();
         kb.setValue(capturedText.trim().toLowerCase());
@@ -186,7 +193,8 @@ export function createSearchScreen(app) {
       }
       return false;
     },
-    onFocus() {
+    onFocus(card) {
+      if (card._index >= results.childNodes.length - 8 && results.childNodes.length < found.length) showMore();
       clearTimeout(imgTimer);
       imgTimer = setTimeout(() => { if (el.classList.contains('active')) loadVisibleImages(el); }, 100);
     }

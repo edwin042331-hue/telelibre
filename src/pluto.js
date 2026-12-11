@@ -186,9 +186,7 @@ export function rowOrder(name, index) {
 // Catálogo: filas [{ id, title, items }] por categoría de Pluto.
 // Se arma por partes (lista de 24 KB + ~36 KB por categoría) en vez de la respuesta completa de ~10 MB;
 // el resultado resumido se guarda 12 h. onRow(fila) permite ir mostrando filas mientras llegan.
-export function loadSeriesCatalog(force, onRow) {
-  const cached = load('pluto:series', null);
-  if (!force && cached && cached.v === 4 && Date.now() - cached.t < CATALOG_TTL) { lastMovies = cached.movies.map(unpackMovie); return Promise.resolve(unpackRows(cached)); }
+export function loadSeriesCatalog(onRow) {
   return plutoSession().then(s => getJson(s.vod + '/v4/vod/categories?includeItems=false&offset=1000&page=1', s.token).then(list => {
     const cats = list.categories || list;
     const rows = [];
@@ -210,16 +208,23 @@ export function loadSeriesCatalog(force, onRow) {
       }, () => null))).then(next);
     }
     return next().then(() => {
+      // Sin respuesta en ninguna categoría: que no se guarde un catálogo vacío encima del bueno.
+      if (!rows.length) throw new Error('Pluto no mandó series');
       rows.sort((a, b) => a.order - b.order);
       // Para la caché se guardan las 1,200 películas más recientes (localStorage tiene ~5 MB para todo).
       lastMovies = Object.keys(movieMap).map(k => movieMap[k]).sort((a, b) => b.released - a.released);
       save('pluto:series', packRows(rows, lastMovies.slice(0, 500)));
       return rows;
     });
-  })).catch(err => {
-    if (cached && cached.v === 4) { lastMovies = cached.movies.map(unpackMovie); return unpackRows(cached); }
-    throw err;
-  });
+  }));
+}
+
+// El catálogo que quedó guardado (aunque esté vencido), para tener algo que mostrar al instante. null si no hay.
+export function savedSeries() {
+  const c = load('pluto:series', null);
+  if (!c || c.v !== 4) return null;
+  lastMovies = c.movies.map(unpackMovie);
+  return { rows: unpackRows(c), old: Math.abs(Date.now() - c.t) >= CATALOG_TTL };
 }
 
 // Caché compacta: cada serie se guarda una vez aunque aparezca en varias categorías; las filas guardan solo claves.

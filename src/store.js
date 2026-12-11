@@ -26,6 +26,13 @@ function cacheKeysBySize() {
   return keys.sort((a, b) => b[1] - a[1]).map(x => x[0]);
 }
 
+// Avisa cada vez que se guarda algo del usuario (perfiles, Mi lista, progreso…): así se sabe cuándo sincronizar.
+const USER_RE = /^(u:|profiles$)/;
+let watcher = null;
+export function watchUserData(fn) {
+  watcher = fn;
+}
+
 // Si no cabe (cuota de ~5 MB en las TVs): una caché solo falla; un dato del usuario libera cachés
 // (de la más grande a la más chica) y reintenta, para que Mi lista o el progreso nunca se pierdan.
 export function save(name, value) {
@@ -36,6 +43,7 @@ export function save(name, value) {
   for (let attempt = 0; attempt < 12; attempt++) {
     try {
       localStorage.setItem(key, text);
+      if (watcher && USER_RE.test(name)) watcher(name);
       return true;
     } catch (e) {
       if (isCache) return false;
@@ -119,6 +127,28 @@ export function renameProfile(id, name) {
   saveProfiles();
 }
 
+// Perfil que llega del usuario en la nube: se agrega o se actualiza.
+export function setProfile(id, data) {
+  let p = profiles.list.filter(x => x.id === id)[0];
+  if (!p) { p = { id }; profiles.list.push(p); }
+  p.name = String(data.name || 'Perfil').slice(0, 20);
+  p.color = Number(data.color) || 0;
+  p.kids = !!data.kids;
+  saveProfiles();
+}
+
+// El perfil pasa a llamarse por dentro como su gemelo de la nube, con todo lo suyo.
+export function moveProfile(id, newId) {
+  USER_DATA.concat('beat').forEach(name => {
+    const v = load('u:' + id + ':' + name, null);
+    if (v != null) save('u:' + newId + ':' + name, v);
+    remove('u:' + id + ':' + name);
+  });
+  profiles.list.forEach(p => { if (p.id === id) p.id = newId; });
+  saveProfiles();
+  if (profiles.active === id) useProfile(newId);
+}
+
 const DEFAULT_SETTINGS = { sources: {}, custom: [], customVod: [], hideGeo: true, hideNot247: false, english: true, qualityMode: 'auto' };
 
 export const state = {
@@ -141,13 +171,38 @@ function withBeat(id, progress) {
   return progress;
 }
 
+// Mi lista va de lo último agregado a lo primero. Lo guardado antes de anotar cuándo se agregó conserva su puesto, al final.
+function withOrder(list) {
+  for (let i = list.length - 1, n = 0; i >= 0; i--) n = list[i].favAt = list[i].favAt || n + 1;
+  return list;
+}
+
 function loadUserState() {
-  state.favorites = load(userKey('favorites'), []);
+  state.favorites = withOrder(load(userKey('favorites'), []));
   state.recents = load(userKey('recents'), []);
   state.progress = withBeat(profiles.active, load(userKey('progress'), {}));
   state.watched = load(userKey('watched'), {});
 }
 loadUserState();
+
+// Todo lo de un perfil, para el usuario en la nube. null = no está guardado (o no se pudo leer).
+export function readUser(id) {
+  const u = {};
+  USER_DATA.forEach(name => {
+    u[name] = load('u:' + id + ':' + name, null);
+    // Lo del perfil en uso está más al día en memoria (los gustos viven en smart.js y se guardan al momento).
+    if (u[name] && id === profiles.active && name !== 'taste') u[name] = state[name];
+  });
+  if (u.favorites) withOrder(u.favorites);
+  withBeat(id, u.progress);
+  return u;
+}
+
+// names: cuáles cambiaron.
+export function writeUser(id, u, names) {
+  names.forEach(name => save('u:' + id + ':' + name, u[name]));
+  if (id === profiles.active) loadUserState();
+}
 
 // Cambia de perfil (los gustos se recargan aparte: viven en smart.js).
 export function useProfile(id) {
@@ -167,7 +222,7 @@ export function isFavorite(key) {
 // Devuelve true si quedó como favorito.
 export function toggleFavorite(ch) {
   const was = isFavorite(ch.key);
-  state.favorites = was ? state.favorites.filter(f => f.key !== ch.key) : [snapshot(ch)].concat(state.favorites);
+  state.favorites = was ? state.favorites.filter(f => f.key !== ch.key) : [Object.assign(snapshot(ch), { favAt: Date.now() })].concat(state.favorites);
   save(userKey('favorites'), state.favorites);
   return !was;
 }
@@ -196,6 +251,13 @@ function markWatched(key) {
 }
 
 let lastAt = 0;
+
+// Hora de un guardado, siempre creciente: dos en el mismo milisegundo no deben empatar al ordenar, y lo que se ve aquí
+// tiene que quedar por delante de lo que trajo otra TV aunque aquella tenga el reloj adelantado.
+function stamp(prev) {
+  lastAt = Math.max(Date.now(), lastAt + 1);
+  return prev && prev.at >= lastAt ? prev.at + 1 : lastAt;
+}
 
 function isEarlierOrSameEpisode(a, b) {
   if (!a || !b) return false;
@@ -233,10 +295,8 @@ export function saveProgress(item, t, d) {
         }
       });
     }
-    // Siempre creciente: dos guardados en el mismo milisegundo no deben empatar al ordenar.
-    lastAt = Math.max(Date.now(), lastAt + 1);
     const lang = (item && (item._actualLang || item._preferredLang)) || '';
-    state.progress[item.key] = { item: snapshot(item), t: Math.floor(t), d: Math.floor(d), lang: lang, readyNext: false, at: lastAt };
+    state.progress[item.key] = { item: snapshot(item), t: Math.floor(t), d: Math.floor(d), lang: lang, readyNext: false, at: stamp(state.progress[item.key]) };
   }
   const keys = Object.keys(state.progress).sort((a, b) => state.progress[b].at - state.progress[a].at);
   keys.slice(MAX_PROGRESS).forEach(k => { delete state.progress[k]; });
@@ -254,10 +314,9 @@ export function saveHeartbeat(item, t, d) {
     return;
   }
   if (!p) { saveProgress(item, t, d); return; }
-  lastAt = Math.max(Date.now(), lastAt + 1);
   p.t = Math.floor(t);
   p.d = Math.floor(d);
-  p.at = lastAt;
+  p.at = stamp(p);
   p.readyNext = false;
   save(userKey('beat'), { k: item.key, t: p.t, d: p.d, at: p.at });
 }
@@ -275,7 +334,6 @@ export function advanceSeriesProgress(watchedEp, nextEp) {
     }
   }
   if (nextEp && nextEp.type === 'episode' && !isWatched(nextEp.key)) {
-    lastAt = Math.max(Date.now(), lastAt + 1);
     const lang = (watchedEp && (watchedEp._actualLang || watchedEp._preferredLang)) || '';
     state.progress[nextEp.key] = {
       item: snapshot(nextEp),
@@ -283,7 +341,7 @@ export function advanceSeriesProgress(watchedEp, nextEp) {
       d: nextEp.runtime || 2700,
       lang: lang,
       readyNext: true,
-      at: lastAt
+      at: stamp(state.progress[nextEp.key])
     };
   }
   const keys = Object.keys(state.progress).sort((a, b) => state.progress[b].at - state.progress[a].at);

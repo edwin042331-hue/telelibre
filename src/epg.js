@@ -5,6 +5,7 @@
 import { getText } from './net.js';
 import { load, save } from './store.js';
 import { normalizeText } from './catalog.js';
+import { inTurns, detach } from './turns.js';
 import { loadLiveGuide } from './pluto.js';
 
 const EPG_URL = 'https://iptv-epg.org/files/epg-do.xml';
@@ -14,6 +15,7 @@ const WINDOW = 12 * 60 * 60 * 1000;
 // nombreCompacto -> [[inicioMs, finMs, título], ...] ordenado por inicio
 let guide = {};
 let names = [];
+let guideAt = 0;
 const matchCache = {};
 
 function compact(s) {
@@ -34,24 +36,36 @@ export function parseXmltvTime(stamp, tz) {
 
 // Regex en vez de DOMParser: con 3 MB de XML es varias veces más rápido y usa menos memoria en TVs viejas.
 export function parseXmltv(xml, now) {
+  const out = {};
+  readXmltv(xml, now, out)(Infinity);
+  return out;
+}
+
+// Por pedazos: cada llamada a lo que devuelve avanza hasta n programas y dice si ya terminó.
+function readXmltv(xml, now, out) {
   const idName = {};
   const chRe = /<channel id="([^"]+)"[^>]*>\s*<display-name[^>]*>([^<]+)<\/display-name>/g;
   let m;
   while ((m = chRe.exec(xml))) idName[m[1]] = compact(decode(m[2]));
-  const out = {};
   const prRe = /<programme start="(\d{14})(?: ([+-]\d{4}))?" stop="(\d{14})(?: ([+-]\d{4}))?" channel="([^"]+)"[^>]*>([\s\S]*?)<\/programme>/g;
-  while ((m = prRe.exec(xml))) {
-    const name = idName[m[5]];
-    if (!name) continue;
-    const start = parseXmltvTime(m[1], m[2]);
-    const stop = parseXmltvTime(m[3], m[4]);
-    if (stop <= now || start > now + WINDOW) continue;
-    const title = /<title[^>]*>([^<]*)<\/title>/.exec(m[6]);
-    if (!title) continue;
-    (out[name] = out[name] || []).push([start, stop, decode(title[1]).trim()]);
-  }
-  Object.keys(out).forEach(k => out[k].sort((a, b) => a[0] - b[0]));
-  return out;
+  return function (n) {
+    for (; n > 0; n--) {
+      m = prRe.exec(xml);
+      if (!m) {
+        Object.keys(out).forEach(k => out[k].sort((a, b) => a[0] - b[0]));
+        return true;
+      }
+      const name = idName[m[5]];
+      if (!name) continue;
+      const start = parseXmltvTime(m[1], m[2]);
+      const stop = parseXmltvTime(m[3], m[4]);
+      if (stop <= now || start > now + WINDOW) continue;
+      const title = /<title[^>]*>([^<]*)<\/title>/.exec(m[6]);
+      if (!title) continue;
+      (out[name] = out[name] || []).push([start, stop, decode(title[1]).trim()]);
+    }
+    return false;
+  };
 }
 
 function setGuide(g) {
@@ -61,18 +75,31 @@ function setGuide(g) {
   for (const k in matchCache) delete matchCache[k];
 }
 
-export function loadEpg(force) {
-  const cached = load('epg:do', null);
-  if (cached && !force && Date.now() - cached.t < TTL) { setGuide(cached.guide); return Promise.resolve(true); }
+// Pone la guía guardada aunque esté vencida (trae 12 horas): los programas salen desde que se abre la app.
+export function useSavedEpg() {
+  const saved = load('epg:do', null);
+  if (!saved) return;
+  setGuide(saved.guide);
+  guideAt = saved.t;
+}
+
+// ¿Toca pedir la guía otra vez?
+export function epgIsOld() {
+  return Math.abs(Date.now() - guideAt) >= TTL;
+}
+
+export function loadEpg() {
   return getText(EPG_URL, 40000).then(xml => {
-    const g = parseXmltv(xml, Date.now());
+    const read = {};
+    const step = readXmltv(xml, Date.now(), read);
+    return inTurns(() => step(60)).then(() => detach(read));
+  }).then(g => {
+    if (!Object.keys(g).length) return false;
     setGuide(g);
-    save('epg:do', { t: Date.now(), guide: g });
+    guideAt = Date.now();
+    save('epg:do', { t: guideAt, guide: g });
     return true;
-  }, () => {
-    if (cached) setGuide(cached.guide);
-    return false;
-  });
+  }, () => false);
 }
 
 // En la guía algunos canales usan otro nombre.

@@ -69,16 +69,26 @@ export function isDead(key) {
   return !!h && h[0] === 0 && h[1] >= 3;
 }
 
+export function withoutDead(channels) {
+  // Casi siempre no hay ninguno: no vale la pena preguntar canal por canal.
+  if (!Object.keys(health).some(isDead)) return channels;
+  return channels.filter(c => !isDead(c.key));
+}
+
 // ---------- Verificados por la revisión nocturna (GitHub Actions) ----------
 let verified = {};
+// Lo ya averiguado: sacar el identificador corto de 13,000 canales en cada repaso costaba más que ordenarlos.
+let known = {};
 
 export function setVerified(shortKeys) {
   verified = {};
+  known = {};
   shortKeys.forEach(k => { verified[k] = true; });
 }
 
 export function isVerified(key) {
-  return !!verified[shortKey(key)];
+  if (known[key] === undefined) known[key] = !!verified[shortKey(key)];
+  return known[key];
 }
 
 // Lo aprendido en esta TV manda; la revisión nocturna desempata entre los que nunca se han probado aquí.
@@ -89,9 +99,11 @@ function score(key) {
   return isVerified(key) ? 1 : 0;
 }
 
-// Orden estable: los que ya funcionaron primero, los que fallaron al final.
+// Los que ya funcionaron primero, los que fallaron al final; entre iguales, como venían.
 export function rankByHealth(items) {
-  return items.map((it, i) => ({ it, i, s: score(it.key) })).sort((a, b) => b.s - a.s || a.i - b.i).map(x => x.it);
+  const groups = { '3': [], '1': [], '0': [], '-1': [] };
+  items.forEach(it => { groups[score(it.key)].push(it); });
+  return groups[3].concat(groups[1], groups[0], groups[-1]);
 }
 
 export function resetHealth() {
@@ -150,6 +162,10 @@ export function resetTaste() {
 }
 
 // ---------- Recomendaciones ----------
+function hasGenre(movie, genre) {
+  return (movie.genres || []).indexOf(genre) >= 0;
+}
+
 function topKey(counts, skip) {
   let best = null;
   Object.keys(counts).forEach(k => { if (skip.indexOf(k) < 0 && (!best || counts[k] > counts[best])) best = k; });
@@ -160,7 +176,7 @@ function topKey(counts, skip) {
 export function tasteRows(channels, movies, seen) {
   const rows = [];
   topOf(taste.genres, 2).forEach(g => {
-    const items = movies.filter(m => m.genres.indexOf(g) >= 0 && !seen[m.key] && m.lang === 'es' && isPlayableShowcase(m)).slice(0, 30);
+    const items = movies.filter(m => hasGenre(m, g) && !seen[m.key] && m.lang === 'es' && isPlayableShowcase(m)).slice(0, 30);
     if (items.length >= 4) rows.push({ id: 'taste:g:' + g, title: 'Para ti · ' + genreLabel(g), items });
   });
   topOf(taste.cats, 2).forEach(c => {
@@ -196,7 +212,7 @@ export function recommendations(channels, movies, recents, favorites, progress) 
     movieTaste.forEach(m => (m.genres || []).forEach(g => { counts[g] = (counts[g] || 0) + 1; }));
     const genre = topKey(counts, []);
     if (genre) {
-      const items = movies.filter(m => m.genres.indexOf(genre) >= 0 && !seen[m.key] && isPlayableShowcase(m)).slice(0, 30);
+      const items = movies.filter(m => hasGenre(m, genre) && !seen[m.key] && isPlayableShowcase(m)).slice(0, 30);
       const base = movieTaste.filter(m => (m.genres || []).indexOf(genre) >= 0)[0];
       if (items.length >= 3) rows.push({ id: 'smart:movies', title: 'Porque te gustó ' + base.name + ': más ' + genreLabel(genre).toLowerCase(), items });
     }
@@ -224,7 +240,7 @@ export function surprise(channels, movies, d) {
   const esMovies = movies.filter(m => m.lang === 'es' && isPlayableShowcase(m));
   if (esMovies.length && Math.random() < movieOdds) {
     const genres = topOf(taste.genres, 3);
-    const pool = genres.length ? esMovies.filter(m => m.genres.some(g => genres.indexOf(g) >= 0)) : esMovies;
+    const pool = genres.length ? esMovies.filter(m => genres.some(g => hasGenre(m, g))) : esMovies;
     return pick(pool.length ? pool : esMovies);
   }
   const cats = topOf(taste.cats, 3).concat(DAYPART_CATS[part]);
@@ -259,16 +275,22 @@ function preferShowcaseScore(item) {
   return sc;
 }
 
+// La vitrina lleva 10: con 10 distintas por grupo siempre queda una sin usar (aunque los otros grupos repitan).
 function dedupeShowcasePool(list) {
   const seen = {};
   const out = [];
-  for (let i = 0; i < list.length; i++) {
+  for (let i = 0; i < list.length && out.length < 10; i++) {
     const it = list[i];
     if (!isPlayableShowcase(it) || seen[it.key]) continue;
     seen[it.key] = true;
     out.push(it);
   }
   return out;
+}
+
+// De mejor a peor. El puntaje se calcula una vez por película.
+function byShowcaseScore(list) {
+  return list.map((m, i) => ({ m, i, s: preferShowcaseScore(m) })).sort((a, b) => b.s - a.s || a.i - b.i).map(x => x.m);
 }
 
 export function buildShowcaseItems(movies, liveFeed, seriesAll) {
@@ -279,12 +301,8 @@ export function buildShowcaseItems(movies, liveFeed, seriesAll) {
   const featured = list
     .filter(m => m && m.type === 'movie' && typeof m.featuredRank === 'number' && m.featuredRank > 0)
     .sort((a, b) => a.featuredRank - b.featuredRank);
-  const hdRanked = list
-    .filter(m => m && m.type === 'movie' && String(m.quality || '').toUpperCase() === 'HD')
-    .sort((a, b) => preferShowcaseScore(b) - preferShowcaseScore(a));
-  const recentMovies = list
-    .filter(m => m && m.type === 'movie' && (m.year || 0) >= 2026)
-    .sort((a, b) => preferShowcaseScore(b) - preferShowcaseScore(a));
+  const hdRanked = byShowcaseScore(list.filter(m => m && m.type === 'movie' && String(m.quality || '').toUpperCase() === 'HD'));
+  const recentMovies = byShowcaseScore(list.filter(m => m && m.type === 'movie' && (m.year || 0) >= 2026));
   const poseidonSeries = list.filter(m => m && m.type === 'series');
 
   const topPool = dedupeShowcasePool(featured.concat(feed.trendingMovies || [], hdRanked, list.filter(m => m && m.type === 'movie')));

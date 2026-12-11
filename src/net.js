@@ -42,3 +42,18 @@ export function isOnline(timeoutMs) {
     });
   });
 }
+
+// Manda y recibe JSON. Va como texto simple: con otro tipo el navegador pregunta antes con OPTIONS (el doble de viajes).
+export function postJson(url, body, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.timeout = timeoutMs || 15000;
+    xhr.onload = () => {
+      try { resolve(JSON.parse(xhr.responseText)); } catch (e) { reject(new Error('HTTP ' + xhr.status)); }
+    };
+    xhr.onerror = () => reject(new Error('sin conexión'));
+    xhr.ontimeout = () => reject(new Error('tiempo agotado'));
+    xhr.send(JSON.stringify(body));
+  });
+}

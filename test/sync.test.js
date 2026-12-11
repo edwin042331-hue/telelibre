@@ -1,0 +1,189 @@
+// El mismo usuario en dos TVs: lo que sube, cómo se junta y que nada se pierda.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+const mem = {};
+globalThis.localStorage = {
+  getItem: k => (k in mem ? mem[k] : null),
+  setItem: (k, v) => { mem[k] = String(v); },
+  removeItem: k => { delete mem[k]; },
+  key: i => Object.keys(mem)[i],
+  get length() { return Object.keys(mem).length; }
+};
+
+const { pack, hashes, diff, merge, changes, patchUser, twinProfiles, slim } = await import('../src/sync-data.js');
+const store = await import('../src/store.js');
+const sync = await import('../src/sync.js');
+const { createHandler, memoryStore } = await import('../cuentas/cuentas.mjs');
+
+const movie = (key, extra) => Object.assign({ type: 'movie', key, name: 'Película ' + key, src: 'poseidon', slug: 'movies/' + key, genres: ['drama'], poster: 'https://x/' + key + '.jpg' }, extra);
+const prog = (key, t, at) => ({ item: movie(key), t, d: 6000, lang: 'latino', readyNext: false, at });
+const blank = () => ({ favorites: [], recents: [], progress: {}, watched: {}, taste: { cats: {}, genres: {}, t: 1 } });
+const P = [{ id: 'p1', name: 'Principal', color: 0, kids: false }];
+const apply = (u, list) => patchUser(u, list.filter(c => c.id === 'p1'));
+
+test('ficha: viaja lo justo, sin enlaces ni servidores, y vuelve igual', () => {
+  const s = slim(movie('a', { servers: { latino: ['x'] }, url: 'https://u:clave@x', urls: ['http://x'], _x: 1, seasons: [{}, {}], overview: 'o'.repeat(900) }));
+  assert.equal(s.servers || s.url || s.urls || s._x, undefined);
+  assert.equal(s.seasons, 2);
+  assert.equal(s.overview.length, 200);
+  assert.deepEqual(slim(JSON.parse(JSON.stringify(s))), s);
+});
+
+test('lo de una lista propia no sale de la TV', () => {
+  const u = blank();
+  u.favorites = [{ key: 'id:x', name: 'Canal', src: 'custom-12', urls: ['http://user:pass@x'], cats: [] }, movie('customvod:a:1', { customVod: true }), movie('b')];
+  u.progress = { c: { item: movie('c', { customVod: true, urls: ['http://user:pass@x'] }), t: 50, d: 100, at: 1 } };
+  const text = JSON.stringify(pack(P, () => u).map);
+  assert.ok(text.indexOf('user:pass') < 0 && text.indexOf('custom') < 0);
+  assert.ok(text.indexOf('p1|f|b') > 0);
+});
+
+test('dos TVs cambian cosas distintas: quedan las dos', () => {
+  const a = blank();
+  const b = blank();
+  a.progress.x = prog('x', 100, 10);
+  const doc = pack(P, () => a).map;
+  const base = hashes(doc);
+  apply(b, changes(pack(P, () => b).map, doc));
+  assert.equal(b.progress.x.t, 100);
+  assert.equal(diff(base, pack(P, () => b).map, {}).empty, true);
+  // Sin internet: en una avanza X y en la otra agrega Y a Mi lista.
+  a.progress.x = prog('x', 900, 20);
+  b.favorites = [Object.assign(movie('y'), { favAt: 5 })];
+  const cloud = pack(P, () => a).map;
+  const here = pack(P, () => b);
+  const m = merge(base, here.map, cloud, here.lost);
+  apply(b, changes(here.map, m));
+  assert.equal(b.progress.x.t, 900);
+  assert.equal(b.favorites[0].key, 'y');
+});
+
+test('la misma película en dos TVs: gana lo más reciente; lo que se quita se quita en todas', () => {
+  const base = hashes({ 'p1|p|x': { i: slim(movie('x')), t: 10, at: 1 }, 'p1|f|y': { i: slim(movie('y')), n: 1 } });
+  const mine = { 'p1|p|x': { i: slim(movie('x')), t: 50, at: 5 }, 'p1|f|y': { i: slim(movie('y')), n: 1 } };
+  const theirs = { 'p1|p|x': { i: slim(movie('x')), t: 80, at: 9 } };
+  const m = merge(base, mine, theirs, {});
+  assert.equal(m['p1|p|x'].t, 80);
+  assert.equal('p1|f|y' in m, false);
+  // Quitada allá pero vista aquí después: se queda.
+  assert.equal(merge(base, mine, {}, {})['p1|p|x'].t, 50);
+  // Quitada aquí y sin cambios allá: se quita.
+  assert.equal('p1|f|y' in merge(base, {}, { 'p1|f|y': { i: slim(movie('y')), n: 1 } }, {}), false);
+});
+
+test('si la TV pierde sus datos, se recuperan de la nube: no se borran en las demás', () => {
+  const a = blank();
+  a.progress.x = prog('x', 100, 10);
+  a.favorites = [Object.assign(movie('y'), { favAt: 5 })];
+  const doc = pack(P, () => a).map;
+  const broken = { favorites: null, recents: null, progress: null, watched: null, taste: null };
+  const here = pack(P, () => broken);
+  const d = diff(hashes(doc), here.map, here.lost);
+  assert.deepEqual(d.del, []);
+  assert.equal(d.recover, true);
+  apply(broken, changes(here.map, merge(hashes(doc), here.map, doc, here.lost)));
+  assert.equal(broken.progress.x.t, 100);
+  assert.equal(broken.favorites[0].key, 'y');
+});
+
+test('vistos, gustos y recientes de dos TVs se suman', () => {
+  const m = merge({}, { 'p1|w': { a: 1 }, 'p1|t': { cats: { news: 5 }, genres: {}, t: 2 }, 'p1|r': [{ key: 'c1' }] },
+    { 'p1|w': { b: 2 }, 'p1|t': { cats: { news: 9, kids: 1 }, genres: {}, t: 1 }, 'p1|r': [{ key: 'c2' }, { key: 'c1' }] }, {});
+  assert.deepEqual(m['p1|w'], { b: 2, a: 1 });
+  assert.deepEqual(m['p1|t'].cats, { news: 9, kids: 1 });
+  assert.deepEqual(m['p1|r'].map(x => x.key), ['c1', 'c2']);
+});
+
+test('perfiles con el mismo nombre en dos TVs son la misma persona', () => {
+  const list = [{ id: 'p1', name: 'Principal' }, { id: 'pa', name: 'María ' }, { id: 'pb', name: 'Leo', kids: true }];
+  const doc = { 'P|p1': { name: 'Principal' }, 'P|px': { name: 'maría', kids: false }, 'P|py': { name: 'Leo', kids: false } };
+  assert.deepEqual(twinProfiles(list, doc), [['pa', 'px']]);
+});
+
+test('de punta a punta: crear el usuario, entrar en otra TV, avanzar y quitar', async t => {
+  t.after(sync.stop);
+  const handle = createHandler(memoryStore());
+  let online = true;
+  let calls = 0;
+  const call = async body => {
+    calls++;
+    if (!online) throw new Error('sin internet');
+    return (await handle(new Request('https://x/api', { method: 'POST', body: JSON.stringify(body) }), '1.1.1.1')).json();
+  };
+  const news = [];
+  let playing = false;
+  await sync.init({ post: call, playing: () => playing, changed: i => news.push(i), closed: () => news.push('closed') });
+  assert.equal(sync.username(), '');
+  store.saveProgress(movie('x', { servers: { latino: ['pesado'] } }), 600, 6000);
+  assert.equal(sync.hasLocalData(), true);
+
+  // TV 1 (la app de verdad) crea el usuario y sube lo suyo.
+  await sync.start(await sync.open('signup', 'casa', '204816'), true);
+  assert.equal(sync.username(), 'casa');
+  // TV 2 (a mano) entra y ve por dónde iba.
+  const tv2 = await call({ op: 'login', user: 'casa', pin: '204816' });
+  assert.equal(tv2.doc['p1|p|x'].t, 600);
+  assert.ok(JSON.stringify(tv2.doc).indexOf('pesado') < 0);
+  // La TV 2 (con el reloj adelantado una hora) avanza X y agrega un perfil; la TV 1 se entera.
+  const push = (rev, set, del) => call({ op: 'sync', user: 'casa', token: tv2.token, rev, set, del });
+  const r = await push(tv2.rev, { 'p1|p|x': Object.assign({}, tv2.doc['p1|p|x'], { t: 2000, at: Date.now() + 3600000 }), 'P|p9': { name: 'María', color: 2, kids: false } });
+  await sync.syncNow();
+  assert.equal(store.getProgress('x').t, 2000);
+  assert.ok(store.getProgress('x').item.servers, 'la ficha completa de esta TV se conserva');
+  assert.equal(store.profiles.list.length, 2);
+  assert.equal(news.length, 1);
+  // Sin novedades no se toca nada.
+  await sync.syncNow();
+  assert.equal(news.length, 1);
+
+  // Viendo algo aquí: solo se anota; al sincronizar sube.
+  store.saveHeartbeat(movie('x'), 2400, 6000);
+  await sync.syncNow();
+  const seen = await push(r.rev);
+  assert.equal(seen.doc['p1|p|x'].t, 2400);
+
+  // Sin internet no se pierde nada: se sube al volver.
+  online = false;
+  store.toggleFavorite(movie('y'));
+  await sync.syncNow();
+  assert.match(sync.statusText(), /Sin conexión/);
+  online = true;
+  await sync.syncNow();
+  assert.match(sync.statusText(), /Al día/);
+  const after = await push(seen.rev);
+  assert.ok(after.doc['p1|f|y']);
+
+  // La TV 2 la quita de Mi lista; aquí desaparece.
+  const gone = await push(after.rev, {}, ['p1|f|y']);
+  await sync.syncNow();
+  assert.equal(store.isFavorite('y'), false);
+
+  // Quitan en la TV 2 el perfil que está en uso aquí, en plena película: se espera a que termine.
+  store.useProfile('p9');
+  playing = true;
+  await push(gone.rev, {}, ['P|p9']);
+  await sync.syncNow();
+  assert.equal(store.profiles.active, 'p9');
+  playing = false;
+  await sync.syncNow();
+  assert.equal(store.profiles.active, 'p1');
+  assert.equal(news[news.length - 1].switched, true);
+
+  // Cambian la clave en la TV 2: esta se sale sola y conserva lo suyo.
+  await call({ op: 'pin', user: 'casa', token: tv2.token, pin: '135790' });
+  await sync.syncNow();
+  assert.equal(sync.username(), '');
+  assert.equal(news[news.length - 1], 'closed');
+  assert.equal(store.getProgress('x').t, 2400);
+
+  // Vuelve a entrar dejando solo lo del usuario; después sale y borra el usuario.
+  store.saveProgress(movie('z'), 100, 6000);
+  await sync.start(await sync.open('login', 'casa', '135790'), false);
+  assert.equal(store.getProgress('z'), null);
+  assert.equal(store.getProgress('x').t, 2400);
+  await sync.erase();
+  assert.equal(sync.username(), '');
+  await assert.rejects(sync.open('login', 'casa', '135790'), /no son correctos/);
+  assert.ok(calls > 10);
+});

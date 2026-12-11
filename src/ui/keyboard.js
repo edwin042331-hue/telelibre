@@ -2,6 +2,7 @@
 import { h } from './dom.js';
 
 export const LAYOUTS = {
+  user: { cols: 10, keys: 'abcdefghijklmnopqrstuvwxyz0123456789'.split('').concat(['del', 'clear']) },
   search: { cols: 7, keys: 'abcdefghijklmnñopqrstuvwxyz0123456789'.split('').concat(['space', 'del', 'clear']) },
   url: { cols: 10, keys: 'abcdefghijklmnopqrstuvwxyz0123456789'.split('').concat([':', '/', '.', '-', '_', '?', '=', '&', '%', '~', 'https://', '.m3u', 'del', 'clear']) }
 };

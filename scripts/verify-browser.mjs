@@ -100,7 +100,7 @@ async function main() {
 
     // 1. Esperar arranque de TeleLibre
     const boot = await waitFor(
-      () => evalJson(`JSON.stringify({ active: !!(document.querySelector('.screen.active')), diag: JSON.parse(localStorage.getItem('telelibre:diag:errors') || '[]') })`),
+      () => evalJson(`JSON.stringify({ active: !!(document.querySelector('.screen.active')), diag: JSON.parse(localStorage.getItem('telelibre:diag') || '[]') })`),
       v => v && v.active,
       15000
     );
@@ -384,7 +384,7 @@ async function main() {
     }
     console.log('PASS | Búsqueda global -> Arriba y Atrás vuelven al buscador');
 
-    const finalDiag = await evalJson(`localStorage.getItem('telelibre:diag:errors') || '[]'`);
+    const finalDiag = await evalJson(`localStorage.getItem('telelibre:diag') || '[]'`);
     if (exceptions.length || (finalDiag && finalDiag.length)) {
       throw new Error('Errores JS en runtime: exceptions=' + JSON.stringify(exceptions) + ' diag=' + JSON.stringify(finalDiag));
     }

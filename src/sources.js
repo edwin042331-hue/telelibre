@@ -1,7 +1,7 @@
 // Fuentes de canales. Todas son listas públicas mantenidas por la comunidad en GitHub;
 // la app no aloja ningún stream, solo lee esas listas.
-import { parseM3U } from './m3u.js';
-import { toChannel, mergeChannels } from './catalog.js';
+import { readList } from './m3u.js';
+import { toChannel } from './catalog.js';
 import { getText } from './net.js';
 import { load, save, remove } from './store.js';
 
@@ -116,44 +116,38 @@ export function unpackChannels(rows, srcId) {
 }
 
 function readCache(source) {
+  if (isBigList(source)) return null;
   const c = load('cache:' + source.id, null);
   if (!c || !c.packed) return null;
   return { t: c.t, channels: unpackChannels(c.packed, source.id) };
 }
 
-// Las listas en inglés son un extra grande (~2.7 MB): no se guardan, así el espacio queda para lo que más se usa.
-function shouldCache(source) {
-  return !source.noCache && source.lang !== 'en';
+// La mundial y las de inglés son un extra grande (~2.7 MB): no se guardan, así el espacio queda para lo que más se usa,
+// y se traen después de abrir para que nadie las espere.
+export function isBigList(source) {
+  return !!source.noCache || source.lang === 'en';
 }
 
-function loadSource(source, force) {
+// opts.force: de internet aunque la copia guardada sirva.
+// opts.saved: vale la copia guardada aunque esté vencida; viene marcada con old para renovarla después.
+export function loadSource(source, opts) {
+  const o = opts || {};
   // Limpia cachés viejas de fuentes que ya no se guardan (versiones anteriores sí las guardaban).
-  if (!shouldCache(source)) remove('cache:' + source.id);
-  const cached = shouldCache(source) ? readCache(source) : null;
-  if (!force && cached && Date.now() - cached.t < CACHE_TTL) {
-    return Promise.resolve({ source, channels: cached.channels, fromCache: true });
-  }
-  return getText(source.url, 45000).then(text => {
-    const channels = parseM3U(text).map(e => toChannel(e, source)).filter(Boolean);
-    // Si no cabe en localStorage simplemente no se cachea (save() nunca sacrifica datos del usuario por una caché).
-    if (shouldCache(source)) save('cache:' + source.id, { t: Date.now(), packed: packChannels(channels) });
+  if (isBigList(source)) remove('cache:' + source.id);
+  const copy = o.force ? null : readCache(source);
+  // abs: una TV con la fecha adelantada guardaba copias "del futuro" que no vencían nunca.
+  const old = !!copy && Math.abs(Date.now() - copy.t) >= CACHE_TTL;
+  if (copy && (o.saved || !old)) return Promise.resolve({ source, channels: copy.channels, fromCache: true, old });
+  return getText(source.url, 45000).then(text => readList(text, e => toChannel(e, source))).then(channels => {
+    // Una respuesta sin canales (página de error, portal del wifi) no reemplaza a la copia buena.
+    if (!channels.length) throw new Error('llegó vacía');
+    // Si no cabe en localStorage simplemente no se guarda (save() nunca sacrifica datos del usuario por una caché).
+    if (!isBigList(source)) save('cache:' + source.id, { t: Date.now(), packed: packChannels(channels) });
     return { source, channels, fromCache: false };
-  }, err => {
+  }).catch(err => {
     // Sin internet o GitHub caído: se usa la última copia buena aunque esté vieja.
-    if (cached) return { source, channels: cached.channels, fromCache: true, stale: true, error: err.message };
+    const last = copy || readCache(source);
+    if (last) return { source, channels: last.channels, fromCache: true, stale: true, error: err.message };
     return { source, channels: [], error: err.message };
   });
-}
-
-// onProgress(resultadoDeUnaFuente) se llama a medida que cada fuente termina.
-export function loadSources(sources, opts) {
-  const enabled = sources.filter(s => s.enabled);
-  const tasks = enabled.map(s => loadSource(s, opts && opts.force).then(r => {
-    if (opts && opts.onProgress) opts.onProgress(r);
-    return r;
-  }));
-  return Promise.all(tasks).then(results => ({
-    results,
-    channels: mergeChannels(results.map(r => r.channels))
-  }));
 }
