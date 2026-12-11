@@ -69,7 +69,7 @@ scripts/               empaquetadores, iconos, smoke test
 Requisitos: Node 20 o superior (en esta PC: Node 24 vía nvm).
 
 ```powershell
-cd "C:\Users\Edwin Villa\repos\telelibre"
+cd telelibre
 npm install
 npm run dev          # abre http://localhost:5173
 npm test             # tests del núcleo
@@ -96,7 +96,7 @@ La APK se compila en GitHub Actions (`.github/workflows/ci.yml`). La llave de fi
 1. **En la TV:** abre LG Content Store, busca e instala **Developer Mode**. Inicia sesión con una cuenta gratuita de [LG Developer](https://webostv.developer.lge.com) y activa *Dev Mode Status* (la TV se reinicia). Luego activa *Key Server* y anota la **IP** y la **passphrase** que muestra.
 2. **En la PC** (una sola vez):
    ```powershell
-   cd "C:\Users\Edwin Villa\repos\telelibre"
+   cd telelibre
    npx ares-setup-device -a tv -i "host=IP_DE_LA_TV" -i "port=9922" -i "username=prisoner"
    npx ares-novacom --device tv --getkey      # pide la passphrase de la TV
    ```

@@ -5,7 +5,7 @@
     <feature name="http://tizen.org/feature/screen.size.normal.1080.1920"/>
     <icon src="icons/icon-117.png"/>
     <name>TeleLibre</name>
-    <author>Edwin Villa</author>
+    <author>TeleLibre</author>
     <description>Canales gratis en vivo y películas de dominio público, estilo streaming.</description>
     <!-- Las listas y los streams vienen de muchos dominios distintos. -->
     <access origin="*" subdomains="true"/>

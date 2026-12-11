@@ -14,3 +14,11 @@ platforms/android/local.properties
 
 out-*/
 apk_out/
+
+# Notas de trabajo y análisis: se quedan en la PC, nunca en el repo público.
+HANDOFF.md
+ANALISIS_*.md
+AUDITORIA_*.md
+MEJORAS_*.md
+INTEGRACION_*.md
+privado/

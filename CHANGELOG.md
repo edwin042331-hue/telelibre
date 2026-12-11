@@ -19,7 +19,7 @@
   - Sonda de salud también en `Vidara`: si un nodo rotativo (`97bf1.com`, `streamix.so` HTTP 521, timeout) no devuelve `#EXTM3U`, se rechaza sin cachearlo y salta automáticamente a `StreamWish` / `VidHide`.
   - Cuando un servidor VidHide entrega `hls2` caído (HTTP 502/timeout) junto a `hls3` (sin `hls4` disponible), ahora se descarta al instante en lugar de entregar un enlace roto al reproductor, forzando el salto automático a **Vidara** o **StreamWish** (*Monarch* T1:E7 y episodios afectados).
   - Deduplicación de peticiones concurrentes en `fetchLiveServers`, soporte `virelios` / `streamix` / `hls2` en `attemptsFor` y bloqueo de guardado de progreso falso (`hasPlayed`) antes de iniciar la reproducción real.
-- **Rediseño Fluido de Películas Edwin (`src/ui/poseidon-screen.js`, `src/poseidon.js`, `src/styles.css`)**:
+- **Rediseño Fluido de la sección de estrenos (`src/ui/poseidon-screen.js`, `src/poseidon.js`, `src/styles.css`)**:
   - Barra horizontal centrada estilo Netflix / Apple TV+ con degradados laterales, vista previa instantánea al desplazarse con `◀ ▶`, pestañas limpias (`Inicio`, `Últimas`, `Tendencias`, `Estrenos`, `Series` y géneros) y menú único **Explorar todo**.
 - **Actualización Continua en Vivo (`src/poseidon.js`, `src/main.js`)**:
   - Nuevas filas y pestañas con **Últimas series agregadas** (`/series` + portada), sondeo cada 45 min y auto-sincronización silenciosa al encender o volver a la app.
@@ -44,7 +44,7 @@
 - **Auditoría integral de UI y compatibilidad TV (`src/ui/poseidon-screen.js`, `src/ui/rows-screen.js`, `src/styles.css`)**:
   - Eliminación de contadores duplicados en cabeceras de fila, preservación de foco tras actualizaciones en segundo plano, textos precisos para episodios vs películas y espaciado Flexbox compatible con webOS 3 / Tizen 3.
 
-## 1.6.0 (2026-12-06): Resiliencia Senior para Smart TV, IPTV y Catálogo Edwin
+## 1.6.0 (2026-12-06): Resiliencia Senior para Smart TV, IPTV y Catálogo de estrenos
 
 - **Reproductor Smart TV blindado (`src/ui/player.js`, `src/player-attempts.js`)**:
   - Priorización automática de `hls.js` para HLS con segmentos protegidos/ofuscados (`.woff`, `s1q2105`, `97bf1`, `vidara`) y contenido Poseidon en TV.
@@ -54,10 +54,10 @@
 - **Resolutores y recuperación en vivo (`src/resolvers.js`)**:
   - Soporte para todos los espejos activos de VidHide (`vidhidepre.com`, `callistanise.com`, `filelions.to`, `dhtpre.com`, etc.) con respaldo entre espejos sin ocultar archivos eliminados.
   - Recuperación automática de `slug` vía búsqueda por TMDb ID / título para fichas antiguas que no conservaban ruta.
-- **Películas Edwin, Series y TMDB (`src/poseidon.js`, `src/ui/detail-screen.js`, `src/ui/show-screen.js`, `src/ui/poseidon-screen.js`)**:
+- **Estrenos, Series y TMDB (`src/poseidon.js`, `src/ui/detail-screen.js`, `src/ui/show-screen.js`, `src/ui/poseidon-screen.js`)**:
   - Actualización en segundo plano en la ficha si una película aparece como `CAM`, sin audio `latino` o sin servidores.
   - Comprobación automática de disponibilidad al abrir fichas TMDB con acceso directo a la película o serie reemplazando la pantalla intermedia.
-  - Selector de idioma (`Latino`, `Castellano`, `Inglés`) en la ficha de series Edwin.
+  - Selector de idioma (`Latino`, `Castellano`, `Inglés`) en la ficha de series de estrenos.
   - Imágenes optimizadas a `w342`/`w780`, Cartelera Estelar dinámica (`featuredRank`), preservación de foco tras repintados y recarga forzada real del catálogo remoto desde Ajustes.
 - **Actualizador acumulativo del catálogo y auto-update (`scripts/upgrade-poseidon-catalog.mjs`, `src/remote.js`, `.github/workflows/ci.yml`)**:
   - Fusión acumulativa con la copia publicada en GitHub Pages (`--base` / `--merge-only`), géneros reales, reparación de slugs, promoción de `CAM` a `HD`, verificación de enlaces VidHide del top 20 y detección de actualizaciones también por número de compilación (`build`).
@@ -157,7 +157,7 @@
 - **Memoria local de 6.3 a 4.4 MB**: caché compacta de canales y de series, y las listas en inglés ya no se guardan. Las cachés viejas se limpian solas.
 - **Ajustes → Diagnóstico**: versión, plataforma, resolución, memoria, fuentes con problemas y últimos errores (también de promesas).
 - Corrección: la imagen de fondo de las series tenía dos `?` en la URL.
-- Guía de instalación actualizada: el proyecto vive en `C:\Users\Edwin Villa\repos\telelibre` y hay una sección "Si algo falla".
+- Guía de instalación actualizada: el proyecto vive en `repos\telelibre` y hay una sección "Si algo falla".
 
 ## 0.5.0: series por episodios y Estrenos
 

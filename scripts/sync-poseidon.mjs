@@ -318,7 +318,7 @@ async function processSerie(s) {
 }
 
 async function main() {
-  console.log('=== SINCRONIZADOR MASIVO POSEIDON (EDWIN TELELIBRE) ===');
+  console.log('=== SINCRONIZADOR MASIVO POSEIDON (TELELIBRE) ===');
   const seenKeys = new Set();
   const rawMovies = [];
 

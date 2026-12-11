@@ -552,7 +552,7 @@ function validateCatalog(catalog) {
 
 async function main() {
   const opts = parseCliArgs(process.argv.slice(2));
-  console.log('=== ACTUALIZADOR SENIOR POSEIDON (EDWIN TELELIBRE) ===');
+  console.log('=== ACTUALIZADOR SENIOR POSEIDON (TELELIBRE) ===');
 
   const localPath = path.resolve('public/poseidon.json');
   const localCatalog = JSON.parse(fs.readFileSync(localPath, 'utf8'));

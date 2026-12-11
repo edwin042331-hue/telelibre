@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-// localStorage con datos "de antes" de los perfiles (como la TCL de Edwin con v1.0.1).
+// localStorage con datos "de antes" de los perfiles (como una TCL con v1.0.1).
 const mem = new Map([
   ['telelibre:favorites', JSON.stringify([{ key: 'id:telemicro.do', name: 'Telemicro' }])],
   ['telelibre:progress', JSON.stringify({ 'ple:1': { item: { type: 'episode', key: 'ple:1', seriesKey: 'pls:capo' }, t: 307, d: 2715, at: 1 } })]

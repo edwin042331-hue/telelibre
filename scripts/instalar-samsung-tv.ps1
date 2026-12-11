@@ -22,7 +22,7 @@ $CliZipUrl = 'https://github.com/Apps2Samsung/Apps2Samsung/releases/download/v3.
 $AppId = 'TLbre2026x.TeleLibre'
 
 # 1. Buscar o descargar Apps2Samsung CLI
-$cli = 'C:\Users\edwin\tools\apps2samsung-cli\apps2samsung-cli.exe'
+$cli = Join-Path $env:USERPROFILE 'tools\apps2samsung-cli\apps2samsung-cli.exe'
 if (-not (Test-Path $cli)) {
   $work = Join-Path $env:LOCALAPPDATA 'telelibre\apps2samsung-cli'
   $cli = Join-Path $work 'apps2samsung-cli.exe'
