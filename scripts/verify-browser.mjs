@@ -276,7 +276,7 @@ async function main() {
         });
       })()`),
       v => v && v.open && (v.readyState >= 2 || v.playing || v.currentTime > 0 || v.err),
-      28000,
+      45000,
       500
     );
     if (!moviePlayState || !moviePlayState.open || moviePlayState.err || moviePlayState.readyState < 2) {

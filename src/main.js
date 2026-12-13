@@ -525,7 +525,19 @@ app.playEpisode = function (ep, list, index, startAt, preferredLang, opts) {
     }, () => {
       if (myReq !== playReqToken) return;
       app.toast(ep._lastError || 'El servidor de video no respondió. Intenta de nuevo.', 5500);
-      if (opts && opts.onResolveFail) opts.onResolveFail();
+      if (opts && opts.onResolveFail) { opts.onResolveFail(); return; }
+      if (next) {
+        if (player.isOpen()) player.onAction('stop');
+        menu.open({
+          title: 'T' + ep.season + ':E' + ep.number + ' no disponible ahora',
+          subtitle: ep._lastError || 'Los servidores de este episodio no respondieron en el proveedor.',
+          items: [
+            { label: 'Reintentar T' + ep.season + ':E' + ep.number, icon: 'restart', action: () => app.playEpisode(ep, list, index, 0, preferredLang) },
+            { label: 'Probar siguiente (T' + next.season + ':E' + next.number + ')', icon: 'play', action: () => app.playEpisode(next, list, index + 1, 0, preferredLang) },
+            { label: 'Cerrar', icon: 'check' }
+          ]
+        });
+      }
     });
     return;
   }

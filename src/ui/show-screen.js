@@ -126,6 +126,31 @@ export function createShowScreen(app) {
     return { ep: nextUnwatched(), t: 0, isNext: true };
   }
 
+  function handleEpisodeResolveFail(ep, list) {
+    const rows = toArray(episodesEl.querySelectorAll('.ep.focusable'));
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i]._item === ep && rows[i]._metaEl) {
+        rows[i]._metaEl.textContent = buildEpMeta(ep, getProgress(ep.key), isWatched(ep.key));
+        if (getFocused() === rows[i]) updateEpEngineNote(ep);
+        break;
+      }
+    }
+    const curIdx = list.indexOf(ep);
+    const nextEp = curIdx >= 0 ? list[curIdx + 1] : null;
+    const items = [
+      { label: 'Reintentar T' + ep.season + ':E' + ep.number, icon: 'restart', action: () => play(ep, 0) }
+    ];
+    if (nextEp) {
+      items.push({ label: 'Probar siguiente (T' + nextEp.season + ':E' + nextEp.number + ')', icon: 'play', action: () => play(nextEp, 0) });
+    }
+    items.push({ label: 'Cerrar', icon: 'check' });
+    app.menu.open({
+      title: 'T' + ep.season + ':E' + ep.number + ' no disponible ahora',
+      subtitle: ep._lastError || 'Los servidores de este episodio no respondieron en el proveedor.',
+      items
+    });
+  }
+
   function play(ep, startAt) {
     const list = allEpisodes();
     let resumeAt = startAt || 0;
@@ -133,6 +158,7 @@ export function createShowScreen(app) {
       resumeAt = 0;
     }
     if (series && series.src === 'poseidon') {
+      const failOpt = { onResolveFail: () => handleEpisodeResolveFail(ep, list) };
       const st = inspectMediaStatus(ep);
       if (st.totalCount > 0 && st.directCount === 0) {
         const myLoad = token;
@@ -140,7 +166,7 @@ export function createShowScreen(app) {
         healPoseidonItem(ep, { force: true }).then(res => {
           if (myLoad !== token || !el.classList.contains('active')) return;
           if (res.status.directCount > 0) {
-            app.playEpisode(ep, list, list.indexOf(ep), resumeAt, selectedLang);
+            app.playEpisode(ep, list, list.indexOf(ep), resumeAt, selectedLang, failOpt);
           } else {
             const curIdx = list.indexOf(ep);
             const nextAvail = list.filter((e, idx) => idx > curIdx && inspectMediaStatus(e).directCount > 0)[0];
@@ -163,7 +189,7 @@ export function createShowScreen(app) {
         });
         return;
       }
-      app.playEpisode(ep, list, list.indexOf(ep), resumeAt, selectedLang);
+      app.playEpisode(ep, list, list.indexOf(ep), resumeAt, selectedLang, failOpt);
     } else {
       app.playEpisode(ep, list, list.indexOf(ep), resumeAt);
     }
@@ -255,7 +281,9 @@ export function createShowScreen(app) {
 
   function buildEpMeta(ep, p, done) {
     const st = series && series.src === 'poseidon' ? inspectMediaStatus(ep) : null;
-    const warnBit = st && st.totalCount > 0 && st.directCount === 0 ? '⚠ Sin enlace directo' : '';
+    const warnBit = st && st.totalCount > 0 && st.directCount === 0
+      ? '⚠ Sin enlace directo'
+      : (ep && ep._lastError ? '⚠ Caído en proveedor' : '');
     return [
       formatDuration(ep.runtime),
       ep.quality ? ep.quality.toUpperCase() : '',

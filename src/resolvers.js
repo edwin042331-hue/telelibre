@@ -413,6 +413,7 @@ export function resolveStreamWish(codeOrParam, timeoutMs) {
 
   const orderedMirrors = orderMirrorsByHealth([
     'https://cdnwish.com/e/' + encodeURIComponent(code),
+    'https://embedwish.com/e/' + encodeURIComponent(code),
     'https://hlswish.com/e/' + encodeURIComponent(code)
   ]);
   let sawNetTimeout = false;
@@ -1044,7 +1045,18 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
   return getServersPromise.then(serversMap => {
     const order = strictLangOrder(preferredLang || 'latino');
     const triedKeys = {};
+    const failNotes = [];
     let activeMap = serversMap;
+
+    function recordFailNote(cand, err) {
+      if (!err) return;
+      const p = providerOf(cand);
+      const label = p === 'vidhide' ? 'VidHide' : (p === 'streamwish' ? 'StreamWish' : (p === 'vidara' ? 'Vidara' : 'Servidor'));
+      let note = '';
+      if (err._fileGone) note = label + ': archivo eliminado o expirado';
+      else if (err._deadStream) note = label + ': nodo caído (502 o sin respuesta)';
+      if (note && failNotes.indexOf(note) < 0) failNotes.push(note);
+    }
 
     function resolveBucket(sMap, normLang, timeoutMs, includeBackup) {
       if (!sMap || typeof sMap !== 'object' || Object.keys(sMap).length === 0) {
@@ -1067,7 +1079,11 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
         if (dk) triedKeys[dk] = true;
         return resolveSingleDescriptor(candidate, timeoutMs).then(
           url => ({ idx: i, url }),
-          err => { if (dk) failedInBucket[dk] = true; throw err; }
+          err => {
+            if (dk) failedInBucket[dk] = true;
+            recordFailNote(candidate, err);
+            throw err;
+          }
         );
       }
 
@@ -1276,7 +1292,9 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
         movieOrServers._lastError = entries.length > 0 && !resolvable
           ? 'El proveedor solo tiene enlaces protegidos externos que no abren directo en TV'
           : (entries.length > 0
-            ? 'Los servidores directos del proveedor no respondieron (caídos o error 502)'
+            ? (failNotes.length
+              ? 'En el proveedor no hay enlaces activos ahora (' + failNotes.slice(0, 2).join(' · ') + ')'
+              : 'Los servidores directos del proveedor no respondieron (caídos o error 502)')
             : 'Sin enlaces de video disponibles en el proveedor ahora');
       }
       return Promise.reject(new Error('Ningún servidor respondió'));

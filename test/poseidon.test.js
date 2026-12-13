@@ -1323,3 +1323,44 @@ test('Resolvers: hedged fallback conserva el segundo proveedor y prioriza hls2 d
     globalThis.fetch = oldFetch;
   }
 });
+
+test('Resolvers: resolveStreamWish usa embedwish como espejo y resolvePoseidonUrls detalla la causa real al caer', async () => {
+  const oldFetch = globalThis.fetch;
+  resetResolverHealth();
+  const swUrl = 'https://cdn-centaurus.example/hls2/embedwish-ok/master.m3u8';
+  const packedOk = "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\"}',2,2,'hls2|" + swUrl + "'.split('|')))";
+  const packed502 = "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\",\"2\":\"3\"}',4,4,'hls2|https://node502.example/master.m3u8|hls3|https://dead3.example/m.txt'.split('|')))";
+
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('cdnwish.com/e/sw_embed_fallback')) return { ok: true, status: 200, text: async () => '<html>Loading SPA</html>' };
+    if (u.includes('embedwish.com/e/sw_embed_fallback')) return { ok: true, status: 200, text: async () => packedOk };
+
+    if (u.includes('/v/vh_gone_diag')) return { ok: true, status: 200, text: async () => 'File is no longer available' };
+    if (u.includes('cdnwish.com/e/sw_dead_diag')) return { ok: true, status: 200, text: async () => packed502 };
+    if (u.includes('node502.example')) return { ok: false, status: 502, text: async () => 'Bad Gateway' };
+    throw new Error('Unexpected fetch: ' + u);
+  };
+
+  try {
+    const got = await resolveStreamWish('sw_embed_fallback');
+    assert.equal(got, swUrl);
+
+    const ep = {
+      key: 'poseidon:ep:911_2x5',
+      type: 'episode',
+      servers: {
+        latino: [
+          { type: 'vidhide', code: 'vh_gone_diag', quality: 'HD' },
+          { type: 'streamwish', code: 'sw_dead_diag', quality: 'HD' }
+        ]
+      }
+    };
+    await assert.rejects(() => resolvePoseidonUrls(ep, 'latino', { hedgeMs: 0 }));
+    assert.match(ep._lastError, /VidHide: archivo eliminado o expirado/);
+    assert.match(ep._lastError, /StreamWish: nodo caído/);
+  } finally {
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});
