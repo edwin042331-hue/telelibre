@@ -55,14 +55,14 @@ export function buildHlsConfig(opts) {
       errorRetry: { maxNumRetry: 2, retryDelayMs: 700, maxRetryDelayMs: 4000 }
     } },
     playlistLoadPolicy: { default: {
-      maxTimeToFirstByteMs: 10000, maxLoadTimeMs: 20000,
-      timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 },
+      maxTimeToFirstByteMs: 8000, maxLoadTimeMs: 16000,
+      timeoutRetry: { maxNumRetry: 1, retryDelayMs: 0, maxRetryDelayMs: 0 },
       errorRetry: { maxNumRetry: isLive ? 6 : 3, retryDelayMs: 800, maxRetryDelayMs: 6000 }
     } },
     fragLoadPolicy: { default: {
-      maxTimeToFirstByteMs: 12000, maxLoadTimeMs: 90000,
-      timeoutRetry: { maxNumRetry: 3, retryDelayMs: 0, maxRetryDelayMs: 0 },
-      errorRetry: { maxNumRetry: 6, retryDelayMs: 600, maxRetryDelayMs: 6000 }
+      maxTimeToFirstByteMs: 10000, maxLoadTimeMs: 60000,
+      timeoutRetry: { maxNumRetry: 2, retryDelayMs: 300, maxRetryDelayMs: 1500 },
+      errorRetry: { maxNumRetry: 3, retryDelayMs: 500, maxRetryDelayMs: 2500 }
     } },
     // El tope de calidad tiene un solo dueño (createQualityGovernor). hls.js, al toparlo por su cuenta, vacía el búfer.
     capLevelToPlayerSize: false,

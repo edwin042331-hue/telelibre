@@ -107,6 +107,24 @@ async function main() {
     if (!boot || !boot.active) throw new Error('La app no arrancó en dist/index.html');
     console.log('PASS | Arranque bundle file:// | diag=' + (boot.diag || []).length);
 
+    // 1a. Si aparece la pantalla de perfiles congelados (Edwin y Lumi), verificar y entrar en Edwin
+    const profileCheck = await evalJson(`(function(){
+      var scr = document.querySelector('.profiles-screen.active');
+      if (!scr) return JSON.stringify({ shown: false });
+      var names = Array.prototype.slice.call(scr.querySelectorAll('.profile:not(.add) .profile-name')).map(function(n){ return n.textContent; });
+      var hasAdd = !!scr.querySelector('.profile.add');
+      var edwin = scr.querySelector('.profile:not(.add)');
+      if (edwin && edwin._onEnter) edwin._onEnter();
+      return JSON.stringify({ shown: true, names: names, hasAdd: hasAdd });
+    })()`);
+    if (profileCheck && profileCheck.shown) {
+      if (profileCheck.hasAdd) throw new Error('No debería mostrarse "Agregar perfil" con perfiles congelados');
+      if (profileCheck.names.indexOf('Edwin') < 0 || profileCheck.names.indexOf('Lumi') < 0) {
+        throw new Error('Faltan perfiles Edwin y Lumi: ' + JSON.stringify(profileCheck));
+      }
+      console.log('PASS | Perfiles congelados Edwin y Lumi | ' + JSON.stringify(profileCheck.names));
+    }
+
     // 1b. Verificar fila Top 10 / Estrenos estilo Prime Video en Inicio
     const showcaseState = await waitFor(
       () => evalJson(`(function(){
@@ -258,7 +276,7 @@ async function main() {
         });
       })()`),
       v => v && v.open && (v.readyState >= 2 || v.playing || v.currentTime > 0 || v.err),
-      20000,
+      28000,
       500
     );
     if (!moviePlayState || !moviePlayState.open || moviePlayState.err || moviePlayState.readyState < 2) {

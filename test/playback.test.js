@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const { createQualityGovernor, capLevelForScreen } = await import('../src/player-attempts.js');
-const { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch } = await import('../src/playback-guard.js');
+const { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch, skipTargetForFrag } = await import('../src/playback-guard.js');
 
 const LEVELS = [
   { width: 640, height: 360, bitrate: 450000 },
@@ -138,4 +138,10 @@ test('voz: resincroniza solo con un desfase claro y sostenido, y se rinde si no 
   w.reset();
   assert.equal(push(40, 30), false);
   assert.equal(push(0.8, 30, 3), false);
+});
+
+test('fragmento caído: skipTargetForFrag salta el trozo roto sin pasarse del final', () => {
+  assert.equal(skipTargetForFrag({ start: 0, duration: 10 }, 2700), 10.4);
+  assert.equal(skipTargetForFrag({ start: 2685, duration: 10 }, 2700), -1);
+  assert.equal(skipTargetForFrag(null, 2700), -1);
 });

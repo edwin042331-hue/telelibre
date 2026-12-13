@@ -8,7 +8,7 @@ import { recordPlayback, isDead, learnFrom } from '../smart.js';
 import { nowNext } from '../epg.js';
 import { refreshPoseidonUrls, isResolvableServer, reportStreamStall } from '../resolvers.js';
 import { attemptsFor, buildHlsConfig, createQualityGovernor, computeSkipPrompt } from '../player-attempts.js';
-import { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch } from '../playback-guard.js';
+import { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch, skipTargetForFrag } from '../playback-guard.js';
 import { inspectMediaStatus } from '../engine.js';
 import { recordError } from '../diag.js';
 import { isOnline } from '../net.js';
@@ -162,6 +162,9 @@ export function createPlayer(app) {
   let lastFrame = null;
   let lastQuality = null;
   let frameChecks = 0;
+  let fragSkips = 0;
+  let lastSkippedSn = -1;
+  let lastFragSkipAt = 0;
   // Momento en que empezó a verse el contenido actual (para aprender gustos por tiempo visto).
   let watchedSince = 0;
 
@@ -512,6 +515,18 @@ export function createPlayer(app) {
     return true;
   }
 
+  function stripUrlFromAttempts(deadUrl) {
+    if (!deadUrl) return;
+    attempts = attempts.filter((x, i) => i <= attempt || x.url !== deadUrl);
+  }
+
+  function hasAnotherHlsAttempt(curUrl) {
+    for (let i = attempt + 1; i < attempts.length; i++) {
+      if (attempts[i].engine === 'hls' && attempts[i].url !== curUrl) return true;
+    }
+    return false;
+  }
+
   function fail() {
     if (recovering) return;
     // Se cayó a segundos del final: ya terminó (no volver a empezar por los créditos).
@@ -575,6 +590,9 @@ export function createPlayer(app) {
     framePending = false;
     lastFrame = null;
     lastQuality = null;
+    fragSkips = 0;
+    lastSkippedSn = -1;
+    lastFragSkipAt = 0;
     stale = false;
     if (mode === 'movie') resumeTarget = startAt;
     expectSeek();
@@ -612,12 +630,43 @@ export function createPlayer(app) {
       hls = new Hls(hlsConfig);
       hls.on(Hls.Events.ERROR, (evt, data) => {
         if (my !== token || !data.fatal) return;
+        const code = data.response && data.response.code;
+        if (mode === 'movie' && data.frag &&
+          (data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR || data.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT || data.details === Hls.ErrorDetails.FRAG_PARSING_ERROR) &&
+          (code === 404 || !code || data.details === Hls.ErrorDetails.FRAG_PARSING_ERROR) &&
+          (!hasAnotherHlsAttempt(a.url) || attemptPlayed) &&
+          fragSkips < 3 && data.frag.sn !== lastSkippedSn &&
+          (lastFragSkipAt === 0 || Date.now() - lastFragSkipAt > 8000)) {
+          const target = skipTargetForFrag(data.frag, duration());
+          if (target > 0) {
+            fragSkips++;
+            lastSkippedSn = data.frag.sn;
+            lastFragSkipAt = Date.now();
+            expectSeek();
+            lastSeekTarget = target;
+            if (!attemptPlayed) {
+              startAt = resumeTarget = target;
+              hls.config.startPosition = target;
+            }
+            hls.stopLoad();
+            hls.startLoad(target);
+            try { video.currentTime = target; } catch (e) { /* stream aún no permite seek */ }
+            safePlay();
+            return;
+          }
+        }
         if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
           // Un códec que esta TV no soporta no se arregla reintentando.
-          if (/codec/i.test(data.details || '') || !recoverMedia(data)) fail();
+          const isCodecErr = /codec/i.test(data.details || '');
+          if (isCodecErr || !recoverMedia(data)) {
+            if (!isCodecErr) {
+              reportStreamStall(a.url);
+              stripUrlFromAttempts(a.url);
+            }
+            fail();
+          }
           return;
         }
-        const code = data.response && data.response.code;
         // 403, 404 y 410: el enlace venció o ya no existe, insistir no sirve. Lo demás casi siempre es la red.
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR && code !== 403 && code !== 404 && code !== 410) {
           if (attemptPlayed && netRetries < 4) {
@@ -630,8 +679,8 @@ export function createPlayer(app) {
           } else sourceDead();
           return;
         }
-        // El enlace venció mientras se veía: probarlo con otro motor es perder el tiempo.
-        if (attemptPlayed) attempts = attempts.filter((x, i) => i <= attempt || x.url !== a.url);
+        reportStreamStall(a.url);
+        stripUrlFromAttempts(a.url);
         fail();
       });
       hls.loadSource(a.url);
@@ -781,7 +830,10 @@ export function createPlayer(app) {
       // Mientras se preguntaba volvió a llegar video: no hacía falta nada.
       if (attemptPlayed && dataSignal() !== before) return;
       const url = attempts[attempt] && attempts[attempt].url;
-      if (url) reportStreamStall(url);
+      if (url) {
+        reportStreamStall(url);
+        stripUrlFromAttempts(url);
+      }
       fail();
     });
   }
@@ -815,8 +867,8 @@ export function createPlayer(app) {
   function paintLoad(ms) {
     if (hold) {
       const pct = Math.max(1, Math.min(99, Math.round(100 * bufferedAhead() / hold.goal)));
-      setLoadInfo('Cargando… ' + pct + ' %' + (hold.cuts > 1 ? '  ·  tu internet está lento' : ''));
-    } else if (ms > 12000) setLoadInfo('Tu internet está lento, sigue cargando…');
+      setLoadInfo('Cargando… ' + pct + ' %' + (hold.cuts > 1 ? '  ·  conexión lenta' : ''));
+    } else if (ms > 12000) setLoadInfo('El servidor tarda en responder, sigue cargando…');
     else setLoadInfo(ms > 5000 ? 'Cargando…' : '');
   }
 

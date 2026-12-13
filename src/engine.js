@@ -168,6 +168,17 @@ export function inspectMediaStatus(item) {
   };
 }
 
+function serverSignature(s) {
+  if (!s) return '';
+  if (typeof s === 'string') return s;
+  return String(s.type || s.cyberlocker || '') + ':' + String(s.code || s.filecode || s.url || '');
+}
+
+function isCamServer(s) {
+  const q = s && typeof s === 'object' ? String(s.quality || '').toUpperCase() : '';
+  return /\bCAM\b|\bTS\b|TELESYNC|CAMRIP/i.test(q);
+}
+
 export function healPoseidonItem(item, opts) {
   if (!item || item.src !== 'poseidon') {
     return Promise.resolve({ upgradedToHd: false, upgradedToLatino: false, changed: false, status: inspectMediaStatus(item) });
@@ -206,7 +217,23 @@ export function healPoseidonItem(item, opts) {
         const freshKeys = Object.keys(fresh).filter(k => Array.isArray(fresh[k]) && fresh[k].length > 0);
         if (freshKeys.length) {
           const merged = Object.assign({}, item.servers || {});
-          freshKeys.forEach(k => { merged[k] = fresh[k]; });
+          freshKeys.forEach(k => {
+            const freshList = fresh[k].slice();
+            const prevList = Array.isArray(merged[k]) ? merged[k] : [];
+            const freshHasHd = freshList.some(s => isResolvableServer(s) && !isCamServer(s));
+            const seen = {};
+            freshList.forEach(s => { const sig = serverSignature(s); if (sig) seen[sig] = true; });
+            prevList.forEach(s => {
+              if (!isResolvableServer(s)) return;
+              if (freshHasHd && isCamServer(s)) return;
+              const sig = serverSignature(s);
+              if (sig && !seen[sig]) {
+                seen[sig] = true;
+                freshList.push(s);
+              }
+            });
+            merged[k] = freshList;
+          });
           item.servers = merged;
           const syncRes = syncPoseidonCatalogItem(item);
           const latinoDirect = Array.isArray(item.servers.latino) && item.servers.latino.some(isResolvableServer);

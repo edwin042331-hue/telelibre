@@ -7,7 +7,7 @@ import { resetHealth, tasteSummary, resetTaste } from '../smart.js';
 import { BUILTIN_SOURCES, isSourceOn } from '../sources.js';
 import { VOD_SOURCES, isVodSourceOn } from '../vod.js';
 import { platform, platformLabel } from '../platform.js';
-import { load, storageUsage, profiles, activeProfile, removeProfile } from '../store.js';
+import { load, storageUsage, profiles, activeProfile, removeProfile, PROFILES_FROZEN } from '../store.js';
 import { recentErrors, clearErrors } from '../diag.js';
 import { available as hasAccounts, username, statusText } from '../sync.js';
 import { formatClock } from './format.js';
@@ -54,18 +54,20 @@ export function createSettingsScreen(app) {
     section('Perfiles');
     const me = activeProfile();
     list.appendChild(item('Perfil actual: ' + me.name, profiles.list.length > 1 ? 'OK para cambiar de perfil' : 'Solo hay un perfil', () => app.push('profiles')));
-    list.appendChild(item('Agregar perfil', 'Para cada persona de la casa (o uno infantil)', () => app.push('profile-new')));
-    if (profiles.list.length > 1) {
-      list.appendChild(item('Quitar el perfil «' + me.name + '»', 'Borra su Mi lista y su progreso', () => {
-        app.menu.open({
-          title: '¿Quitar el perfil «' + me.name + '»?',
-          subtitle: 'Se borran su Mi lista, lo que dejó a medias y sus gustos.',
-          items: [
-            { label: 'No, dejarlo', icon: 'check' },
-            { label: 'Sí, quitarlo', icon: 'restart', action: () => { removeProfile(me.id); app.toast('Perfil quitado'); app.onProfileRemoved(); } }
-          ]
-        });
-      }));
+    if (!PROFILES_FROZEN) {
+      list.appendChild(item('Agregar perfil', 'Para cada persona de la casa (o uno infantil)', () => app.push('profile-new')));
+      if (profiles.list.length > 1) {
+        list.appendChild(item('Quitar el perfil «' + me.name + '»', 'Borra su Mi lista y su progreso', () => {
+          app.menu.open({
+            title: '¿Quitar el perfil «' + me.name + '»?',
+            subtitle: 'Se borran su Mi lista, lo que dejó a medias y sus gustos.',
+            items: [
+              { label: 'No, dejarlo', icon: 'check' },
+              { label: 'Sí, quitarlo', icon: 'restart', action: () => { removeProfile(me.id); app.toast('Perfil quitado'); app.onProfileRemoved(); } }
+            ]
+          });
+        }));
+      }
     }
 
     if (app.data.update) {

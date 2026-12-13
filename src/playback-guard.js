@@ -40,7 +40,7 @@ export function createStallWatch() {
       const idle = now - lastMoveAt;
       // Al arrancar con respaldo disponible se espera menos; sin respaldo, más (no hay a dónde ir).
       const idleMax = info.starting
-        ? (info.canFailover ? (info.live ? 9000 : 12000) : (info.live ? 18000 : 25000))
+        ? (info.canFailover ? 8000 : (info.live ? 18000 : 25000))
         : (info.live ? 7000 : 10000);
       if (idle >= idleMax) {
         if (!info.starting && kicks < 1) { kicks++; lastMoveAt = now; return 'kick'; }
@@ -126,4 +126,16 @@ export function createSyncWatch() {
       return true;
     }
   };
+}
+
+/**
+ * Calcula a qué segundo saltar cuando falta o está dañado un segmento aislado (p. ej. seg0 = 404).
+ * Devuelve -1 si no hay fragmento válido o si el salto caería ya en los créditos finales.
+ */
+export function skipTargetForFrag(frag, totalDuration) {
+  if (!frag || !isFinite(frag.start)) return -1;
+  const dur = (isFinite(frag.duration) && frag.duration > 0) ? frag.duration : 10;
+  const target = frag.start + Math.max(4, Math.min(20, dur)) + 0.4;
+  if (totalDuration > 0 && target >= totalDuration - 6) return -1;
+  return target;
 }

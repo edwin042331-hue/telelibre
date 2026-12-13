@@ -1283,3 +1283,43 @@ test('Resolvers: reportStreamStall enfría host y proveedor para saltar a otro s
     globalThis.fetch = oldFetch;
   }
 });
+
+test('Resolvers: hedged fallback conserva el segundo proveedor y prioriza hls2 directo sobre /stream/', async () => {
+  const oldFetch = globalThis.fetch;
+  resetResolverHealth();
+  const proxyHls4 = 'https://vidhidepre.com/stream/fast-proxy/master.m3u8';
+  const deadHls2 = 'https://dead-hls2.example/hls2/dead/master.m3u8';
+  const directSw = 'https://cdn-centaurus.example/hls2/01/alive/master.m3u8';
+  const packedVh = "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\",\"2\":\"3\"}',4,4,'hls2|" + deadHls2 + "|hls4|" + proxyHls4 + "'.split('|')))";
+  const packedSw = "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\"}',2,2,'hls2|" + directSw + "'.split('|')))";
+
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('vidhidepre.com/v/vh_proxy_slow')) {
+      return { ok: true, status: 200, text: async () => packedVh };
+    }
+    if (u === deadHls2) return { ok: false, status: 502, text: async () => 'Bad Gateway' };
+    if (u.includes('cdnwish.com/e/sw_direct_slow')) {
+      await new Promise(r => setTimeout(r, 45));
+      return { ok: true, status: 200, text: async () => packedSw };
+    }
+    if (u === directSw) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
+    throw new Error('Unexpected fetch: ' + u);
+  };
+
+  try {
+    const urls = await resolvePoseidonUrls({
+      servers: {
+        latino: [
+          { type: 'vidhide', code: 'vh_proxy_slow', quality: 'HD' },
+          { type: 'streamwish', code: 'sw_direct_slow', quality: 'HD' }
+        ]
+      }
+    }, 'latino', { hedgeMs: 10 });
+    assert.equal(urls[0], directSw, 'hls2 directo debe subir al puesto [0] delante de /stream/');
+    assert.ok(urls.indexOf(proxyHls4) >= 1, 'El proxy /stream/ debe conservarse como respaldo en [1]');
+  } finally {
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});

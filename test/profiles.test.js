@@ -16,12 +16,20 @@ globalThis.localStorage = {
 
 const store = await import('../src/store.js');
 
-test('perfiles: lo de antes pasa al perfil principal y cada perfil queda aislado', () => {
-  // Migración: los datos sin prefijo pasaron a u:p1 y se borraron las claves viejas.
+test('perfiles: Edwin y Lumi por defecto, lo de antes pasa a Edwin y cada perfil queda aislado', () => {
+  // Por defecto arranca con Edwin y Lumi.
+  assert.deepEqual(store.profiles.list.map(p => [p.id, p.name]), [['p1', 'Edwin'], ['p2', 'Lumi']]);
+
+  // Migración: los datos sin prefijo pasaron a u:p1 (Edwin) y se borraron las claves viejas.
   assert.equal(store.state.favorites[0].name, 'Telemicro');
   assert.equal(store.getProgress('ple:1').t, 307);
   assert.equal(mem.has('telelibre:favorites'), false);
   assert.ok(mem.has('telelibre:u:p1:favorites'));
+
+  // Lumi empieza aislada con sus propios favoritos/progreso.
+  store.useProfile('p2');
+  assert.equal(store.state.favorites.length, 0);
+  assert.equal(store.getProgress('ple:1'), null);
 
   const kid = store.addProfile('sofía', true);
   store.useProfile(kid.id);
@@ -37,5 +45,6 @@ test('perfiles: lo de antes pasa al perfil principal y cada perfil queda aislado
   assert.equal(store.removeProfile(kid.id), true);
   assert.equal(mem.has('telelibre:u:' + kid.id + ':favorites'), false);
   assert.ok(mem.has('telelibre:u:p1:favorites'));
+  assert.equal(store.removeProfile('p2'), true);
   assert.equal(store.removeProfile('p1'), false, 'el último perfil no se puede quitar');
 });

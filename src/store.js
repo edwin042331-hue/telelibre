@@ -79,9 +79,52 @@ export function remove(name) {
 // Los ajustes, la salud de los canales y las cachés son de la TV y se comparten.
 const USER_DATA = ['favorites', 'recents', 'progress', 'watched', 'taste'];
 export const COLORS = ['#ff3b5c', '#7b2ff7', '#1aa3ff', '#18b87a', '#ff9f1a', '#e83e8c'];
+export const PROFILES_FROZEN = true;
+export const DEFAULT_PROFILES = [
+  { id: 'p1', name: 'Edwin', color: 0, kids: false },
+  { id: 'p2', name: 'Lumi', color: 1, kids: false }
+];
+
+function initialProfiles() {
+  const saved = load('profiles', null);
+  if (!Array.isArray(saved) || !saved.length) {
+    return DEFAULT_PROFILES.map(p => Object.assign({}, p));
+  }
+  if (saved.length === 1 && saved[0] && saved[0].id === 'p1' && saved[0].name === 'Principal') {
+    const migrated = [
+      { id: 'p1', name: 'Edwin', color: saved[0].color || 0, kids: !!saved[0].kids },
+      { id: 'p2', name: 'Lumi', color: 1, kids: false }
+    ];
+    save('profiles', migrated);
+    return migrated;
+  }
+  const list = saved.map(p => Object.assign({}, p));
+  if (PROFILES_FROZEN) {
+    let changed = false;
+    const hasEdwin = list.some(p => String(p.name || '').trim().toLowerCase() === 'edwin');
+    if (!hasEdwin) {
+      list.forEach(p => {
+        if (p.id === 'p1' && p.name === 'Principal') {
+          p.name = 'Edwin';
+          changed = true;
+        }
+      });
+    }
+    const hasLumi = list.some(p => String(p.name || '').trim().toLowerCase() === 'lumi');
+    if (!hasLumi && list.length < 6) {
+      let id = 'p2';
+      let n = 2;
+      while (list.some(p => p.id === id)) { n++; id = 'p' + n; }
+      list.push({ id, name: 'Lumi', color: 1, kids: false });
+      changed = true;
+    }
+    if (changed) save('profiles', list);
+  }
+  return list;
+}
 
 export const profiles = {
-  list: load('profiles', null) || [{ id: 'p1', name: 'Principal', color: 0, kids: false }],
+  list: initialProfiles(),
   active: load('profile', 'p1')
 };
 if (!profiles.list.some(p => p.id === profiles.active)) profiles.active = profiles.list[0].id;

@@ -1694,6 +1694,7 @@ function kidsOn() {
 let profileChosen = false;
 
 function switchProfile(id) {
+  const firstPick = !profileChosen;
   useProfile(id);
   reloadTaste();
   profileChosen = true;
@@ -1707,6 +1708,7 @@ function switchProfile(id) {
   publishWatchNext();
   lastShowcase = '';
   publishShowcaseChannel();
+  if (firstPick) setTimeout(inviteToSignIn, 2500);
 }
 
 // Salir de un perfil infantil pide el PIN (si hay uno creado).

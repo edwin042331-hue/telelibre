@@ -2,7 +2,7 @@
 import { h, clear } from './dom.js';
 import { icon } from './icons.js';
 import { createKeyboard, handlePhysicalKey } from './keyboard.js';
-import { profiles, COLORS, addProfile, state } from '../store.js';
+import { profiles, COLORS, addProfile, state, PROFILES_FROZEN } from '../store.js';
 
 function initial(name) {
   return (name || '?').trim().charAt(0).toUpperCase();
@@ -20,7 +20,12 @@ export function createProfilesScreen(app) {
   const el = h('section', { class: 'screen profiles-screen' }, [
     h('h1', { class: 'profiles-title', text: '¿Quién está viendo?' }),
     row,
-    h('p', { class: 'profiles-hint', text: 'Cada perfil tiene su propia Mi lista, lo que dejó a medias y sus recomendaciones.' })
+    h('p', {
+      class: 'profiles-hint',
+      text: PROFILES_FROZEN
+        ? 'Elige tu perfil · Cada uno guarda su propia Mi lista y por dónde va.'
+        : 'Cada perfil tiene su propia Mi lista, lo que dejó a medias y sus recomendaciones.'
+    })
   ]);
 
   function render() {
@@ -30,7 +35,7 @@ export function createProfilesScreen(app) {
       card._onEnter = () => app.chooseProfile(p.id);
       row.appendChild(card);
     });
-    if (profiles.list.length < 6) {
+    if (!PROFILES_FROZEN && profiles.list.length < 6) {
       const add = h('div', { class: 'profile focusable add' }, [h('div', { class: 'avatar big add' }, icon('plus')), h('div', { class: 'profile-name', text: 'Agregar perfil' })]);
       add._onEnter = () => app.push('profile-new');
       row.appendChild(add);

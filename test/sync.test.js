@@ -135,7 +135,7 @@ test('de punta a punta: crear el usuario, entrar en otra TV, avanzar y quitar', 
   await sync.syncNow();
   assert.equal(store.getProgress('x').t, 2000);
   assert.ok(store.getProgress('x').item.servers, 'la ficha completa de esta TV se conserva');
-  assert.equal(store.profiles.list.length, 2);
+  assert.equal(store.profiles.list.length, 3);
   assert.equal(news.length, 1);
   // Sin novedades no se toca nada.
   await sync.syncNow();

@@ -360,6 +360,10 @@ function probeHlsMaster(url, timeoutMs) {
   });
 }
 
+function isProxyStreamUrl(url) {
+  return typeof url === 'string' && /\/stream\/[^/]+\//i.test(url);
+}
+
 function selectBestPackedUrls(unpacked, mirrorOrigin) {
   const cands = extractPackedHlsCandidates(unpacked, mirrorOrigin);
   if (!cands.primary) return Promise.resolve([]);
@@ -368,7 +372,7 @@ function selectBestPackedUrls(unpacked, mirrorOrigin) {
     altStreamMap[cands.fallback] = cands.primary;
     return Promise.resolve([cands.fallback, cands.primary]);
   }
-  return probeHlsMaster(cands.primary, 2200).then(ok => {
+  return probeHlsMaster(cands.primary, 3800).then(ok => {
     if (ok) {
       if (cands.fallback) {
         altStreamMap[cands.primary] = cands.fallback;
@@ -1055,11 +1059,16 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
         return Promise.reject(new Error('Sin servidores para ' + normLang));
       }
 
+      const failedInBucket = {};
+
       function runCandidate(i) {
         const candidate = candidates[i];
         const dk = descriptorKey(candidate);
         if (dk) triedKeys[dk] = true;
-        return resolveSingleDescriptor(candidate, timeoutMs).then(url => ({ idx: i, url }));
+        return resolveSingleDescriptor(candidate, timeoutMs).then(
+          url => ({ idx: i, url }),
+          err => { if (dk) failedInBucket[dk] = true; throw err; }
+        );
       }
 
       function resolvePrimaryCandidate() {
@@ -1067,7 +1076,7 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
         if (!canHedge) {
           let seq = Promise.reject(new Error('Sin servidor inicial'));
           candidates.forEach((_, i) => {
-            seq = seq.catch(() => runCandidate(i));
+            seq = seq.catch(() => runCandidate(i).then(r => ({ idx: r.idx, url: r.url, partnerPromise: null, partnerIdx: -1 })));
           });
           return seq;
         }
@@ -1077,12 +1086,20 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
           let hedgeTimer = null;
           let p1Started = false;
           let failures = 0;
+          let p0Promise = null;
+          let p1Promise = null;
 
           function finishOk(res) {
             if (settled) return;
             settled = true;
             if (hedgeTimer) { clearTimeout(hedgeTimer); hedgeTimer = null; }
-            resolve(res);
+            const isZero = res && res.idx === 0;
+            resolve({
+              idx: res.idx,
+              url: res.url,
+              partnerPromise: isZero ? p1Promise : p0Promise,
+              partnerIdx: isZero ? (p1Promise ? 1 : -1) : 0
+            });
           }
 
           function onPairFail(err) {
@@ -1098,22 +1115,30 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
             if (settled || p1Started) return;
             p1Started = true;
             if (hedgeTimer) { clearTimeout(hedgeTimer); hedgeTimer = null; }
-            runCandidate(1).then(finishOk, onPairFail);
+            p1Promise = runCandidate(1).then(
+              r => { finishOk(r); return r.url; },
+              err => { onPairFail(err); return ''; }
+            );
           }
 
           hedgeTimer = setTimeout(launchSecond, hedgeMs);
 
-          runCandidate(0).then(finishOk, err => {
-            if (settled) return;
-            if (!p1Started) launchSecond();
-            onPairFail(err);
-          });
+          p0Promise = runCandidate(0).then(
+            r => { finishOk(r); return r.url; },
+            err => {
+              if (!settled && !p1Started) launchSecond();
+              onPairFail(err);
+              return '';
+            }
+          );
         });
 
         if (candidates.length <= 2) return pairPromise;
         let rest = pairPromise;
         for (let i = 2; i < candidates.length; i++) {
-          ((idx) => { rest = rest.catch(() => runCandidate(idx)); })(i);
+          ((idx) => {
+            rest = rest.catch(() => runCandidate(idx).then(r => ({ idx: r.idx, url: r.url, partnerPromise: null, partnerIdx: -1 })));
+          })(i);
         }
         return rest;
       }
@@ -1140,9 +1165,14 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
         const primaryProv = providerOf(winnerCand);
         const needOtherProvider = out.length >= 2;
         const sameTierOrOk = c => winnerIsCam || !isCamCandidate(c);
-        const altCandidates = candidates.slice(primaryIndex + 1).filter(c => {
+        const partnerCand = winnerRes.partnerIdx >= 0 ? candidates[winnerRes.partnerIdx] : null;
+        const canUsePartner = !!(winnerRes.partnerPromise && partnerCand && sameTierOrOk(partnerCand) &&
+          (!needOtherProvider || !primaryProv || providerOf(partnerCand) !== primaryProv));
+
+        const altCandidates = candidates.filter((c, i) => {
+          if (i === primaryIndex || i === winnerRes.partnerIdx) return false;
           const dk = descriptorKey(c);
-          if ((dk && triedKeys[dk]) || isProviderCooled(c) || !sameTierOrOk(c)) return false;
+          if ((dk && failedInBucket[dk]) || isProviderCooled(c) || !sameTierOrOk(c)) return false;
           if (needOtherProvider && primaryProv && providerOf(c) === primaryProv) return false;
           return true;
         });
@@ -1151,15 +1181,20 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
           const spList = collectLangBucket(sMap, otherSpanish).filter(c => isResolvableServer(c) && !isProviderCooled(c) && sameTierOrOk(c));
           if (spList.length > 0) altCandidates.push(spList[0]);
         }
-        if (!altCandidates.length) return out;
+        if (!canUsePartner && !altCandidates.length) return out;
 
-        let altP = Promise.reject(new Error('Sin alt'));
+        let altP = canUsePartner
+          ? winnerRes.partnerPromise.then(u => { if (u) return u; throw new Error('Sin respaldo en par'); })
+          : Promise.reject(new Error('Sin alt'));
         altCandidates.forEach(cand => {
-          altP = altP.catch(() => resolveSingleDescriptor(cand, 1000));
+          altP = altP.catch(() => resolveSingleDescriptor(cand, 2600));
         });
+        const altWaitMs = isProxyStreamUrl(primaryUrl)
+          ? 2600
+          : (winnerRes.partnerPromise ? 20 : 2200);
         let capTimer = null;
         const timeoutP = new Promise(resolve => {
-          capTimer = setTimeout(() => resolve(''), 1000);
+          capTimer = setTimeout(() => resolve(''), altWaitMs);
         });
         return Promise.race([
           altP.then(altUrl => {
@@ -1171,7 +1206,14 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
           }),
           timeoutP
         ]).then(altUrl => {
-          if (altUrl && out.indexOf(altUrl) < 0 && out.length < 3) out.push(altUrl);
+          if (altUrl && out.indexOf(altUrl) < 0) {
+            if (isProxyStreamUrl(primaryUrl) && !isProxyStreamUrl(altUrl)) {
+              out.unshift(altUrl);
+            } else if (out.length < 3) {
+              out.push(altUrl);
+            }
+            if (out.length > 3) out.length = 3;
+          }
           return out;
         });
       });
@@ -1180,7 +1222,9 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
     // Etapa 1: intentar estrictamente el idioma principal solicitado en el mapa actual.
     return resolveBucket(activeMap, order[0], 6500, true).catch(() => {
       // Etapa 2: refrescar servidores en vivo para recuperar el idioma principal antes de degradar de idioma.
-      if (!needsLiveFetch && typeof movieOrServers === 'object' && (rawSlug || movieOrServers.name || movieOrServers.seriesName)) {
+      if (!needsLiveFetch && typeof movieOrServers === 'object' &&
+        !(movieOrServers._liveCheckedAt && Date.now() - movieOrServers._liveCheckedAt < 60000) &&
+        (rawSlug || movieOrServers.name || movieOrServers.seriesName)) {
         const slugPromise = rawSlug ? Promise.resolve(rawSlug) : findSlugLive(movieOrServers, 4500);
         return slugPromise.then(slug => {
           if (!slug) throw new Error('Sin slug para reintento');
@@ -1220,7 +1264,10 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
             movieOrServers._actualLang = (Array.isArray(movieOrServers.languages) && movieOrServers.languages[0]) || order[0];
           }
         }
-        return [u];
+        const out = [u];
+        const alt = altStreamMap[u];
+        if (alt && out.indexOf(alt) < 0) out.push(alt);
+        return out;
       });
       if (typeof movieOrServers === 'object') {
         const map = movieOrServers.servers && typeof movieOrServers.servers === 'object' ? movieOrServers.servers : {};
