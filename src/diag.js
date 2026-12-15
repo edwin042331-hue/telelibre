@@ -6,6 +6,23 @@ const MAX = 15;
 const MAX_TRACE = 40;
 let errors = load('diag', []);
 let traces = load('trace', []);
+let traceFlushTimer = null;
+
+function flushTrace() {
+  if (traceFlushTimer) {
+    clearTimeout(traceFlushTimer);
+    traceFlushTimer = null;
+  }
+  try { save('trace', traces); } catch (e) { /* almacenamiento no disponible */ }
+}
+
+function scheduleTraceFlush() {
+  if (traceFlushTimer || typeof localStorage === 'undefined') return;
+  traceFlushTimer = setTimeout(() => {
+    traceFlushTimer = null;
+    try { save('trace', traces); } catch (e) { /* almacenamiento no disponible */ }
+  }, 300);
+}
 
 function push(message, where) {
   const text = String(message || 'error desconocido').slice(0, 200);
@@ -26,6 +43,12 @@ export function installErrorCapture() {
     const r = e.reason;
     push(r && r.message ? r.message : String(r), 'promesa');
   });
+  window.addEventListener('pagehide', flushTrace);
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushTrace();
+    });
+  }
 }
 
 export function recordError(message, where) {
@@ -47,7 +70,7 @@ export function recordTrace(message, where) {
   if (!text) return;
   traces.unshift({ m: text, w: where ? String(where).slice(0, 40) : '', at: Date.now() });
   if (traces.length > MAX_TRACE) traces.length = MAX_TRACE;
-  try { save('trace', traces); } catch (e) { /* almacenamiento no disponible */ }
+  scheduleTraceFlush();
   try {
     if (typeof console !== 'undefined' && typeof console.info === 'function') {
       console.info('[TeleLibre]', where ? where + ': ' : '', text);
@@ -61,5 +84,5 @@ export function recentTrace() {
 
 export function clearTrace() {
   traces = [];
-  try { save('trace', traces); } catch (e) { /* almacenamiento no disponible */ }
+  flushTrace();
 }

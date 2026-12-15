@@ -216,7 +216,7 @@ export function createSettingsScreen(app) {
       return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
     };
     list.appendChild(item('Registro de servidores en vivo', traces.length ? traces.length + ' eventos (OK para borrar)' : 'Sin actividad aún', () => { clearTrace(); app.toast('Registro de servidores borrado'); screen.refresh(); }));
-    traces.slice(0, 15).forEach(t => {
+    traces.slice(0, 20).forEach(t => {
       list.appendChild(item(fmtTraceTime(t.at), (t.w ? t.w + ' · ' : '') + t.m.slice(0, 95), () => {}, 'diag-row'));
     });
 

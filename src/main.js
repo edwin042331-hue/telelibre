@@ -490,7 +490,7 @@ app.syncPlayerEpisodes = function (seriesObj, flatList, prefLang) {
   const langChoice = prefLang || 'latino';
   player.updateSeriesEpisodes(flatList, seriesObj.key, {
     onNext: (nextEp, listArr, nextIdx) => app.playEpisode(nextEp, listArr, nextIdx, 0, langChoice),
-    onPreload: nextEp => { if (nextEp.src === 'poseidon' || seriesObj.src === 'poseidon') resolvePoseidonUrls(nextEp, langChoice).catch(() => {}); },
+    onPreload: nextEp => { if (nextEp.src === 'poseidon' || seriesObj.src === 'poseidon') resolvePoseidonUrls(nextEp, langChoice, { skipRepelis: true }).catch(() => {}); },
     onFinish: (watchedEp, nextEp) => { advanceSeriesProgress(watchedEp, nextEp || null); publishWatchNext(); }
   });
 };
@@ -520,7 +520,7 @@ app.playEpisode = function (ep, list, index, startAt, preferredLang, opts) {
       player.playMovie(ep, { urls: urls, subtitles: [], duration: ep.runtime || 2700 }, startAt || 0, {
         next: next ? () => app.playEpisode(next, list, index + 1, 0, nextLangPref) : null,
         nextLabel: next ? ('T' + next.season + ':E' + next.number + '  ·  ' + next.title) : '',
-        preloadNext: next ? () => { resolvePoseidonUrls(next, nextLangPref).catch(() => {}); } : null,
+        preloadNext: next ? () => { resolvePoseidonUrls(next, nextLangPref, { skipRepelis: true }).catch(() => {}); } : null,
         markFinished,
         openSeries: openSeriesCb,
         epList: list,

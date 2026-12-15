@@ -56,6 +56,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.GZIPInputStream;
 
 /**
  * Contenedor de TeleLibre para Android TV / Google TV: carga la web empaquetada en assets/www
@@ -759,9 +760,27 @@ public class MainActivity extends Activity {
         HttpURLConnection conn = null;
         try {
             String currentUrl = uri.toString();
+            String hopReferer = referer;
+            String hopOrigin = origin;
             int code = 0;
             for (int hop = 0; hop < 5; hop++) {
-                conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                URL targetUrl = new URL(currentUrl);
+                String hopHost = targetUrl.getHost() != null ? targetUrl.getHost().toLowerCase(Locale.US) : "";
+                if ("repelisplus.my".equals(hopHost) || hopHost.endsWith(".repelisplus.my")) {
+                    hopReferer = "https://repelisplus.my/";
+                    hopOrigin = null;
+                } else if ("watchfun.top".equals(hopHost) || hopHost.endsWith(".watchfun.top")) {
+                    hopReferer = "https://repelisplus.my/";
+                    hopOrigin = null;
+                } else if ("nupload.my".equals(hopHost) || hopHost.endsWith(".nupload.my")) {
+                    hopReferer = "https://watchfun.top/";
+                    hopOrigin = null;
+                } else if ("ibra.lat".equals(hopHost) || hopHost.endsWith(".ibra.lat") || repelisCdnHosts.contains(hopHost)) {
+                    hopReferer = "https://nupload.my/";
+                    hopOrigin = "https://nupload.my";
+                }
+
+                conn = (HttpURLConnection) targetUrl.openConnection();
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(10000);
                 conn.setReadTimeout(20000);
@@ -770,8 +789,8 @@ public class MainActivity extends Activity {
                 conn.setRequestProperty("Accept", "*/*");
                 conn.setRequestProperty("Accept-Language", "es-419,es;q=0.9,en;q=0.8");
                 conn.setRequestProperty("Accept-Encoding", "identity");
-                if (referer != null) conn.setRequestProperty("Referer", referer);
-                if (origin != null) conn.setRequestProperty("Origin", origin);
+                if (hopReferer != null) conn.setRequestProperty("Referer", hopReferer);
+                if (hopOrigin != null) conn.setRequestProperty("Origin", hopOrigin);
                 if (rangeHeader != null) conn.setRequestProperty("Range", rangeHeader);
 
                 code = conn.getResponseCode();
@@ -780,7 +799,7 @@ public class MainActivity extends Activity {
                     if (location == null || location.trim().isEmpty()) {
                         break;
                     }
-                    URL resolvedUrl = new URL(new URL(currentUrl), location.trim());
+                    URL resolvedUrl = new URL(targetUrl, location.trim());
                     String resolvedScheme = resolvedUrl.getProtocol();
                     if (!"http".equalsIgnoreCase(resolvedScheme) && !"https".equalsIgnoreCase(resolvedScheme)) {
                         break;
@@ -794,6 +813,9 @@ public class MainActivity extends Activity {
             }
 
             if (conn == null) return null;
+            if (code >= 400) {
+                Log.w(TAG, "Proxy RepelisPlus HTTP " + code + " en " + currentUrl);
+            }
             String reason = conn.getResponseMessage();
             if (reason == null || reason.trim().isEmpty()) {
                 reason = (code >= 200 && code < 400) ? "OK" : "Error";
@@ -828,7 +850,11 @@ public class MainActivity extends Activity {
             InputStream body = "HEAD".equalsIgnoreCase(method)
                     ? new ByteArrayInputStream(new byte[0])
                     : ((code >= 400) ? conn.getErrorStream() : conn.getInputStream());
-            if (body == null) body = new ByteArrayInputStream(new byte[0]);
+            if (body == null) {
+                body = new ByteArrayInputStream(new byte[0]);
+            } else if (!"HEAD".equalsIgnoreCase(method) && hasContentEncoding && ce.toLowerCase(Locale.US).contains("gzip")) {
+                body = new GZIPInputStream(body);
+            }
             return new WebResourceResponse(mime, encoding, code, reason, respHeaders, body);
         } catch (Exception e) {
             Log.w(TAG, "Error en proxy RepelisPlus: " + e);

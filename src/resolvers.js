@@ -765,6 +765,7 @@ export function resolveRepelisPlus(slugOrTarget, opts) {
     return Promise.reject(new Error('RepelisPlus: requiere app Android TV con soporte de cabeceras'));
   }
   const traceLabel = traceItemLabel(typeof slugOrTarget === 'object' ? slugOrTarget : { slug: slugOrTarget });
+  const rpStarted = Date.now();
   const obj = typeof slugOrTarget === 'object' && slugOrTarget ? slugOrTarget : null;
   const slug = normalizeRepelisSlug(slugOrTarget);
   if (!slug || slug === 'naruto') {
@@ -834,11 +835,12 @@ export function resolveRepelisPlus(slugOrTarget, opts) {
           obj.languages = ['latino', 'castellano', 'english'].filter(l => Array.isArray(buckets[l]) && buckets[l].length);
         }
       }
-      recordTrace((res.cached ? 'RepelisPlus caché ' : 'RepelisPlus OK ') + res.lang + ' (' + hostOf(res.url) + ')', traceLabel);
+      const rpSec = ((Date.now() - rpStarted) / 1000).toFixed(1) + 's';
+      recordTrace((res.cached ? '✓ RepelisPlus caché ' : '✓ RepelisPlus OK ') + res.lang + ' (' + hostOf(res.url) + ', ' + rpSec + ')', traceLabel);
       return res.url;
     });
   }).catch(err => {
-    recordTrace('RepelisPlus falló: ' + (err && err.message ? err.message : 'sin enlace'), traceLabel);
+    recordTrace('✗ RepelisPlus falló: ' + (err && err.message ? err.message : 'sin enlace'), traceLabel);
     throw err;
   });
 }
@@ -1083,7 +1085,7 @@ export function inspectRepelisTitle(item, timeoutMs, opts) {
 /** Resuelve stream de Vidara (HLS .m3u8 maestro) validando que el CDN esté sano */
 export function resolveVidara(filecode, timeoutMs) {
   const now = Date.now();
-  if (cache[filecode] && cache[filecode].expiresAt > now) {
+  if (cache[filecode] && cache[filecode].expiresAt > now && !isHostCooled(cache[filecode].streamUrl)) {
     return Promise.resolve(cache[filecode].streamUrl);
   }
   return requestPostJson('https://vidara.to/api/stream', {
@@ -1140,13 +1142,99 @@ function isProxyStreamUrl(url) {
   return typeof url === 'string' && /\/stream\/[^/]+\//i.test(url);
 }
 
+function resolveRelativeUrl(baseUrl, rel) {
+  const cleanRel = String(rel || '').trim();
+  if (!cleanRel) return '';
+  if (/^https?:\/\//i.test(cleanRel)) return cleanRel;
+  if (cleanRel.indexOf('//') === 0) return 'https:' + cleanRel;
+  if (cleanRel.charAt(0) === '/') {
+    const origin = String(baseUrl || '').match(/^(https?:\/\/[^/]+)/i);
+    return origin ? (origin[1] + cleanRel) : cleanRel;
+  }
+  const base = String(baseUrl || '');
+  const slash = base.lastIndexOf('/');
+  return (slash >= 0 ? base.substring(0, slash + 1) : '') + cleanRel;
+}
+
+function requestRangeProbeOk(url, timeoutMs) {
+  if (!url) return Promise.resolve(false);
+  if (typeof XMLHttpRequest === 'undefined' && typeof fetch !== 'undefined') {
+    return fetch(url, {
+      method: 'GET',
+      headers: { Range: 'bytes=0-63' },
+      signal: AbortSignal.timeout(timeoutMs || 2200)
+    }).then(r => !!(r && r.ok && (r.status === 200 || r.status === 206))).catch(() => false);
+  }
+  return new Promise(resolve => {
+    try {
+      const xhr = new XMLHttpRequest();
+      xhr.open('GET', url, true);
+      xhr.timeout = timeoutMs || 2200;
+      try { xhr.setRequestHeader('Range', 'bytes=0-63'); } catch (e) {}
+      xhr.onload = () => resolve(xhr.status === 200 || xhr.status === 206);
+      xhr.onerror = () => resolve(false);
+      xhr.ontimeout = () => resolve(false);
+      xhr.send();
+    } catch (e) {
+      resolve(false);
+    }
+  });
+}
+
+function probeProxyStreamHealth(masterUrl, timeoutMs) {
+  if (!masterUrl) return Promise.resolve(false);
+  const tMs = timeoutMs || 2800;
+  return requestGetText(masterUrl, tMs).then(txt => {
+    if (!txt || typeof txt !== 'string' || txt.indexOf('#EXTM3U') < 0) return false;
+    const lines = txt.split(/\r?\n/).map(l => l.trim()).filter(l => l && l.charAt(0) !== '#');
+    if (!lines.length) return false;
+    const firstLine = lines[0];
+    const nextPromise = (/\.m3u8/i.test(firstLine) || /index-/i.test(firstLine))
+      ? (() => {
+          const subUrl = resolveRelativeUrl(masterUrl, firstLine);
+          return requestGetText(subUrl, tMs).then(subTxt => {
+            if (!subTxt || typeof subTxt !== 'string' || subTxt.indexOf('#EXTM3U') < 0) {
+              return { base: subUrl, segs: [] };
+            }
+            return {
+              base: subUrl,
+              segs: subTxt.split(/\r?\n/).map(l => l.trim()).filter(l => l && l.charAt(0) !== '#')
+            };
+          });
+        })()
+      : Promise.resolve({ base: masterUrl, segs: lines });
+    return nextPromise.then(res => {
+      if (!res.segs.length) return false;
+      const sample = res.segs.slice(0, 2);
+      return Promise.all(sample.map(s => requestRangeProbeOk(resolveRelativeUrl(res.base, s), 2400)))
+        .then(oks => oks.every(Boolean));
+    });
+  }).catch(() => false).then(ok => {
+    if (!ok) recordTrace('Proxy /stream/ roto (segmentos 404/caídos): descartado', hostOf(masterUrl));
+    return ok;
+  });
+}
+
 function selectBestPackedUrls(unpacked, mirrorOrigin) {
   const cands = extractPackedHlsCandidates(unpacked, mirrorOrigin);
   if (!cands.primary) return Promise.resolve([]);
   if (!cands.fallback && !cands.hasAltMarker) return Promise.resolve([cands.primary]);
-  if (cands.fallback && isHostCooled(cands.primary)) {
+
+  function pickFallback() {
+    if (!cands.fallback) return Promise.resolve([]);
+    if (isProxyStreamUrl(cands.fallback)) {
+      return probeProxyStreamHealth(cands.fallback, 3200).then(ok => {
+        if (!ok) return [];
+        altStreamMap[cands.fallback] = cands.primary;
+        return [cands.fallback, cands.primary];
+      });
+    }
     altStreamMap[cands.fallback] = cands.primary;
     return Promise.resolve([cands.fallback, cands.primary]);
+  }
+
+  if (cands.fallback && isHostCooled(cands.primary)) {
+    return pickFallback();
   }
   if (isHostCooled(cands.primary)) {
     // El host principal sufrió stall/timeout reciente y no hay hls4: no sondearlo (un 200 al master borraría el cooldown).
@@ -1161,8 +1249,7 @@ function selectBestPackedUrls(unpacked, mirrorOrigin) {
       return [cands.primary];
     }
     if (cands.fallback) {
-      altStreamMap[cands.fallback] = cands.primary;
-      return [cands.fallback, cands.primary];
+      return pickFallback();
     }
     // hls2 devolvió 502/timeout y no hay hls4: rechazar este locker para pasar al siguiente servidor.
     return [];
@@ -1186,7 +1273,7 @@ export function resolveStreamWish(codeOrParam, timeoutMs) {
 
   const now = Date.now();
   const cached = cache['sw_' + code];
-  if (cached && cached.expiresAt > now) {
+  if (cached && cached.expiresAt > now && !isHostCooled(cached.streamUrl)) {
     if (cached.altUrl) altStreamMap[cached.streamUrl] = cached.altUrl;
     return Promise.resolve(cached.streamUrl);
   }
@@ -1256,7 +1343,7 @@ export function resolveVidHide(codeOrUrl, timeoutMs) {
 
   const now = Date.now();
   const cached = cache['vh_' + code];
-  if (cached && cached.expiresAt > now) {
+  if (cached && cached.expiresAt > now && !isHostCooled(cached.streamUrl)) {
     if (cached.altUrl) altStreamMap[cached.streamUrl] = cached.altUrl;
     return Promise.resolve(cached.streamUrl);
   }
@@ -1878,6 +1965,7 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
       }
 
       const failedInBucket = {};
+      const bucketStarted = Date.now();
 
       function runCandidate(i) {
         const candidate = candidates[i];
@@ -1893,6 +1981,16 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
           err => {
             if (dk) failedInBucket[dk] = true;
             recordFailNote(candidate, err);
+            if (!quietWarm) {
+              const rp = providerOf(candidate);
+              const rl = rp === 'vidhide' ? 'VidHide' : (rp === 'streamwish' ? 'StreamWish' : (rp === 'vidara' ? 'Vidara' : (rp || 'Servidor')));
+              const reason = err && err._fileGone
+                ? 'archivo eliminado'
+                : (err && err._deadStream
+                  ? '502/sin HLS'
+                  : (isNetworkTimeoutError(err) ? 'timeout' : ((err && err.message) ? String(err.message).slice(0, 50) : 'sin enlace')));
+              recordTrace('✗ ' + rl + ': ' + reason, traceLabel);
+            }
             throw err;
           }
         );
@@ -1987,7 +2085,8 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
           }
         }
         if (!quietWarm && providerOf(winner) !== 'repelisplus') {
-          recordTrace('Poseidon OK ' + (normLang || order[0]) + ' (' + (providerOf(winner) || hostOf(primaryUrl) || 'cdn') + ')', traceLabel);
+          const psSec = ((Date.now() - bucketStarted) / 1000).toFixed(1) + 's';
+          recordTrace('✓ Poseidon OK ' + (normLang || order[0]) + ' (' + (providerOf(winner) || hostOf(primaryUrl) || 'cdn') + ', ' + psSec + ')', traceLabel);
         }
         const out = [primaryUrl];
         const packedAlt = altStreamMap[primaryUrl];
@@ -2174,6 +2273,7 @@ export function refreshPoseidonUrls(item, preferredLang, opts) {
   }
   clearRepelisCacheFor(item);
   const canTryRepelis = canUseRepelisPlus(opts);
+  const traceLabel = traceItemLabel(item);
 
   if ((item.repelisOnly || item._sourceProvider === 'repelisplus') && canTryRepelis) {
     return resolveRepelisPlus(item, {
@@ -2208,6 +2308,7 @@ export function refreshPoseidonUrls(item, preferredLang, opts) {
 
   const tryPoseidonLiveRefresh = () => {
     item._poseidonRefreshTried = true;
+    recordTrace('↻ Renovando enlaces en vivo', traceLabel);
     const slugPromise = item.slug ? Promise.resolve(item.slug) : findSlugLive(item, 4500);
     return slugPromise.then(slug => {
       if (!slug) throw new Error('Sin ruta para recuperar el video');
@@ -2259,6 +2360,7 @@ export function refreshPoseidonUrls(item, preferredLang, opts) {
 
   // Si Poseidon ya se agotó/enfrió en todos sus nodos conocidos, ir directo a RepelisPlus sin perder tiempo re-raspando.
   if (canTryRepelis && (prevHostWasCooled || item._poseidonRefreshTried) && !hasUncooledPoseidon()) {
+    recordTrace('↻ Poseidon enfriado → directo a RepelisPlus', traceLabel);
     return resolveRepelisPlus(item, {
       lang: preferredLang || 'latino',
       bypassCache: true,

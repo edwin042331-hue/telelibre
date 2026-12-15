@@ -554,6 +554,8 @@ test('Resolvers: hls4 se promueve cuando hls2 da 502 y se incluye como failover;
     if (u.includes('cdnwish.com/e/swok200')) return { ok: true, text: async () => packedAlive };
     if (u === hls2Dead) return { ok: false, status: 502, text: async () => 'Bad Gateway' };
     if (u === hls2Alive) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
+    if (u.endsWith('/stream/token123/master.m3u8')) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXTINF:10,\nseg0.ts\n#EXTINF:10,\nseg1.ts' };
+    if (u.includes('/stream/token123/seg')) return { ok: true, status: 206, text: async () => '' };
     throw new Error('Unexpected fetch: ' + u);
   };
   try {
@@ -1183,6 +1185,12 @@ test('Resolvers: hedged fallback acelera arranque ante VidHide lento sin degrada
       err.name = 'TimeoutError';
       throw err;
     }
+    if (u.endsWith('/stream/cool1/master.m3u8') || u.endsWith('/stream/cool2/master.m3u8')) {
+      return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXTINF:10,\nseg0.ts' };
+    }
+    if (u.includes('/stream/cool1/seg') || u.includes('/stream/cool2/seg')) {
+      return { ok: true, status: 206, text: async () => '' };
+    }
     throw new Error('Unexpected fetch: ' + u);
   };
 
@@ -1305,6 +1313,8 @@ test('Resolvers: hedged fallback conserva el segundo proveedor y prioriza hls2 d
       return { ok: true, status: 200, text: async () => packedSw };
     }
     if (u === directSw) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
+    if (u === proxyHls4) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXTINF:10,\nseg0.ts' };
+    if (u === 'https://vidhidepre.com/stream/fast-proxy/seg0.ts') return { ok: true, status: 206, text: async () => '' };
     throw new Error('Unexpected fetch: ' + u);
   };
 
@@ -2106,6 +2116,79 @@ test('v1.17.3: skipRepelis protege cuota de nupload y recordTrace registra alter
     assert.equal(recentTrace()[0].m, 'Prueba manual');
     clearTrace();
     assert.equal(recentTrace().length, 0);
+  } finally {
+    clearTrace();
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('v1.17.4: proxy /stream/ con segmentos 404 se descarta hacia RepelisPlus sin enfriar cdnwish ni servir caché enfriada', async () => {
+  resetResolverHealth();
+  clearTrace();
+  const oldFetch = globalThis.fetch;
+  const deadHls2 = 'https://dead-node.example/hls2/e1/master.m3u8';
+  const brokenProxy = '/stream/tok404/master.m3u8';
+  const healthyHls2 = 'https://cdn-centaurus.example/hls2/ok/master.m3u8';
+  const backupHls2 = 'https://cdn-alt.example/hls2/ok/master.m3u8';
+  const pack = (k1, v1, k2, v2) => {
+    const o = k2 ? '{"0":"1","2":"3"}' : '{"0":"1"}';
+    const d = k2 ? [k1, v1, k2, v2] : [k1, v1];
+    return "eval(function(p,a,c,k,e,d){return p;}('" + o + "'," + d.length + "," + d.length + ",'" + d.join('|') + "'.split('|')))";
+  };
+  const arr = 'https://sb4.ibra.lat/'.split('').map(c => '"' + Buffer.from('x' + (c.charCodeAt(0) + 6123456) + 'y').toString('base64') + '"').join(',');
+  const nuHtml = '<script>var L=[' + arr + ']; var a=""; L.forEach(function Oym(v){ a+=String.fromCharCode(parseInt(atob(v).replace(/\\D/g,""))-6123456); }); var sesz="SESZ_RP_FALLBACK_123456789012345678901234567890";</script>';
+
+  let swCooledFetches = 0;
+  let backupDeadNow = false;
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('cdnwish.com/e/sw_broken_proxy')) return { ok: true, status: 200, text: async () => pack('hls2', deadHls2, 'hls4', brokenProxy) };
+    if (u.includes('cdnwish.com/e/sw_healthy_after')) return { ok: true, status: 200, text: async () => pack('hls2', healthyHls2) };
+    if (u.includes('cdnwish.com/e/sw_cooled_cache')) { swCooledFetches++; return { ok: true, status: 200, text: async () => pack('hls2', backupHls2) }; }
+    if (u === deadHls2) return { ok: false, status: 502, text: async () => 'Bad Gateway' };
+    if (u === 'https://cdnwish.com/stream/tok404/master.m3u8') return { ok: true, status: 200, text: async () => '#EXTM3U\nindex-f1-v1-a1.m3u8' };
+    if (u === 'https://cdnwish.com/stream/tok404/index-f1-v1-a1.m3u8') {
+      return { ok: true, status: 200, text: async () => '#EXTM3U\nhttps://p16-ad-site-sign-sg.tiktokcdn.com/seg0.image\nhttps://p16-ad-site-sign-sg.tiktokcdn.com/seg1.image' };
+    }
+    if (u.includes('tiktokcdn.com/seg')) return { ok: false, status: 404, text: async () => 'not found' };
+    if (u === healthyHls2) return { ok: true, status: 200, text: async () => '#EXTM3U\nindex.m3u8' };
+    if (u === backupHls2) {
+      if (backupDeadNow) return { ok: false, status: 502, text: async () => 'Bad Gateway' };
+      return { ok: true, status: 200, text: async () => '#EXTM3U\nindex.m3u8' };
+    }
+    if (u === 'https://repelisplus.my/ver/9-1-1/') {
+      return { ok: true, status: 200, text: async () => '<script>var jaljz={"type":2,"pos":{"2":{"1":{"0":{"id":"Latino","pos":{"0":{"key":"k_e1_rp","name":"nuuuppp"}}}}}}};</script>' };
+    }
+    if (u.startsWith('https://watchfun.top/bu/?key=k_e1_rp')) return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/tok_e1"></iframe>' };
+    if (u.startsWith('https://nupload.my/watch/tok_e1')) return { ok: true, status: 200, text: async () => nuHtml };
+    if (u.startsWith('https://sb4.ibra.lat/?s=')) return { ok: true, status: 200, text: async () => '#EXTM3U\nhttps://sb4.ibra.lat/filess/0/a/video0.ts' };
+    throw new Error('Unexpected fetch: ' + u);
+  };
+
+  try {
+    const ep1 = {
+      type: 'episode', src: 'poseidon', seriesName: '9-1-1', season: 2, number: 1,
+      slug: 'series/75219/9-1-1/seasons/2/episodes/1',
+      servers: { latino: [{ type: 'streamwish', code: 'sw_broken_proxy', quality: 'HD' }] }
+    };
+    const urls1 = await resolvePoseidonUrls(ep1, 'latino');
+    assert.ok(urls1[0].startsWith('https://sb4.ibra.lat/?s=SESZ_RP_FALLBACK'));
+    assert.equal(ep1._sourceProvider, 'repelisplus');
+    assert.ok(recentTrace().some(t => /Proxy \/stream\/ roto/i.test(t.m)));
+
+    // cdnwish.com sigue sano para otros episodios
+    const epOk = await resolveStreamWish('sw_healthy_after');
+    assert.equal(epOk, healthyHls2);
+
+    // Un stream enfriado con reportStreamStall NO vuelve desde caché
+    const beforeCool = await resolveStreamWish('sw_cooled_cache');
+    assert.equal(beforeCool, backupHls2);
+    assert.equal(swCooledFetches, 1);
+    reportStreamStall(backupHls2);
+    backupDeadNow = true;
+    await resolveStreamWish('sw_cooled_cache');
+    assert.equal(swCooledFetches, 2, 'Debe ignorar caché enfriada y volver a consultar el locker');
   } finally {
     clearTrace();
     resetResolverHealth();

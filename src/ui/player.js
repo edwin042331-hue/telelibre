@@ -510,6 +510,9 @@ export function createPlayer(app) {
     hints.textContent = mode === 'movie'
       ? 'OK reintentar · Atrás salir'
       : 'OK reintentar · ▲ ▼ cambiar canal · Atrás salir';
+    if (mode === 'movie' && errorBox.textContent) {
+      recordTrace('✗ Error final en pantalla: ' + errorBox.textContent, playItemLabel());
+    }
     showOsd(true);
   }
 
@@ -707,7 +710,7 @@ export function createPlayer(app) {
         const code = data.response && data.response.code;
         if (mode === 'movie' && data.frag &&
           (data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR || data.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT || data.details === Hls.ErrorDetails.FRAG_PARSING_ERROR) &&
-          (code === 404 || !code || data.details === Hls.ErrorDetails.FRAG_PARSING_ERROR) &&
+          ((code === 404 && attemptPlayed) || !code || data.details === Hls.ErrorDetails.FRAG_PARSING_ERROR) &&
           (!hasAnotherHlsAttempt(a.url) || attemptPlayed) &&
           fragSkips < 3 && data.frag.sn !== lastSkippedSn &&
           (lastFragSkipAt === 0 || Date.now() - lastFragSkipAt > 8000)) {
@@ -921,10 +924,17 @@ export function createPlayer(app) {
     isOnline(6000).then(ok => {
       checkingNet = false;
       if (my !== token || !open || el.classList.contains('error')) return;
-      if (!ok) { waitForNetwork(); return; }
+      if (!ok) {
+        if (mode === 'movie') recordTrace('✗ Sin internet en casa → esperando reconexión', playItemLabel());
+        waitForNetwork();
+        return;
+      }
       // Mientras se preguntaba volvió a llegar video: no hacía falta nada.
       if (attemptPlayed && dataSignal() !== before) return;
       const url = attempts[attempt] && attempts[attempt].url;
+      if (mode === 'movie') {
+        recordTrace('✗ Servidor sin datos (internet OK) → cambiando desde ' + streamLabel(url), playItemLabel());
+      }
       if (url) {
         reportStreamStall(url);
         stripUrlFromAttempts(url);
@@ -1161,6 +1171,10 @@ export function createPlayer(app) {
   video.addEventListener('progress', () => { flowCount++; });
   video.addEventListener('error', () => {
     if (!open || recovering || checkingNet || !video.getAttribute('src')) return;
+    if (mode === 'movie') {
+      const codeTxt = video.error ? video.error.code : '?';
+      recordTrace('✗ Error video nativo (código ' + codeTxt + ') en ' + streamLabel(attempts[attempt] && attempts[attempt].url), playItemLabel());
+    }
     // Código 2 = se cortó la red a mitad de un archivo: primero ver si es el internet de la casa.
     if (!hls && attemptPlayed && video.error && video.error.code === 2) { sourceDead(); return; }
     if (hls && attemptPlayed && recoverMedia()) return;
