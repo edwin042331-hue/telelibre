@@ -7,7 +7,7 @@ import { itemTags, formatTime, formatAudioLabel } from './format.js';
 import { getProgress, isFavorite, toggleFavorite } from '../store.js';
 import { resolveMovie } from '../vod.js';
 import { hasPoseidonSource, getPoseidonMoviesSync, searchPoseidonLive } from '../poseidon.js';
-import { resolvePoseidonUrls, isResolvableServer } from '../resolvers.js';
+import { resolvePoseidonUrls, isResolvableServer, canUseRepelisPlus, inspectRepelisTitle } from '../resolvers.js';
 import { inspectMediaStatus, healPoseidonItem } from '../engine.js';
 
 export function createDetailScreen(app) {
@@ -72,7 +72,7 @@ export function createDetailScreen(app) {
 
   function scheduleWarmResolve(selected, my) {
     clearTimeout(warmTimer);
-    if (!selected || selected.src !== 'poseidon' || !hasPoseidonSource(selected)) return;
+    if (!selected || selected.src !== 'poseidon' || selected.repelisOnly || !hasPoseidonSource(selected)) return;
     const st = inspectMediaStatus(selected);
     if (st.totalCount > 0 && st.directCount === 0) return;
     const targetLang = selectedLang;
@@ -193,7 +193,7 @@ export function createDetailScreen(app) {
       actions.appendChild(button('clock', 'Próximamente en la Cartelera', () => {
         app.toast('Este título aún no tiene enlaces de video disponibles.');
       }, true));
-    } else if (movie.src === 'poseidon' && inspectMediaStatus(movie).totalCount > 0 && inspectMediaStatus(movie).directCount === 0) {
+    } else if (movie.src === 'poseidon' && inspectMediaStatus(movie).totalCount > 0 && inspectMediaStatus(movie).directCount === 0 && !canUseRepelisPlus()) {
       const selectedRef = movie;
       const myRef = token;
       actions.appendChild(button('restart', 'Re-verificar servidores en vivo', () => {
@@ -300,6 +300,26 @@ export function createDetailScreen(app) {
       if (movie.src === 'tmdb') {
         desc.textContent = movie.overview || 'Ficha informativa de TMDB. Comprobando disponibilidad en la Cartelera…';
         checkTmdbAvailability(movie, my);
+        return;
+      }
+      if (movie.src === 'poseidon' && movie.repelisOnly && movie.repelisSlug) {
+        resolved = null;
+        desc.textContent = movie.overview || movie.summary || 'Comprobando idiomas y disponibilidad…';
+        const selected = movie;
+        inspectRepelisTitle(selected).then(hydrated => {
+          if (my !== token || movie !== selected || !el.classList.contains('active')) return;
+          if (hydrated && hydrated.type === 'series') {
+            app.replace('show', { series: hydrated });
+            return;
+          }
+          selectedLang = pickBestInitialLang(getAvailableLangs());
+          bg.load(selected.art || selected.poster);
+          desc.textContent = selected.overview || selected.summary || 'Listo para reproducir.';
+          renderTags();
+          renderEngineNote();
+          preserveFocusAndRender();
+          if (!actions.contains(getFocused()) && actions.firstChild) focus(actions.firstChild);
+        }).catch(() => {});
         return;
       }
       if (movie.src === 'poseidon') {

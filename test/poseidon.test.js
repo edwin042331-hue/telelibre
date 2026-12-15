@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, hasDirectPoseidonServer, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, refreshPoseidonSeriesSeasons, parsePoseidonHomeMovies, syncPoseidonCatalogItem, matchesSearchQuery } from '../src/poseidon.js';
-import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers, resetResolverHealth, reportStreamStall } from '../src/resolvers.js';
+import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, resolveRepelisPlus, resolveSingleDescriptor, searchRepelisLive, inspectRepelisTitle, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers, resetResolverHealth, reportStreamStall, extractBalancedJsonObject, decodeNuploadPage, normalizeRepelisSlug } from '../src/resolvers.js';
 import { inspectMediaStatus, healPoseidonItem } from '../src/engine.js';
 import { itemTags } from '../src/ui/format.js';
-import { attemptsFor } from '../src/player-attempts.js';
+import { attemptsFor, PROVIDER_ATTEMPT_ORDER } from '../src/player-attempts.js';
 import { normalizeGenres, parseStreamTarget, needsCatalogRefresh, mergeCatalogEntry } from '../scripts/upgrade-poseidon-catalog.mjs';
 import { buildMovieRows } from '../src/vod.js';
 import { state } from '../src/store.js';
@@ -1324,6 +1324,154 @@ test('Resolvers: hedged fallback conserva el segundo proveedor y prioriza hls2 d
   }
 });
 
+test('RepelisPlus: parser jaljz, decodificador nupload tolerante a alias/offset y normalización de slug', () => {
+  const html = '<html><script>var other=1; var jaljz = {"type":2,"pos":{"1":{"1":{"0":{"id":"Español","pos":{"0":{"key":"k1","name":"nuuuppp"}}}}}}}; var x = "{ignored}";</script></html>';
+  const jaljz = extractBalancedJsonObject(html, 'var jaljz');
+  assert.equal(jaljz.type, 2);
+  assert.equal(jaljz.pos['1']['1']['0'].pos['0'].key, 'k1');
+
+  // Alias de variable distinto + offset dinámico de 7 dígitos + script _0x... previo + coma final
+  const offset = 7002848;
+  const targetBase = 'https://sb3.ibra.lat/';
+  const encodedArr = targetBase.split('').map(ch => {
+    const num = ch.charCodeAt(0) + offset;
+    return '"' + Buffer.from('abc' + num + 'xyz').toString('base64') + '"';
+  });
+  const nuHtml = [
+    '<script>var _0xabc=["0x1"];</script>',
+    '<script>var aliasBaseArr = [' + encodedArr.join(',') + ',];</script>',
+    '<script>var out=""; HdaZRkJFcN.forEach(function Oym(value){ out += String.fromCharCode(parseInt(atob(value).replace(/\\D/g,"")) - ' + offset + '); }); var sesz="TOKEN52CHARS_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";</script>'
+  ].join('\n');
+  const dec = decodeNuploadPage(nuHtml);
+  assert.ok(dec);
+  assert.equal(dec.base, targetBase);
+  assert.equal(dec.sesz, 'TOKEN52CHARS_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789');
+  assert.equal(dec.masterUrl, targetBase + '?s=TOKEN52CHARS_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789');
+
+  assert.equal(normalizeRepelisSlug('series/75219/9-1-1/seasons/2/episodes/5'), '9-1-1');
+  assert.equal(normalizeRepelisSlug('movies/1058424/hope'), 'hope');
+  assert.equal(normalizeRepelisSlug({ name: 'M3GAN 2.0' }), 'm3gan-2-0');
+});
+
+test('RepelisPlus: película, serie con reintento watchfun, anti-DMCA, naruto vacío, caché 30m y descriptor', async () => {
+  const oldFetch = globalThis.fetch;
+  resetResolverHealth();
+
+  const mkNuploadHtml = (base, sesz, offset) => {
+    const arr = base.split('').map(ch => '"' + Buffer.from('z' + (ch.charCodeAt(0) + offset) + 'q').toString('base64') + '"').join(',');
+    return '<script>var L=[' + arr + ']; var a=""; L.forEach(function Oym(value){ a+=String.fromCharCode(parseInt(atob(value).replace(/\\D/g,""))-' + offset + '); }); var sesz="' + sesz + '";</script>';
+  };
+
+  let wfFlakyCalls = 0;
+  let pageHits = 0;
+  const masterUrls = [];
+
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    const hdrs = (init && init.headers) || {};
+    if (u === 'https://repelisplus.my/ver/m3gan-2-0/') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<script>var jaljz = ' + JSON.stringify({
+          title: 'M3GAN 2.0',
+          type: '1',
+          '0': { id: 'Latino', pos: { '0': { key: 'k_megan_lat', name: 'nupload' }, '1': { key: 'k_aw', name: 'aw' } } },
+          '1': { id: 'Español', pos: { '0': { key: 'k_megan_es', name: 'nupload' } } },
+          '2': { id: 'Subtitulado', pos: { '0': { key: 'k_megan_sub', name: 'nupload' } } }
+        }) + ';</script>'
+      };
+    }
+    if (u === 'https://repelisplus.my/ver/yellowjackets/') {
+      pageHits++;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<script>var jaljz = ' + JSON.stringify({
+          type: 2,
+          pos: {
+            '1': {
+              '1': {
+                '0': { id: 'Español', pos: { '0': { key: 'k_yj_es', name: 'nuuuppp' } } },
+                '1': { id: 'Subtitulado', pos: { '0': { key: 'k_yj_sub', name: 'nuuuppp' } } }
+              }
+            }
+          }
+        }) + ';</script>'
+      };
+    }
+    if (u === 'https://repelisplus.my/ver/naruto/') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<script>var jaljz = {"type":2,"pos":{"1":{"1":{}}}};</script>'
+      };
+    }
+    if (u.startsWith('https://watchfun.top/bu/?key=')) {
+      assert.equal(hdrs.Referer, 'https://repelisplus.my/');
+      const key = decodeURIComponent(u.split('key=')[1]);
+      if (key === 'k_yj_es') {
+        wfFlakyCalls++;
+        if (wfFlakyCalls === 1) return { ok: true, status: 200, text: async () => '<iframe src="https://other.invalid/bad"></iframe>' };
+      }
+      return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/tok_' + key + '"></iframe>' };
+    }
+    if (u.startsWith('https://nupload.my/watch/tok_')) {
+      assert.equal(hdrs.Referer, 'https://watchfun.top/');
+      const key = u.split('tok_')[1];
+      const sesz = 'SESZ_' + key + '_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456';
+      return { ok: true, status: 200, text: async () => mkNuploadHtml('https://sb4.ibra.lat/', sesz, 8123456) };
+    }
+    if (u.startsWith('https://sb4.ibra.lat/?s=')) {
+      masterUrls.push(u);
+      if (hdrs.Referer !== 'https://nupload.my/') {
+        return { ok: true, status: 200, text: async () => '<html><body><h1>File deleted by DMCA request</h1></body></html>' };
+      }
+      return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXTINF:10.0,\nhttps://sb4.ibra.lat/filess/0/abc/video0.ts?m=1&e=9999999999' };
+    }
+    throw new Error('Unexpected fetch: ' + u);
+  };
+
+  try {
+    const megan = await resolveRepelisPlus('m3gan-2-0', { lang: 'latino' });
+    assert.ok(megan.startsWith('https://sb4.ibra.lat/?s=SESZ_k_megan_lat'));
+
+    const meganEs = await resolveRepelisPlus({ type: 'repelisplus', slug: 'm3gan-2-0', lang: 'Español' });
+    assert.ok(meganEs.startsWith('https://sb4.ibra.lat/?s=SESZ_k_megan_es'));
+
+    // Serie con fallo transitorio en watchfun (reintento automático) + mapeo Subtitulado -> english
+    const yjItem = { type: 'episode', slug: 'yellowjackets', season: 1, number: 1 };
+    const yjEs = await resolveRepelisPlus(yjItem, { lang: 'castellano' });
+    assert.ok(yjEs.startsWith('https://sb4.ibra.lat/?s=SESZ_k_yj_es'));
+    assert.equal(wfFlakyCalls, 2);
+    assert.equal(yjItem._actualLang, 'castellano');
+    assert.equal(yjItem._sourceProvider, 'repelisplus');
+
+    // Caché de 30 min evita re-consultar cuando no se pasa bypassCache
+    const prevHits = masterUrls.length;
+    const yjCached = await resolveRepelisPlus(yjItem, { lang: 'castellano' });
+    assert.equal(yjCached, yjEs);
+    assert.equal(masterUrls.length, prevHits);
+
+    // bypassCache fuerza nueva resolución
+    await resolveRepelisPlus(yjItem, { lang: 'castellano', bypassCache: true });
+    assert.equal(masterUrls.length, prevHits + 1);
+
+    // Descriptor en resolveSingleDescriptor + isResolvableServer
+    assert.equal(isResolvableServer({ type: 'repelisplus', slug: 'yellowjackets' }), true);
+    assert.equal(isResolvableServer('repelisplus:m3gan-2-0'), true);
+    const viaDesc = await resolveSingleDescriptor({ type: 'repelisplus', slug: 'yellowjackets', season: 1, episode: 1, lang: 'subtitulado' });
+    assert.ok(viaDesc.startsWith('https://sb4.ibra.lat/?s=SESZ_k_yj_sub'));
+    assert.equal(pageHits, 1, 'La página jaljz de yellowjackets debe quedar cacheada 30 min');
+
+    // Naruto: rechazo limpio sin romper
+    await assert.rejects(resolveRepelisPlus('naruto', { season: 1, episode: 1 }), /sin enlaces nupload/i);
+  } finally {
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});
+
 test('Resolvers: resolveStreamWish usa embedwish como espejo y resolvePoseidonUrls detalla la causa real al caer', async () => {
   const oldFetch = globalThis.fetch;
   resetResolverHealth();
@@ -1359,6 +1507,440 @@ test('Resolvers: resolveStreamWish usa embedwish como espejo y resolvePoseidonUr
     await assert.rejects(() => resolvePoseidonUrls(ep, 'latino', { hedgeMs: 0 }));
     assert.match(ep._lastError, /VidHide: archivo eliminado o expirado/);
     assert.match(ep._lastError, /StreamWish: nodo caído/);
+  } finally {
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('Fallback Poseidon -> RepelisPlus: 9-1-1 T2:E5 caído, Poseidon sano no consulta Repelis y refresh ante 403/stall', async () => {
+  const oldFetch = globalThis.fetch;
+  resetResolverHealth();
+
+  const mkNuploadHtml = (base, sesz, offset) => {
+    const arr = base.split('').map(ch => '"' + Buffer.from('a' + (ch.charCodeAt(0) + offset) + 'b').toString('base64') + '"').join(',');
+    return '<script>var R=[' + arr + ']; var s=""; R.forEach(function Oym(value){ s+=String.fromCharCode(parseInt(atob(value).replace(/\\D/g,""))-' + offset + '); }); var sesz="' + sesz + '";</script>';
+  };
+
+  let repelisHits = 0;
+  let tokenSeq = 0;
+  let swE4Seq = 0;
+
+  globalThis.fetch = async url => {
+    const u = String(url);
+    // Poseidon T2:E5: VidHide borrado y StreamWish muerto
+    if (u.includes('/v/vh_e5_dead')) return { ok: true, status: 200, text: async () => 'File is no longer available' };
+    if (u.includes('cdnwish.com/e/sw_e5_dead')) return { ok: true, status: 200, text: async () => 'File was deleted' };
+    if (u.includes('/serie/75219/9-1-1/temporada/2/episodio/5')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<script id="__NEXT_DATA__">' + JSON.stringify({
+          props: { pageProps: { thisEpisode: { videos: { latino: [{ cyberlocker: 'vidhide', quality: 'HD', result: 'https://player.poseidonhd2.co/player.php?h=e5dead' }] } } } }
+        }) + '</script>'
+      };
+    }
+    if (u.endsWith('h=e5dead')) return { ok: true, status: 200, text: async () => 'var url = "https://vidhidepre.com/v/vh_e5_dead";' };
+
+    // Poseidon T2:E4: StreamWish al inicio vivo pero luego sufre stall en TV y regenera token en mismo host
+    if (u.includes('/v/vh_e4_dead')) return { ok: true, status: 200, text: async () => 'File is no longer available' };
+    if (u.includes('cdnwish.com/e/sw_e4_flaky')) {
+      const pack = "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\"}',2,2,'hls2|https://cdn-flaky.example/e4/master.m3u8?t=" + (++swE4Seq) + "'.split('|')))";
+      return { ok: true, status: 200, text: async () => pack };
+    }
+    if (u.includes('/serie/75219/9-1-1/temporada/2/episodio/4')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<script id="__NEXT_DATA__">' + JSON.stringify({
+          props: { pageProps: { thisEpisode: { videos: { latino: [{ cyberlocker: 'streamwish', quality: 'HD', result: 'https://player.poseidonhd2.co/player.php?h=e4sw' }] } } } }
+        }) + '</script>'
+      };
+    }
+    if (u.endsWith('h=e4sw')) return { ok: true, status: 200, text: async () => 'var url = "https://streamwish.to/e/sw_e4_flaky";' };
+
+    // Poseidon sano (no debe tocar RepelisPlus)
+    if (u.includes('/v/vh_healthy')) {
+      const pack = "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\"}',2,2,'hls2|https://cdn.example/healthy/master.m3u8'.split('|')))";
+      return { ok: true, status: 200, text: async () => pack };
+    }
+
+    // RepelisPlus para 9-1-1
+    if (u === 'https://repelisplus.my/ver/9-1-1/') {
+      repelisHits++;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<script>var jaljz = ' + JSON.stringify({
+          type: 2,
+          pos: {
+            '2': {
+              '4': { '0': { id: 'Latino', pos: { '0': { key: 'k_911_2x4', name: 'nuuuppp' } } } },
+              '5': { '0': { id: 'Latino', pos: { '0': { key: 'k_911_2x5', name: 'nuuuppp' } } } }
+            }
+          }
+        }) + ';</script>'
+      };
+    }
+    if (u.startsWith('https://watchfun.top/bu/?key=')) {
+      const key = decodeURIComponent(u.split('key=')[1]);
+      return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/' + key + '_' + (++tokenSeq) + '"></iframe>' };
+    }
+    if (u.startsWith('https://nupload.my/watch/')) {
+      const tok = u.split('/watch/')[1];
+      return { ok: true, status: 200, text: async () => mkNuploadHtml('https://sb2.ibra.lat/', 'SESZ_' + tok + '_123456789012345678901234567890', 6543210) };
+    }
+    if (u.startsWith('https://sb2.ibra.lat/?s=')) {
+      return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXTINF:10,\nhttps://sb2.ibra.lat/filess/0/a/video0.ts?m=x&e=9999999999' };
+    }
+
+    throw new Error('Unexpected fetch: ' + u);
+  };
+
+  try {
+    // 1. Poseidon sano -> cero peticiones a RepelisPlus
+    const okItem = { key: 'poseidon:ok', servers: { latino: [{ type: 'vidhide', code: 'vh_healthy', quality: 'HD' }] } };
+    const okUrls = await resolvePoseidonUrls(okItem, 'latino');
+    assert.equal(okUrls[0], 'https://cdn.example/healthy/master.m3u8');
+    assert.equal(repelisHits, 0);
+
+    // 2. 9-1-1 T2:E5 caído en Poseidon -> cae automáticamente a RepelisPlus Latino
+    const ep5 = {
+      type: 'episode',
+      src: 'poseidon',
+      seriesName: '9-1-1',
+      season: 2,
+      number: 5,
+      slug: 'series/75219/9-1-1/seasons/2/episodes/5',
+      servers: {
+        latino: [
+          { type: 'vidhide', code: 'vh_e5_dead', quality: 'HD' },
+          { type: 'streamwish', code: 'sw_e5_dead', quality: 'HD' }
+        ]
+      }
+    };
+    const ep5Urls = await resolvePoseidonUrls(ep5, 'latino');
+    assert.ok(ep5Urls[0].startsWith('https://sb2.ibra.lat/?s=SESZ_k_911_2x5_'));
+    assert.equal(ep5._sourceProvider, 'repelisplus');
+    assert.equal(ep5._actualLang, 'latino');
+
+    // 3. Expiración 403 durante reproducción en RepelisPlus -> refreshPoseidonUrls regenera el master
+    const refreshed5 = await refreshPoseidonUrls(ep5, 'latino');
+    assert.ok(refreshed5[0].startsWith('https://sb2.ibra.lat/?s=SESZ_k_911_2x5_'));
+    assert.notEqual(refreshed5[0], ep5Urls[0]);
+
+    // 4. 9-1-1 T2:E4 con StreamWish fallando en reproducción (stall) -> refreshPoseidonUrls salta a RepelisPlus
+    const ep4 = {
+      type: 'episode',
+      src: 'poseidon',
+      seriesName: '9-1-1',
+      season: 2,
+      number: 4,
+      slug: 'series/75219/9-1-1/seasons/2/episodes/4',
+      _urls: ['https://cdn-flaky.example/e4/master.m3u8'],
+      servers: {
+        latino: [{ type: 'streamwish', code: 'sw_e4_flaky', quality: 'HD' }]
+      }
+    };
+    reportStreamStall('https://cdn-flaky.example/e4/master.m3u8');
+    const ep4Refreshed = await refreshPoseidonUrls(ep4, 'latino');
+    assert.ok(ep4Refreshed[0].startsWith('https://sb2.ibra.lat/?s=SESZ_k_911_2x4_'));
+
+    // 5. player-attempts fuerza hls.js para URLs de RepelisPlus en TV y expone orden poseidon -> repelisplus
+    assert.deepEqual(PROVIDER_ATTEMPT_ORDER, ['poseidon', 'repelisplus']);
+    const tvAttempts = attemptsFor(['https://sb2.ibra.lat/?s=abc123def456'], { isTV: true });
+    assert.equal(tvAttempts[0].engine, 'hls');
+    assert.equal(tvAttempts[1].engine, 'native');
+
+    // 6. Regresión real 9-1-1 T2:E4: si StreamWish devuelve 200 #EXTM3U al master en un host enfriado tras stall (sin hls4),
+    // probeHlsMaster NO debe borrar el cooldown ni devolver cdn-flaky; debe saltar a RepelisPlus.
+    resetResolverHealth();
+    let masterProbeCount = 0;
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u.startsWith('https://cdn-flaky.example/e4/master.m3u8')) {
+        masterProbeCount++;
+        return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nseg.m3u8' };
+      }
+      if (u.includes('cdnwish.com/e/sw_e4_probe')) {
+        const pack = "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\",\"2\":\"3\"}',4,4,'hls2|https://cdn-flaky.example/e4/master.m3u8?t=99|hls3|https://dead.example/hls3/master.txt'.split('|')))";
+        return { ok: true, status: 200, text: async () => pack };
+      }
+      if (u.includes('/serie/75219/9-1-1/temporada/2/episodio/4')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => '<script id="__NEXT_DATA__">' + JSON.stringify({
+            props: { pageProps: { thisEpisode: { videos: { latino: [{ cyberlocker: 'streamwish', quality: 'HD', result: 'https://player.poseidonhd2.co/player.php?h=e4probe' }] } } } }
+          }) + '</script>'
+        };
+      }
+      if (u.endsWith('h=e4probe')) return { ok: true, status: 200, text: async () => 'var url = "https://streamwish.to/e/sw_e4_probe";' };
+      return prevFetch(url, init);
+    };
+    try {
+      reportStreamStall('https://cdn-flaky.example/e4/master.m3u8?t=1');
+      const ep4Probe = {
+        type: 'episode',
+        src: 'poseidon',
+        seriesName: '9-1-1',
+        season: 2,
+        number: 4,
+        slug: 'series/75219/9-1-1/seasons/2/episodes/4',
+        _urls: ['https://cdn-flaky.example/e4/master.m3u8?t=1'],
+        servers: { latino: [{ type: 'streamwish', code: 'sw_e4_probe', quality: 'HD' }] }
+      };
+      const rescued = await refreshPoseidonUrls(ep4Probe, 'latino');
+      assert.equal(masterProbeCount, 0, 'No debe sondear master del host enfriado cuando no hay hls4');
+      assert.ok(rescued[0].startsWith('https://sb2.ibra.lat/?s=SESZ_k_911_2x4_'));
+      assert.equal(ep4Probe._sourceProvider, 'repelisplus');
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  } finally {
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('RepelisPlus: mapeo estricto (sin falsos positivos ni mezcla película/serie), searchRepelisLive e inspectRepelisTitle honestos', async () => {
+  const oldFetch = globalThis.fetch;
+  resetResolverHealth();
+
+  const mkNuploadHtml = (base, sesz, offset) => {
+    const arr = base.split('').map(ch => '"' + Buffer.from('x' + (ch.charCodeAt(0) + offset) + 'y').toString('base64') + '"').join(',');
+    return '<script>var K=[' + arr + ']; var s=""; K.forEach(function Oym(value){ s+=String.fromCharCode(parseInt(atob(value).replace(/\\D/g,""))-' + offset + '); }); var sesz="' + sesz + '";</script>';
+  };
+
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u === 'https://repelisplus.my/ver/titulo-inexistente/') {
+      return { ok: false, status: 404, text: async () => 'Not Found' };
+    }
+    if (u === 'https://repelisplus.my/?s=Titulo%20Inexistente' || u === 'https://repelisplus.my/?s=titulo%20inexistente') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<a href="https://repelisplus.my/ver/otra-peli-nada-que-ver/"><img src="https://cnddim.xyz/p.jpg"><h4>Otra Película</h4></a>'
+      };
+    }
+    if (u === 'https://repelisplus.my/ver/fargo/') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<script>var jaljz = ' + JSON.stringify({
+          title: 'Fargo (Película)',
+          type: '1',
+          '0': { id: 'Latino', pos: { '0': { key: 'k_fargo_movie', name: 'nupload' } } }
+        }) + ';</script>'
+      };
+    }
+    if (u === 'https://repelisplus.my/?s=Fargo') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => [
+          '<a href="https://repelisplus.my/ver/fargo/"><h4>Fargo</h4></a>',
+          '<a href="https://repelisplus.my/ver/fargo-serie-tv/"><h4>Fargo</h4></a>'
+        ].join('')
+      };
+    }
+    if (u === 'https://repelisplus.my/ver/fargo-serie-tv/') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<script>var jaljz = ' + JSON.stringify({
+          title: 'Fargo',
+          type: 2,
+          pos: { '2': { '5': { '0': { id: 'Latino', pos: { '0': { key: 'k_fargo_s2e5', name: 'nuuuppp' } } } } } }
+        }) + ';</script>'
+      };
+    }
+    if (u === 'https://repelisplus.my/?s=ranma') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => [
+          '<div class="ksaj"><a href="https://repelisplus.my/ver/ranma-1-2-2/"><img src="https://cnddim.xyz/ranma.jpg"><h4>Ranma 1/2</h4></a></div>',
+          '<div class="ksaj"><a href="https://repelisplus.my/ver/la-odisea/"><img src="https://cnddim.xyz/odisea.jpg"><h4>La Odisea</h4></a></div>',
+          '<div class="ksaj"><a href="https://repelisplus.my/ver/naruto/"><img src="https://cnddim.xyz/naruto.jpg"><h4>Naruto</h4></a></div>'
+        ].join('')
+      };
+    }
+    if (u === 'https://repelisplus.my/?s=yellowjackets') {
+      return { ok: true, status: 200, text: async () => '<html><body>Sin tarjetas</body></html>' };
+    }
+    if (u === 'https://repelisplus.my/ver/yellowjackets/') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<meta property="og:image" content="https://cnddim.xyz/yj-art.jpg"><meta name="description" content="RepelisPlus, Ver Yellowjackets en repelis plus HD, pelisplus, Audio Latino, Castellaño y Subtitulado Supervivencia en el bosque."><script>var jaljz = ' + JSON.stringify({
+          title: 'Yellowjackets',
+          type: 2,
+          uroa: '//cnddim.xyz/sys/series/v2/',
+          pos: {
+            '1': {
+              '1': {
+                title: 'Episodio 1',
+                image: 'ep1.jpg',
+                '0': { id: 'Español', pos: { '0': { key: 'k_yj1_es', name: 'nuuuppp' } } },
+                '1': { id: 'Subtitulado', pos: { '0': { key: 'k_yj1_sub', name: 'nuuuppp' } } }
+              }
+            }
+          }
+        }) + ';</script>'
+      };
+    }
+    if (u === 'https://repelisplus.my/ver/m3gan-2-0/') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<meta property="og:image" content="https://cnddim.xyz/megan.jpg"><script>var jaljz = ' + JSON.stringify({
+          title: 'M3GAN 2.0',
+          type: '1',
+          '2': { id: 'Subtitulado', pos: { '0': { key: 'k_m_sub', name: 'nupload' } } },
+          '0': { id: 'Latino', pos: { '0': { key: 'k_m_lat', name: 'nupload' } } },
+          '1': { id: 'Español', pos: { '0': { key: 'k_m_es', name: 'nupload' } } }
+        }) + ';</script>'
+      };
+    }
+    if (u.startsWith('https://watchfun.top/bu/?key=')) {
+      const key = decodeURIComponent(u.split('key=')[1]);
+      return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/' + key + '"></iframe>' };
+    }
+    if (u.startsWith('https://nupload.my/watch/')) {
+      const tok = u.split('/watch/')[1];
+      return { ok: true, status: 200, text: async () => mkNuploadHtml('https://sb3.ibra.lat/', 'SESZ_' + tok + '_123456789012345678901234567890', 7123456) };
+    }
+    if (u.startsWith('https://sb3.ibra.lat/?s=')) {
+      return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXTINF:10,\nhttps://sb3.ibra.lat/filess/0/a/video0.ts?m=1&e=9999999999' };
+    }
+    throw new Error('Unexpected fetch: ' + u);
+  };
+
+  try {
+    // 1. Hueco #1: título inexistente no cae a un resultado irrelevante
+    await assert.rejects(resolveRepelisPlus({ name: 'Titulo Inexistente', slug: 'titulo-inexistente' }), /no encontrado/i);
+
+    // 2. Hueco #2: episodio T2:E5 de Fargo no reproduce la película /ver/fargo/ sino busca y usa la serie /ver/fargo-serie-tv/
+    const fargoEp = { type: 'episode', seriesName: 'Fargo', slug: 'series/60622/fargo/seasons/2/episodes/5', season: 2, number: 5 };
+    const fargoUrl = await resolveRepelisPlus(fargoEp, { lang: 'latino' });
+    assert.ok(fargoUrl.includes('k_fargo_s2e5'));
+    assert.equal(fargoEp._repelisSlug, 'fargo-serie-tv');
+    assert.equal(fargoEp._actualQuality, '', 'No debe inventar etiqueta HD cuando el proveedor no la declara');
+
+    // 3. searchRepelisLive deduplica lo que ya tiene Poseidon y excluye naruto
+    const ranmaCards = await searchRepelisLive('ranma', [{ name: 'La Odisea' }]);
+    assert.equal(ranmaCards.length, 1);
+    assert.equal(ranmaCards[0].name, 'Ranma 1/2');
+    assert.equal(ranmaCards[0].quality, '');
+    assert.deepEqual(ranmaCards[0].languages, []);
+    assert.equal(ranmaCards[0].repelisOnly, true);
+
+    // Fallback directo /ver/yellowjackets/ cuando ?s= no devuelve tarjetas
+    const yjCards = await searchRepelisLive('yellowjackets', []);
+    assert.equal(yjCards.length, 1);
+    assert.equal(yjCards[0].type, 'series');
+    assert.equal(yjCards[0].repelisSlug, 'yellowjackets');
+
+    // 4. inspectRepelisTitle hidrata Yellowjackets con temporadas, miniaturas uroa e idiomas reales en orden estricto
+    const yjHydrated = await inspectRepelisTitle(yjCards[0]);
+    assert.equal(yjHydrated.type, 'series');
+    assert.equal(yjHydrated.seasons.length, 1);
+    assert.deepEqual(yjHydrated.languages, ['castellano', 'english']);
+    assert.equal(yjHydrated.quality, '');
+    assert.equal(yjHydrated.overview, 'Supervivencia en el bosque.');
+    const ep1 = yjHydrated.seasons[0].episodes[0];
+    assert.equal(ep1.poster, 'https://cnddim.xyz/sys/series/v2/ep1.jpg');
+    assert.deepEqual(ep1.languages, ['castellano', 'english']);
+    assert.equal(ep1.servers.castellano[0].type, 'repelisplus');
+
+    // 5. inspectRepelisTitle hidrata película type="1" con orden estricto latino -> castellano -> english
+    const meganHydrated = await inspectRepelisTitle({ key: 'repelis:m3gan-2-0', type: 'movie', src: 'poseidon', repelisOnly: true, repelisSlug: 'm3gan-2-0', name: 'M3GAN 2.0' });
+    assert.equal(meganHydrated.type, 'movie');
+    assert.deepEqual(meganHydrated.languages, ['latino', 'castellano', 'english']);
+    assert.equal(meganHydrated.quality, '');
+
+    // 6. resolvePoseidonUrls y refreshPoseidonUrls sobre título repelisOnly marcan _sourceProvider y nunca tocan poseidonhd2.co
+    const meganUrls = await resolvePoseidonUrls(meganHydrated, 'latino');
+    assert.ok(meganUrls[0].includes('k_m_lat'));
+    assert.equal(meganHydrated._sourceProvider, 'repelisplus');
+    assert.equal(meganHydrated._actualQuality, '');
+    const meganRefreshed = await refreshPoseidonUrls(meganHydrated, 'latino');
+    assert.ok(meganRefreshed[0].includes('k_m_lat'));
+
+    // 7. Ficha repelisOnly sincronizada desde otra TV (servers:{}, slug:'', languages:[]) resuelve directo y puebla idiomas
+    const syncedMovie = {
+      key: 'repelis:m3gan-2-0',
+      type: 'movie',
+      src: 'poseidon',
+      slug: '',
+      repelisOnly: true,
+      repelisSlug: 'm3gan-2-0',
+      name: 'M3GAN 2.0',
+      servers: {},
+      languages: []
+    };
+    const syncedUrls = await resolvePoseidonUrls(syncedMovie, 'latino');
+    assert.ok(syncedUrls[0].includes('k_m_lat'));
+    assert.deepEqual(syncedMovie.languages, ['latino', 'castellano', 'english']);
+    assert.equal(syncedMovie._sourceProvider, 'repelisplus');
+
+    // 8. En TVs sin proxy de cabeceras (forceRepelis:false), inspectRepelisTitle y resolvePoseidonUrls no disparan fetches inútiles
+    const prevFetch = globalThis.fetch;
+    let callsWhenDisabled = 0;
+    globalThis.fetch = async () => { callsWhenDisabled++; throw new Error('Should not fetch when disabled'); };
+    try {
+      const intact = await inspectRepelisTitle({ repelisSlug: 'm3gan-2-0', name: 'M3GAN 2.0' }, 3000, { forceRepelis: false });
+      assert.equal(intact.name, 'M3GAN 2.0');
+      assert.equal(callsWhenDisabled, 0);
+      await assert.rejects(
+        resolvePoseidonUrls(Object.assign({}, syncedMovie, { languages: [] }), 'latino', { forceRepelis: false }),
+        /Ningún servidor respondió/
+      );
+      assert.equal(callsWhenDisabled, 0);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  } finally {
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('servidores rápidos primero: hedging ágil elige el locker más veloz y mantiene Poseidon antes que Repelis', async () => {
+  resetResolverHealth();
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (init && init.method === 'HEAD') return { ok: true, status: 200, text: async () => '' };
+    if (u.includes('vidhidepre.com/v/slowvh') || u.includes('callistanise.com') || u.includes('filelions.to')) {
+      await new Promise(r => setTimeout(r, 120));
+      return { ok: true, status: 200, text: async () => '<html>No packed</html>' };
+    }
+    if (u.includes('vidara.to/api/stream')) {
+      return { ok: true, status: 200, json: async () => ({ streaming_url: 'https://cdn-fast.example/vidara.m3u8' }), text: async () => JSON.stringify({ streaming_url: 'https://cdn-fast.example/vidara.m3u8' }) };
+    }
+    if (u === 'https://cdn-fast.example/vidara.m3u8') {
+      return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXTINF:10,\nhttps://cdn-fast.example/seg.ts' };
+    }
+    return { ok: false, status: 404, text: async () => '' };
+  };
+  try {
+    const urls = await resolvePoseidonUrls({
+      key: 'poseidon:speed-test',
+      type: 'movie',
+      name: 'Speed Test',
+      servers: {
+        latino: [
+          { type: 'vidhide', code: 'slowvh', quality: 'HD' },
+          { type: 'vidara', code: 'fastvid', quality: 'HD' },
+          { type: 'repelisplus', repelisSlug: 'speed-test', quality: 'HD' }
+        ]
+      }
+    }, 'latino', { hedgeMs: 25, forceRepelis: true });
+    assert.equal(urls[0], 'https://cdn-fast.example/vidara.m3u8');
   } finally {
     resetResolverHealth();
     globalThis.fetch = oldFetch;

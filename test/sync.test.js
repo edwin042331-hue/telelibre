@@ -191,3 +191,59 @@ test('de punta a punta: crear el usuario, entrar en otra TV, avanzar y quitar', 
   await assert.rejects(sync.open('login', 'casa', '135790'), /no son correctos/);
   assert.ok(calls > 10);
 });
+
+test('títulos repelisOnly conservan repelisOnly y repelisSlug entre TVs sin enviar servidores ni URLs', () => {
+  const repMovie = {
+    type: 'movie',
+    key: 'repelis:m3gan-2-0',
+    name: 'M3GAN 2.0',
+    src: 'poseidon',
+    slug: '',
+    repelisOnly: true,
+    repelisSlug: 'm3gan-2-0',
+    languages: ['latino', 'castellano', 'english'],
+    servers: { latino: [{ type: 'repelisplus', repelisSlug: 'm3gan-2-0', url: 'https://secret.example/x.m3u8' }] },
+    poster: 'https://x/megan.jpg'
+  };
+  const repEp = {
+    type: 'episode',
+    key: 'repelis:ep:yellowjackets-1-1',
+    seriesKey: 'repelis:yellowjackets',
+    seriesName: 'Yellowjackets',
+    season: 1,
+    number: 1,
+    title: 'Pilot',
+    src: 'poseidon',
+    slug: '',
+    repelisOnly: true,
+    repelisSlug: 'yellowjackets',
+    languages: ['castellano', 'english'],
+    servers: { castellano: [{ type: 'repelisplus', repelisSlug: 'yellowjackets' }] },
+    poster: 'https://x/yj.jpg'
+  };
+
+  const slimRegular = slim(movie('normal'));
+  assert.equal('repelisOnly' in slimRegular, false);
+  assert.equal('repelisSlug' in slimRegular, false);
+
+  const tv1 = blank();
+  tv1.favorites = [Object.assign({}, repMovie, { favAt: 10 })];
+  tv1.progress[repMovie.key] = { item: repMovie, t: 1200, d: 5400, lang: 'latino', readyNext: false, at: 50 };
+  tv1.progress[repEp.key] = { item: repEp, t: 600, d: 2700, lang: 'castellano', readyNext: false, at: 60 };
+
+  const cloud = pack(P, () => tv1).map;
+  assert.equal(JSON.stringify(cloud).indexOf('secret.example') < 0, true);
+  const tv2 = blank();
+  apply(tv2, changes(pack(P, () => tv2).map, merge({}, pack(P, () => tv2).map, cloud, {})));
+
+  assert.equal(tv2.favorites[0].repelisOnly, true);
+  assert.equal(tv2.favorites[0].repelisSlug, 'm3gan-2-0');
+  assert.equal(tv2.favorites[0].servers, undefined);
+  assert.equal(tv2.progress[repMovie.key].item.repelisOnly, true);
+  assert.equal(tv2.progress[repMovie.key].item.repelisSlug, 'm3gan-2-0');
+  assert.deepEqual(tv2.progress[repMovie.key].item.languages, ['latino', 'castellano', 'english']);
+  assert.equal(tv2.progress[repEp.key].item.repelisOnly, true);
+  assert.equal(tv2.progress[repEp.key].item.repelisSlug, 'yellowjackets');
+  assert.equal(tv2.progress[repEp.key].item.season, 1);
+  assert.equal(tv2.progress[repEp.key].item.number, 1);
+});

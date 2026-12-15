@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const { createQualityGovernor, capLevelForScreen } = await import('../src/player-attempts.js');
-const { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch, skipTargetForFrag } = await import('../src/playback-guard.js');
+const { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch, skipTargetForFrag, findBufferGapTarget } = await import('../src/playback-guard.js');
 
 const LEVELS = [
   { width: 640, height: 360, bitrate: 450000 },
@@ -144,4 +144,11 @@ test('fragmento caído: skipTargetForFrag salta el trozo roto sin pasarse del fi
   assert.equal(skipTargetForFrag({ start: 0, duration: 10 }, 2700), 10.4);
   assert.equal(skipTargetForFrag({ start: 2685, duration: 10 }, 2700), -1);
   assert.equal(skipTargetForFrag(null, 2700), -1);
+});
+
+test('adelanto: salta huecos cortos PTS tras seek y destraba cuadro sin brincar escenas', () => {
+  assert.equal(findBufferGapTarget([{ start: 600.35, end: 606.35 }], 600.0), 600.4);
+  assert.equal(findBufferGapTarget([{ start: 100, end: 120 }], 105), 105.15);
+  assert.equal(findBufferGapTarget([{ start: 605, end: 615 }], 600), null);
+  assert.equal(findBufferGapTarget([], 100), null);
 });

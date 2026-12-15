@@ -180,7 +180,7 @@ function isCamServer(s) {
 }
 
 export function healPoseidonItem(item, opts) {
-  if (!item || item.src !== 'poseidon') {
+  if (!item || item.src !== 'poseidon' || item.repelisOnly) {
     return Promise.resolve({ upgradedToHd: false, upgradedToLatino: false, changed: false, status: inspectMediaStatus(item) });
   }
   const force = !!(opts && opts.force);

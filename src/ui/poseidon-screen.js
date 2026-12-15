@@ -6,6 +6,7 @@ import { itemTags, formatTime, formatClock, formatLanguagesSummary } from './for
 import { getProgress } from '../store.js';
 import { nowNext } from '../epg.js';
 import { CARTELERA_GENRES, buildPoseidonRows, getPoseidonMoviesSync, searchPoseidonLive, hasDirectPoseidonServer, matchesSearchQuery } from '../poseidon.js';
+import { searchRepelisLive, canUseRepelisPlus } from '../resolvers.js';
 import { TMDB_SECTIONS, loadTmdbManifest } from '../tmdb.js';
 import { createKeyboard, handlePhysicalKey } from './keyboard.js';
 import { icon } from './icons.js';
@@ -191,11 +192,36 @@ export function createPoseidonScreen(app) {
     liveResults = [];
     if (!q || q.trim().length < 2) return;
     liveSearchTimer = setTimeout(() => {
-      searchPoseidonLive(q).then(results => {
+      const localHits = getLocalSearchMatches(q);
+      Promise.all([
+        searchPoseidonLive(q).catch(() => []),
+        canUseRepelisPlus() ? searchRepelisLive(q, localHits).catch(() => []) : Promise.resolve([])
+      ]).then(([results, repelisExtra]) => {
         if (!searchQuery || searchQuery.trim().toLowerCase() !== q.trim().toLowerCase()) return;
         const localKeys = {};
+        const seenNames = {};
         (getPoseidonMoviesSync() || []).forEach(m => { localKeys[m.key] = true; });
-        liveResults = (results || []).filter(m => !localKeys[m.key]);
+        localHits.forEach(m => {
+          const nk = normSearchQuery(m && (m.seriesName || m.name));
+          if (nk) seenNames[nk] = true;
+        });
+        const merged = [];
+        (results || []).forEach(m => {
+          if (!m || !m.key || localKeys[m.key]) return;
+          localKeys[m.key] = true;
+          const nk = normSearchQuery(m.seriesName || m.name);
+          if (nk) seenNames[nk] = true;
+          merged.push(m);
+        });
+        (repelisExtra || []).forEach(m => {
+          if (!m || !m.key || localKeys[m.key]) return;
+          const nk = normSearchQuery(m.seriesName || m.name);
+          if (nk && seenNames[nk]) return;
+          localKeys[m.key] = true;
+          if (nk) seenNames[nk] = true;
+          merged.push(m);
+        });
+        liveResults = merged;
         if (searchModal.classList.contains('open')) {
           const n = countLocalMatches(searchQuery);
           searchStatus.textContent = liveResults.length

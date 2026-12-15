@@ -1,7 +1,7 @@
 // Catálogo y filas para la sección Poseidon (Estrenos de Cine HD y CAM)
 import { getText } from './net.js';
 import { state, continueWatching } from './store.js';
-import { findSlugLive, probePoseidonLanguages, fetchLiveServers, isVidHideHost, deriveQualityFromServers, isResolvableServer } from './resolvers.js';
+import { findSlugLive, probePoseidonLanguages, fetchLiveServers, isVidHideHost, deriveQualityFromServers, isResolvableServer, inspectRepelisTitle } from './resolvers.js';
 
 function smallImage(url, size) {
   if (typeof url !== 'string' || !/^https:\/\/image\.tmdb\.org\/t\/p\/(original|w[0-9]+)\/[A-Za-z0-9._-]+$/.test(url)) return '';
@@ -65,7 +65,7 @@ export function formatPoseidonMovie(m) {
 // Una ficha encontrada en vivo puede traer solo el slug; sus enlaces se obtienen al pulsar Ver.
 export function hasPoseidonSource(item) {
   if (!item) return false;
-  if (item.slug) return true;
+  if (item.slug || item.repelisSlug) return true;
   if (item.servers && Object.keys(item.servers).some(k => Array.isArray(item.servers[k]) && item.servers[k].length > 0)) return true;
   return !!((item.stream && item.stream.length > 5) || (item.url && item.url.length > 5));
 }
@@ -2118,6 +2118,9 @@ export function loadPoseidonLiveUpdates(force) {
 export function loadPoseidonSeasons(series) {
   if (!series) return Promise.resolve([]);
   if (series.seasons && series.seasons.length) return Promise.resolve(series.seasons);
+  if (series.repelisOnly && series.repelisSlug) {
+    return inspectRepelisTitle(series).then(s => (s && Array.isArray(s.seasons)) ? s.seasons : []);
+  }
 
   const slugPromise = series.slug
     ? Promise.resolve(series.slug)

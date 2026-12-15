@@ -330,6 +330,8 @@ app.open = function (item, list, index) {
     // Desde favoritos/progreso llega una copia guardada: usar la del catálogo actual (URLs de Pluto con token vigente).
     const fresh = app.data.moviesByKey[item.key] || item;
     if (fresh !== item && item.slug && !fresh.slug) fresh.slug = item.slug;
+    if (fresh !== item && item.repelisOnly && !fresh.repelisOnly) fresh.repelisOnly = true;
+    if (fresh !== item && item.repelisSlug && !fresh.repelisSlug) fresh.repelisSlug = item.repelisSlug;
     app.push('detail', { item: fresh, list, index });
     return;
   }
@@ -347,7 +349,7 @@ app.resumeItem = function (item) {
     const curScr = current();
     const sameShowOpen = !!(curScr && curScr.name === 'show' && curScr.getSeriesKey && curScr.getSeriesKey() === item.seriesKey);
     if (!sameShowOpen) openEpisode(item, false);
-    if (item.src === 'poseidon' && (item.slug || item.servers)) {
+    if (item.src === 'poseidon' && (item.slug || item.repelisSlug || item.servers)) {
       const parentSeries = (app.data.seriesByKey && app.data.seriesByKey[item.seriesKey]) ||
         getPoseidonMoviesSync().filter(s => s.key === item.seriesKey)[0];
       let epList = [item];
@@ -374,6 +376,8 @@ app.resumeItem = function (item) {
     const fresh = app.data.moviesByKey[item.key] || item;
     if (fresh !== item && item.slug && !fresh.slug) fresh.slug = item.slug;
     if (fresh !== item && item.servers && !fresh.servers) fresh.servers = item.servers;
+    if (fresh !== item && item.repelisOnly && !fresh.repelisOnly) fresh.repelisOnly = true;
+    if (fresh !== item && item.repelisSlug && !fresh.repelisSlug) fresh.repelisSlug = item.repelisSlug;
     if (fresh.direct && fresh.urls && !fresh.path) {
       app.playMovie(fresh, [fresh], 0, { urls: fresh.urls, subtitles: [], duration: fresh.runtime || 0 }, startAt, savedLang || undefined);
     } else {
@@ -687,7 +691,7 @@ function openEpisode(item, autoplay) {
   const fallbackSlug = item.seriesSlug || (item.slug || '').replace(/\/(?:seasons|temporada)\/.*$/, '');
   const series = app.data.seriesByKey && app.data.seriesByKey[item.seriesKey] ||
     (item.src === 'poseidon' && getPoseidonMoviesSync().filter(s => s.key === item.seriesKey)[0]) ||
-    { type: 'series', key: item.seriesKey, src: item.src, slug: fallbackSlug, plutoId: item.seriesId, name: cleanName, poster: item.poster, art: item.art, genre: '', summary: '', seasons: 0 };
+    { type: 'series', key: item.seriesKey, src: item.src, slug: fallbackSlug, repelisOnly: !!item.repelisOnly, repelisSlug: item.repelisSlug || '', plutoId: item.seriesId, name: cleanName, poster: item.poster, art: item.art, genre: '', summary: '', seasons: 0 };
   app.push('show', { series, resumeKey: item.key, autoplay });
 }
 

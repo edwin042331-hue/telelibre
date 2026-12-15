@@ -7,6 +7,7 @@ import { icon } from './icons.js';
 import { searchChannels } from '../catalog.js';
 import { searchArchive } from '../vod.js';
 import { searchPoseidonLive, matchesSearchQuery } from '../poseidon.js';
+import { searchRepelisLive, canUseRepelisPlus } from '../resolvers.js';
 
 // Resultados que se dibujan de una vez: crear 90 tarjetas por cada letra escrita trababa la TV.
 const PAGE = 20;
@@ -104,17 +105,37 @@ export function createSearchScreen(app) {
     remoteTimer = setTimeout(() => {
       Promise.all([
         searchPoseidonLive(q).catch(() => []),
+        canUseRepelisPlus() ? searchRepelisLive(q, local).catch(() => []) : Promise.resolve([]),
         searchArchive(q).catch(() => [])
-      ]).then(([poseidonFound, archiveFound]) => {
+      ]).then(([poseidonFound, repelisFound, archiveFound]) => {
         if (my !== token) return;
         const seen = {};
-        local.forEach(i => { seen[i.key] = true; });
+        const seenNames = {};
+        local.forEach(i => {
+          seen[i.key] = true;
+          const n = String((i && (i.seriesName || i.name)) || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+          if (n) seenNames[n] = true;
+        });
         const extra = [];
-        (poseidonFound || []).concat(archiveFound || []).forEach(item => {
-          if (!seen[item.key]) {
-            seen[item.key] = true;
-            extra.push(item);
-          }
+        (poseidonFound || []).forEach(item => {
+          if (!item || seen[item.key]) return;
+          seen[item.key] = true;
+          const n = String((item.seriesName || item.name) || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+          if (n) seenNames[n] = true;
+          extra.push(item);
+        });
+        (repelisFound || []).forEach(item => {
+          if (!item || seen[item.key]) return;
+          const n = String((item.seriesName || item.name) || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+          if (n && seenNames[n]) return;
+          seen[item.key] = true;
+          if (n) seenNames[n] = true;
+          extra.push(item);
+        });
+        (archiveFound || []).forEach(item => {
+          if (!item || seen[item.key]) return;
+          seen[item.key] = true;
+          extra.push(item);
         });
         if (!extra.length) { if (!local.length) status.textContent = 'Sin resultados para "' + q + '"'; return; }
         const all = local.concat(extra);

@@ -9,7 +9,7 @@ import { getProgress, clearProgress, isWatched, lastEpisodeOf, isFavorite, toggl
 import { loadSeasons } from '../pluto.js';
 import { loadPoseidonSeasons, refreshPoseidonSeriesSeasons } from '../poseidon.js';
 import { inspectMediaStatus, inspectEpisodeLive, healPoseidonItem } from '../engine.js';
-import { resolvePoseidonUrls } from '../resolvers.js';
+import { resolvePoseidonUrls, canUseRepelisPlus } from '../resolvers.js';
 import { isLiteTV } from '../platform.js';
 
 export function createShowScreen(app) {
@@ -160,12 +160,12 @@ export function createShowScreen(app) {
     if (series && series.src === 'poseidon') {
       const failOpt = { onResolveFail: () => handleEpisodeResolveFail(ep, list) };
       const st = inspectMediaStatus(ep);
-      if (st.totalCount > 0 && st.directCount === 0) {
+      if (st.totalCount > 0 && st.directCount === 0 && !canUseRepelisPlus()) {
         const myLoad = token;
         app.toast('Comprobando enlaces en vivo del episodio…');
         healPoseidonItem(ep, { force: true }).then(res => {
           if (myLoad !== token || !el.classList.contains('active')) return;
-          if (res.status.directCount > 0) {
+          if (res.status.directCount > 0 || canUseRepelisPlus()) {
             app.playEpisode(ep, list, list.indexOf(ep), resumeAt, selectedLang, failOpt);
           } else {
             const curIdx = list.indexOf(ep);
@@ -308,7 +308,7 @@ export function createShowScreen(app) {
 
   function scheduleWarmEpisode(my) {
     clearTimeout(warmEpTimer);
-    if (!series || series.src !== 'poseidon' || !seasons.length) return;
+    if (!series || series.src !== 'poseidon' || series.repelisOnly || !seasons.length) return;
     warmEpTimer = setTimeout(() => {
       if (my !== token || !el.classList.contains('active')) return;
       const ep = resolveResumeTarget().ep;

@@ -30,6 +30,8 @@ import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -37,6 +39,7 @@ import android.webkit.WebViewClient;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -47,6 +50,12 @@ import java.net.URL;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Contenedor de TeleLibre para Android TV / Google TV: carga la web empaquetada en assets/www
@@ -62,10 +71,12 @@ public class MainActivity extends Activity {
     // El instalador de Android avisa el resultado abriendo la app con esta acción.
     private static final String ACTION_INSTALL_STATUS = "com.telelibre.tv.INSTALL_STATUS";
     private static final String SHOWCASE_CHANNEL_PROVIDER_ID = "telelibre-showcase";
+    private static final String REPELIS_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
     private static long lastEngineCrash = 0;
 
     private WebView web;
+    private final Set<String> repelisCdnHosts = Collections.newSetFromMap(new ConcurrentHashMap<>());
     // Contenido pedido desde "Seguir viendo" de Google TV, esperando a que la app lo recoja.
     private volatile String pendingOpen = null;
     private volatile String pendingVoiceQuery = null;
@@ -99,6 +110,12 @@ public class MainActivity extends Activity {
             }
         });
         web.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                WebResourceResponse custom = interceptRepelisRequest(request);
+                return custom != null ? custom : super.shouldInterceptRequest(view, request);
+            }
+
             // Si la TV se queda sin memoria, Android mata el motor web y con él se cerraba la app entera: ahora se vuelve a abrir.
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
@@ -663,6 +680,125 @@ public class MainActivity extends Activity {
                     imm.hideSoftInputFromWindow(web.getWindowToken(), 0);
                 }
             });
+        }
+
+        @JavascriptInterface
+        public boolean hasHeaderProxy() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public void registerRepelisHost(final String host) {
+            if (host == null) return;
+            String clean = host.trim().toLowerCase(Locale.US);
+            if (clean.isEmpty() || clean.length() > 128 || !clean.matches("^[a-z0-9.-]+$")) return;
+            if ("localhost".equals(clean) || clean.endsWith(".local") || clean.startsWith("127.")
+                    || clean.startsWith("10.") || clean.startsWith("192.168.") || clean.equals("0.0.0.0")) {
+                return;
+            }
+            if (clean.matches("^172\\.(1[6-9]|2\\d|3[0-1])\\..*")) return;
+            repelisCdnHosts.add(clean);
+        }
+    }
+
+    private WebResourceResponse interceptRepelisRequest(WebResourceRequest request) {
+        if (request == null || request.getUrl() == null) return null;
+        Uri uri = request.getUrl();
+        String scheme = uri.getScheme();
+        if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) return null;
+        String rawHost = uri.getHost();
+        if (rawHost == null) return null;
+        String host = rawHost.toLowerCase(Locale.US);
+
+        String referer = null;
+        String origin = null;
+        if ("watchfun.top".equals(host) || host.endsWith(".watchfun.top")) {
+            referer = "https://repelisplus.my/";
+        } else if ("nupload.my".equals(host) || host.endsWith(".nupload.my")) {
+            referer = "https://watchfun.top/";
+        } else if ("ibra.lat".equals(host) || host.endsWith(".ibra.lat") || repelisCdnHosts.contains(host)) {
+            referer = "https://nupload.my/";
+            origin = "https://nupload.my";
+        } else {
+            return null;
+        }
+
+        String method = request.getMethod();
+        if ("OPTIONS".equalsIgnoreCase(method)) {
+            Map<String, String> optHeaders = new HashMap<>();
+            optHeaders.put("Access-Control-Allow-Origin", "*");
+            optHeaders.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+            optHeaders.put("Access-Control-Allow-Headers", "Range, *");
+            return new WebResourceResponse("text/plain", "UTF-8", 204, "No Content", optHeaders, new ByteArrayInputStream(new byte[0]));
+        }
+        if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) return null;
+
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(uri.toString()).openConnection();
+            conn.setInstanceFollowRedirects(true);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(20000);
+            conn.setRequestMethod(method.toUpperCase(Locale.US));
+            conn.setRequestProperty("User-Agent", REPELIS_UA);
+            conn.setRequestProperty("Accept-Encoding", "identity");
+            conn.setRequestProperty("Referer", referer);
+            if (origin != null) conn.setRequestProperty("Origin", origin);
+
+            Map<String, String> reqHeaders = request.getRequestHeaders();
+            if (reqHeaders != null) {
+                for (Map.Entry<String, String> entry : reqHeaders.entrySet()) {
+                    if ("range".equalsIgnoreCase(entry.getKey()) && entry.getValue() != null) {
+                        conn.setRequestProperty("Range", entry.getValue());
+                        break;
+                    }
+                }
+            }
+
+            int code = conn.getResponseCode();
+            String reason = conn.getResponseMessage();
+            if (reason == null || reason.trim().isEmpty()) {
+                reason = (code >= 200 && code < 400) ? "OK" : "Error";
+            }
+
+            String ct = conn.getContentType();
+            String mime = ct != null ? ct.split(";")[0].trim().toLowerCase(Locale.US) : "";
+            if (mime.isEmpty()) {
+                String path = uri.getPath() != null ? uri.getPath().toLowerCase(Locale.US) : "";
+                String query = uri.getQuery() != null ? uri.getQuery().toLowerCase(Locale.US) : "";
+                if (path.endsWith(".ts")) mime = "video/mp2t";
+                else if (path.endsWith(".m3u8") || query.contains("s=")) mime = "application/vnd.apple.mpegurl";
+                else mime = "text/html";
+            }
+            String encoding = (mime.startsWith("video/") || "application/octet-stream".equals(mime)) ? null : "UTF-8";
+
+            Map<String, String> respHeaders = new HashMap<>();
+            String ce = conn.getContentEncoding();
+            boolean hasContentEncoding = ce != null && !ce.trim().isEmpty();
+            String[] copyHeaders = new String[] { "Content-Length", "Content-Range", "Accept-Ranges", "Cache-Control" };
+            for (String hName : copyHeaders) {
+                if (hasContentEncoding && "Content-Length".equals(hName)) continue;
+                String hVal = conn.getHeaderField(hName);
+                if (hVal != null && !hVal.trim().isEmpty()) {
+                    respHeaders.put(hName, hVal);
+                }
+            }
+            respHeaders.put("Access-Control-Allow-Origin", "*");
+            respHeaders.put("Access-Control-Expose-Headers", "Content-Length, Content-Range");
+
+            InputStream body = "HEAD".equalsIgnoreCase(method)
+                    ? new ByteArrayInputStream(new byte[0])
+                    : ((code >= 400) ? conn.getErrorStream() : conn.getInputStream());
+            if (body == null) body = new ByteArrayInputStream(new byte[0]);
+            return new WebResourceResponse(mime, encoding, code, reason, respHeaders, body);
+        } catch (Exception e) {
+            Log.w(TAG, "Error en proxy RepelisPlus: " + e);
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Exception ignored) {}
+            }
+            Map<String, String> errHeaders = new HashMap<>();
+            errHeaders.put("Access-Control-Allow-Origin", "*");
+            return new WebResourceResponse("text/plain", "UTF-8", 502, "Bad Gateway", errHeaders, new ByteArrayInputStream(new byte[0]));
         }
     }
 }

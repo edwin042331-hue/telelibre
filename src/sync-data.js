@@ -17,7 +17,8 @@ const MAX_RECENTS = 20;
 // lista propia suelen llevar usuario y contraseña. Cada TV los saca de su catálogo.
 const FIELDS = ['type', 'key', 'src', 'name', 'title', 'year', 'rating', 'quality', 'runtime', 'lang', 'subs', 'kids', 'genre',
   'poster', 'art', 'logo', 'country', 'geo', 'not247', 'slug', 'path', 'direct', 'iaId', 'plutoId',
-  'seriesKey', 'seriesId', 'seriesName', 'seriesSlug', 'season', 'number', 'genres', 'cats', 'languages'];
+  'seriesKey', 'seriesId', 'seriesName', 'seriesSlug', 'season', 'number', 'genres', 'cats', 'languages',
+  'repelisOnly', 'repelisSlug'];
 
 // Lo de una lista propia (M3U) se queda en su TV.
 function isPrivate(item) {
