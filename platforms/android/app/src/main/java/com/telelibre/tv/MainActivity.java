@@ -310,15 +310,23 @@ public class MainActivity extends Activity {
             Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-419");
-            i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+            i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
             i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
             i.putExtra(RecognizerIntent.EXTRA_PROMPT, "Di una película, serie o canal en TeleLibre");
-            // Con varios reconocedores Android pregunta cuál usar: se va directo al de Google TV si está.
+            // Con varios reconocedores Android pregunta cuál usar: se va directo al de Google TV si está (con respaldo genérico si falla).
             Intent google = new Intent(i).setPackage(GOOGLE_TV_VOICE);
-            if (!getPackageManager().queryIntentActivities(google, 0).isEmpty()) i = google;
+            boolean hasGoogle = !getPackageManager().queryIntentActivities(google, 0).isEmpty();
             try {
-                startActivityForResult(i, VOICE_REQUEST);
+                startActivityForResult(hasGoogle ? google : i, VOICE_REQUEST);
             } catch (Exception e) {
+                if (hasGoogle) {
+                    try {
+                        startActivityForResult(i, VOICE_REQUEST);
+                        return;
+                    } catch (Exception e2) {
+                        e = e2;
+                    }
+                }
                 Log.w(TAG, "Sin reconocimiento de voz: " + e);
                 js("window.__telelibreVoiceListening && window.__telelibreVoiceListening(false)");
                 voiceResult(null);
@@ -392,7 +400,9 @@ public class MainActivity extends Activity {
             return;
         }
         String text = null;
-        if (resultCode == RESULT_OK && data != null) {
+        if (resultCode == RESULT_CANCELED) {
+            text = "__cancelled__";
+        } else if (resultCode == RESULT_OK && data != null) {
             ArrayList<String> results = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
             if (results != null && !results.isEmpty()) text = results.get(0);
         }

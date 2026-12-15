@@ -41,7 +41,7 @@ import { formatClock, formatAudioLabel, formatTime } from './ui/format.js';
 const HTTPS_ONLY = location.protocol === 'https:';
 
 const app = {
-  data: { channels: [], movies: [], visibleMovies: [], byKey: {}, animeTrending: [], animeFilms: [], liveLatestMovies: [], liveTrendingMovies: [], livePremierMovies: [], liveLatestSeries: [], liveEpisodes: [], liveTrendingSeries: [], seriesRows: [], seriesAll: [], stats: {}, httpsHidden: 0 },
+  data: { channels: [], movies: [], visibleMovies: [], byKey: {}, animeTrending: [], animeFilms: [], liveLatestMovies: [], liveTrendingMovies: [], livePremierMovies: [], liveLatestSeries: [], liveRepelisExclusives: [], liveEpisodes: [], liveTrendingSeries: [], seriesRows: [], seriesAll: [], stats: {}, httpsHidden: 0 },
   raw: []
 };
 
@@ -932,6 +932,11 @@ window.__telelibreVoiceListening = function (on) {
 };
 
 window.__telelibreVoice = function (text) {
+  if (text === '__cancelled__') {
+    if (screens.poseidon && screens.poseidon.setVoiceStatus) screens.poseidon.setVoiceStatus(false, '');
+    if (screens.search && screens.search.setVoiceStatus) screens.search.setVoiceStatus(false, '');
+    return;
+  }
   const cmd = parseVoiceCommand(text);
   if (!cmd.query) {
     if (screens.poseidon && screens.poseidon.setVoiceStatus) screens.poseidon.setVoiceStatus(false, '');
@@ -962,6 +967,29 @@ window.__telelibreVoice = function (text) {
   if (inModal) {
     screens.poseidon.setQuery(cmd.query, { keepModal: true });
     return;
+  }
+  if (cmd.autoplay) {
+    const normQ = normalizeText(cmd.query).replace(/[^a-z0-9]+/g, ' ').trim();
+    const pool = (getPoseidonMoviesSync() || []).concat(
+      app.data.seriesAll || [],
+      app.data.liveLatestMovies || [],
+      app.data.liveLatestSeries || []
+    );
+    const exact = [];
+    const seenExact = {};
+    pool.forEach(it => {
+      if (!it || !it.key || seenExact[it.key]) return;
+      const nm = normalizeText(it.seriesName || it.name || '').replace(/[^a-z0-9]+/g, ' ').trim();
+      if (!nm || nm !== normQ) return;
+      if (cmd.preferType && it.type && it.type !== cmd.preferType) return;
+      seenExact[it.key] = true;
+      exact.push(it);
+    });
+    if (exact.length === 1) {
+      app.toast('🎙️ Abriendo ' + exact[0].name + '…', 2500);
+      app.open(exact[0], [exact[0]], 0);
+      return;
+    }
   }
   app.toast('🎙️ "' + cmd.query + '" en la Cartelera…', 3200);
   if (!current() || current().name !== 'poseidon') navigate('poseidon');
@@ -1059,6 +1087,7 @@ const recipes = {
     trendingMovies: app.data.liveTrendingMovies,
     premierMovies: app.data.livePremierMovies,
     latestSeries: app.data.liveLatestSeries,
+    repelisExclusives: app.data.liveRepelisExclusives,
     trendingSeries: app.data.liveTrendingSeries
   }, app.data.seriesAll)
 };
@@ -1363,6 +1392,7 @@ function syncPoseidonLiveFeed(force) {
     app.data.liveTrendingMovies = feed.trendingMovies || [];
     app.data.livePremierMovies = feed.premierMovies || [];
     app.data.liveLatestSeries = feed.latestSeries || [];
+    app.data.liveRepelisExclusives = feed.repelisExclusives || [];
     app.data.liveEpisodes = feed.episodes || [];
     app.data.liveTrendingSeries = feed.trendingSeries || [];
     publishSeries();

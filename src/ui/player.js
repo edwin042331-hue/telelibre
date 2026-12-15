@@ -1292,6 +1292,21 @@ export function createPlayer(app) {
     return sign + mins + ' min' + (secs ? ' ' + secs + ' s' : '');
   }
 
+  function commitSeek() {
+    if (seekTarget == null) return false;
+    clearTimeout(seekTimer);
+    seekTimer = null;
+    const target = seekTarget;
+    seekTarget = null;
+    seekDelta.textContent = '';
+    el.classList.remove('seeking');
+    // Al adelantar o retroceder, continuar de inmediato sin obligar al usuario a pulsar OK.
+    el.classList.remove('paused');
+    seekTo(target);
+    persist();
+    return true;
+  }
+
   function seekBy(dir, step) {
     if (mode !== 'movie' || el.classList.contains('error') || !hasPlayed) return;
     // Sin duración conocida no se puede calcular a dónde ir (antes mandaba la película al principio).
@@ -1305,13 +1320,7 @@ export function createPlayer(app) {
     el.classList.add('seeking');
     showOsd();
     clearTimeout(seekTimer);
-    seekTimer = setTimeout(() => {
-      seekTo(seekTarget);
-      seekTarget = null;
-      seekDelta.textContent = '';
-      el.classList.remove('seeking');
-      persist();
-    }, 700);
+    seekTimer = setTimeout(commitSeek, 420);
   }
 
   setInterval(() => {
@@ -1861,7 +1870,11 @@ export function createPlayer(app) {
       if (action === 'right') { seekBy(1); return; }
       if (action === 'rw') { seekBy(-1, 60); return; }
       if (action === 'ff') { seekBy(1, 60); return; }
-      if (action === 'enter' || action === 'playpause') { togglePause(); return; }
+      if (action === 'enter' || action === 'playpause') {
+        if (commitSeek()) return;
+        togglePause();
+        return;
+      }
       if (action === 'green') { toggleSubtitles(); return; }
       if (action === 'red') {
         app.toast(toggleFavorite(item) ? 'Agregado a Mi lista' : 'Quitado de Mi lista');

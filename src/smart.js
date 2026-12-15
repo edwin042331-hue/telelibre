@@ -367,7 +367,7 @@ export function resolveTheme(setting, d) {
 // ---------- Comandos de voz naturales en español ----------
 const VOICE_PLAY_RE = /^(?:dale\s+play|quiero\s+ver|vamos\s+a\s+ver|ponme|poner|pon|reproduce|reproducir|abre|abrir|ver|play)\b\s*/i;
 const VOICE_SEARCH_RE = /^(?:b[uú]scame|buscar|busca|encu[eé]ntrame|encuentra|mu[eé]strame|muestra)\b\s*/i;
-const VOICE_SUFFIX_RE = /\s+(?:en\s+(?:la\s+)?cartelera|en\s+telelibre|en\s+la\s+app|por\s+favor)$/i;
+const VOICE_SUFFIX_RE = /\s+(?:en\s+(?:la\s+)?cartelera|en\s+telelibre|en\s+la\s+app|en\s+repelis(?:plus)?|en\s+poseidon(?:hd)?|por\s+favor)$/i;
 
 export function parseVoiceCommand(rawText) {
   const raw = String(rawText || '').trim();
@@ -404,5 +404,6 @@ export function parseVoiceCommand(rawText) {
     text = text.replace(VOICE_SUFFIX_RE, '').trim();
   }
   text = text.replace(/[?!.,;:¡¿]+$/g, '').trim();
+  if (/^(?:nueve\s+once|nueve\s+uno\s+uno|nine\s+one\s+one)$/i.test(text)) text = '911';
   return { raw, query: text || raw, autoplay, preferType };
 }

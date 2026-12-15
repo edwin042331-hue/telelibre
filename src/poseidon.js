@@ -2099,33 +2099,37 @@ export function loadPoseidonLiveUpdates(force) {
       .concat(latestMovies, trendingMovies, premierMovies, latestSeries, trendingSeries || []);
     return loadRepelisLiveFeed(knownPoseidon, 5500).catch(() => ({ latestMovies: [], latestSeries: [] })).then(repFeed => {
       liveFeedPending = null;
-      if (repFeed && Array.isArray(repFeed.latestMovies)) {
-        repFeed.latestMovies.forEach(m => { if (m && latestMovies.length < 36) latestMovies.push(m); });
-      }
-      if (repFeed && Array.isArray(repFeed.latestSeries)) {
-        repFeed.latestSeries.forEach(s => {
-          if (s && s.key && !seenSeries[s.key]) {
-            seenSeries[s.key] = true;
-            latestSeries.push(s);
-          }
-        });
-      }
-      if (latestMovies.length || trendingMovies.length || premierMovies.length || latestSeries.length || episodes.length || trendingSeries.length) {
+      const repMovies = (repFeed && Array.isArray(repFeed.latestMovies)) ? repFeed.latestMovies.slice(0, 10) : [];
+      const repSeriesRaw = (repFeed && Array.isArray(repFeed.latestSeries)) ? repFeed.latestSeries : [];
+      const repSeries = [];
+      repSeriesRaw.forEach(s => {
+        if (s && s.key && !seenSeries[s.key] && repSeries.length < 10) {
+          seenSeries[s.key] = true;
+          repSeries.push(s);
+        }
+      });
+      // Poner los primeros 10 de Poseidon y luego intercalar exclusivos de RepelisPlus antes del tope de fila visible.
+      const mergedMovies = latestMovies.slice(0, 10).concat(repMovies, latestMovies.slice(10)).slice(0, 36);
+      const mergedSeries = latestSeries.slice(0, 10).concat(repSeries, latestSeries.slice(10)).slice(0, 32);
+      const repelisExclusives = ((repFeed && repFeed.latestMovies) || []).concat((repFeed && repFeed.latestSeries) || []);
+
+      if (mergedMovies.length || trendingMovies.length || premierMovies.length || mergedSeries.length || episodes.length || trendingSeries.length || repelisExclusives.length) {
         liveFeedCache = {
-          latestMovies,
+          latestMovies: mergedMovies,
           trendingMovies,
           premierMovies,
-          latestSeries: latestSeries.slice(0, 32),
+          latestSeries: mergedSeries,
+          repelisExclusives,
           episodes,
           trendingSeries
         };
         liveFeedAt = Date.now();
       }
-      return liveFeedCache || { latestMovies: [], trendingMovies: [], premierMovies: [], latestSeries: [], episodes: [], trendingSeries: [] };
+      return liveFeedCache || { latestMovies: [], trendingMovies: [], premierMovies: [], latestSeries: [], repelisExclusives: [], episodes: [], trendingSeries: [] };
     });
   }).catch(() => {
     liveFeedPending = null;
-    return liveFeedCache || { latestMovies: [], trendingMovies: [], premierMovies: [], latestSeries: [], episodes: [], trendingSeries: [] };
+    return liveFeedCache || { latestMovies: [], trendingMovies: [], premierMovies: [], latestSeries: [], repelisExclusives: [], episodes: [], trendingSeries: [] };
   });
   return liveFeedPending;
 }
@@ -2344,6 +2348,9 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
       if (latestMovies.length) {
         rows.push({ id: 'ps:tab_latest_movies', title: '🆕 Últimas películas subidas', items: latestMovies, browseSection: 'peliculas' });
       }
+      if (liveFeed && Array.isArray(liveFeed.repelisExclusives) && liveFeed.repelisExclusives.length >= 2) {
+        rows.push({ id: 'ps:repelis_exclusives', title: '✨ Estrenos exclusivos (RepelisPlus)', items: liveFeed.repelisExclusives });
+      }
       if (liveFeed && Array.isArray(liveFeed.episodes) && liveFeed.episodes.length >= 2) {
         rows.push({ id: 'ps:tab_latest_eps', title: '🆕 Últimos episodios estrenados', items: liveFeed.episodes, browseSection: 'episodios' });
       }
@@ -2519,6 +2526,14 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
       title: '🆕 Últimas películas subidas',
       items: liveFeed.latestMovies,
       browseSection: 'peliculas'
+    });
+  }
+
+  if (liveFeed && Array.isArray(liveFeed.repelisExclusives) && liveFeed.repelisExclusives.length >= 2) {
+    rows.push({
+      id: 'ps:repelis_exclusives',
+      title: '✨ Estrenos exclusivos (RepelisPlus)',
+      items: liveFeed.repelisExclusives
     });
   }
 

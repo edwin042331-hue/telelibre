@@ -432,6 +432,8 @@ test('parseVoiceCommand entiende comandos naturales en español sin romper títu
   assert.deepEqual(parseVoiceCommand('búscame El rey Mono 2 en la Cartelera'), { raw: 'búscame El rey Mono 2 en la Cartelera', query: 'El rey Mono 2', autoplay: false, preferType: '' });
   assert.deepEqual(parseVoiceCommand('pon el canal Telemicro por favor'), { raw: 'pon el canal Telemicro por favor', query: 'Telemicro', autoplay: true, preferType: 'live' });
   assert.deepEqual(parseVoiceCommand('Dexter'), { raw: 'Dexter', query: 'Dexter', autoplay: false, preferType: '' });
+  assert.deepEqual(parseVoiceCommand('pon la serie nueve once'), { raw: 'pon la serie nueve once', query: '911', autoplay: true, preferType: 'series' });
+  assert.deepEqual(parseVoiceCommand('busca Yellowjackets en repelis'), { raw: 'busca Yellowjackets en repelis', query: 'Yellowjackets', autoplay: false, preferType: '' });
 });
 
 test('computeSkipPrompt muestra Omitir intro y Siguiente episodio en los tramos correctos', async () => {

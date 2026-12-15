@@ -229,7 +229,7 @@ export function createPoseidonScreen(app) {
             : (n + ' en catálogo para "' + searchQuery.trim() + '"');
           renderLiveModalResults();
           const curInModal = getFocused();
-          if (liveResults.length && (!curInModal || !liveGrid.contains(curInModal)) && document.activeElement !== searchInputVal && liveGrid.firstChild) {
+          if (liveResults.length && (!curInModal || (!liveGrid.contains(curInModal) && !searchLeft.contains(curInModal))) && document.activeElement !== searchInputVal && liveGrid.firstChild) {
             focus(liveGrid.firstChild);
           }
           return;
@@ -476,6 +476,7 @@ export function createPoseidonScreen(app) {
       trendingMovies: app.data.liveTrendingMovies,
       premierMovies: app.data.livePremierMovies,
       latestSeries: app.data.liveLatestSeries,
+      repelisExclusives: app.data.liveRepelisExclusives,
       episodes: app.data.liveEpisodes,
       trendingSeries: app.data.liveTrendingSeries
     });
@@ -561,6 +562,15 @@ export function createPoseidonScreen(app) {
     },
     candidates(current, dir) {
       if (searchModal.classList.contains('open')) {
+        if (liveGrid.contains(current)) {
+          return toArray(liveGrid.querySelectorAll('.focusable'));
+        }
+        if (searchLeft.contains(current)) {
+          if ((dir === 'left' || dir === 'right') && searchKeyboard && searchKeyboard.el.contains(current)) {
+            return toArray(searchKeyboard.el.querySelectorAll('.focusable'));
+          }
+          return toArray(searchLeft.querySelectorAll('.focusable'));
+        }
         return toArray(searchModal.querySelectorAll('.focusable'));
       }
 

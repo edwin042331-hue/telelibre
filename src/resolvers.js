@@ -2148,53 +2148,87 @@ export function refreshPoseidonUrls(item, preferredLang, opts) {
 
   const prevFailedUrl = (item._urls && item._urls[0]) || '';
   const prevHostWasCooled = !!(prevFailedUrl && isHostCooled(prevFailedUrl));
-  const slugPromise = item.slug ? Promise.resolve(item.slug) : findSlugLive(item, 4500);
-  return slugPromise.then(slug => {
-    if (!slug) throw new Error('Sin ruta para recuperar el video');
-    return fetchLiveServers(slug, 5000);
-  }).then(fresh => {
-    const hasServers = fresh && Object.keys(fresh).some(lang => Array.isArray(fresh[lang]) && fresh[lang].length);
-    if (!hasServers) throw new Error('Sin servidores nuevos');
-    const old = item.servers || {};
-    Object.keys(old).forEach(lang => {
-      (old[lang] || []).forEach(server => {
-        if (!server || typeof server !== 'object') return;
-        const kind = server.type || server.cyberlocker;
-        const code = server.code || server.filecode;
-        if (!code) return;
-        if (kind === 'vidhide' || isVidHideHost(server.url)) delete cache['vh_' + extractVidHideCode(code)];
-        else if (kind === 'vidara') delete cache[code];
-        else if (kind === 'streamwish') { delete cache[code]; delete cache['sw_' + code]; }
+  const hasUncooledPoseidon = () => {
+    const map = item.servers && typeof item.servers === 'object' ? item.servers : null;
+    if (!map) return false;
+    const langs = Object.keys(map);
+    for (let i = 0; i < langs.length; i++) {
+      const list = map[langs[i]];
+      if (!Array.isArray(list)) continue;
+      for (let j = 0; j < list.length; j++) {
+        const s = list[j];
+        if (!s || providerOf(s) === 'repelisplus') continue;
+        if (isResolvableServer(s) && !isProviderCooled(s)) return true;
+      }
+    }
+    return false;
+  };
+
+  const tryPoseidonLiveRefresh = () => {
+    item._poseidonRefreshTried = true;
+    const slugPromise = item.slug ? Promise.resolve(item.slug) : findSlugLive(item, 4500);
+    return slugPromise.then(slug => {
+      if (!slug) throw new Error('Sin ruta para recuperar el video');
+      return fetchLiveServers(slug, 5000);
+    }).then(fresh => {
+      const hasServers = fresh && Object.keys(fresh).some(lang => Array.isArray(fresh[lang]) && fresh[lang].length);
+      if (!hasServers) throw new Error('Sin servidores nuevos');
+      const old = item.servers || {};
+      Object.keys(old).forEach(lang => {
+        (old[lang] || []).forEach(server => {
+          if (!server || typeof server !== 'object') return;
+          const kind = server.type || server.cyberlocker;
+          const code = server.code || server.filecode;
+          if (!code) return;
+          if (kind === 'vidhide' || isVidHideHost(server.url)) delete cache['vh_' + extractVidHideCode(code)];
+          else if (kind === 'vidara') delete cache[code];
+          else if (kind === 'streamwish') { delete cache[code]; delete cache['sw_' + code]; }
+        });
+      });
+      const box = {
+        type: item.type,
+        slug: item.slug,
+        repelisSlug: item.repelisSlug,
+        name: item.name,
+        seriesName: item.seriesName,
+        season: item.season,
+        number: item.number,
+        servers: fresh
+      };
+      return resolvePoseidonUrls(box, preferredLang, opts).then(urls => {
+        if (canTryRepelis && urls[0] && (isHostCooled(urls[0]) || (prevHostWasCooled && hostOf(urls[0]) === hostOf(prevFailedUrl)))) {
+          return resolveRepelisPlus(item, {
+            lang: preferredLang || 'latino',
+            bypassCache: true,
+            timeoutMs: 7500,
+            forceRepelis: opts && opts.forceRepelis
+          }).then(repUrl => [repUrl]);
+        }
+        item.servers = fresh;
+        if (box._actualLang) item._actualLang = box._actualLang;
+        if (box._actualQuality) item._actualQuality = box._actualQuality;
+        if (box._sourceProvider) item._sourceProvider = box._sourceProvider;
+        if (box._repelisSlug) item._repelisSlug = box._repelisSlug;
+        syncItemMetaFromServers(item, fresh);
+        return urls;
       });
     });
-    const box = {
-      type: item.type,
-      slug: item.slug,
-      repelisSlug: item.repelisSlug,
-      name: item.name,
-      seriesName: item.seriesName,
-      season: item.season,
-      number: item.number,
-      servers: fresh
-    };
-    return resolvePoseidonUrls(box, preferredLang, opts).then(urls => {
-      if (canTryRepelis && urls[0] && (isHostCooled(urls[0]) || (prevHostWasCooled && hostOf(urls[0]) === hostOf(prevFailedUrl)))) {
-        return resolveRepelisPlus(item, {
-          lang: preferredLang || 'latino',
-          bypassCache: true,
-          timeoutMs: 7500,
-          forceRepelis: opts && opts.forceRepelis
-        }).then(repUrl => [repUrl]);
-      }
-      item.servers = fresh;
-      if (box._actualLang) item._actualLang = box._actualLang;
-      if (box._actualQuality) item._actualQuality = box._actualQuality;
-      if (box._sourceProvider) item._sourceProvider = box._sourceProvider;
-      if (box._repelisSlug) item._repelisSlug = box._repelisSlug;
-      syncItemMetaFromServers(item, fresh);
-      return urls;
+  };
+
+  // Si Poseidon ya se agotó/enfrió en todos sus nodos conocidos, ir directo a RepelisPlus sin perder tiempo re-raspando.
+  if (canTryRepelis && (prevHostWasCooled || item._poseidonRefreshTried) && !hasUncooledPoseidon()) {
+    return resolveRepelisPlus(item, {
+      lang: preferredLang || 'latino',
+      bypassCache: true,
+      timeoutMs: 7500,
+      forceRepelis: opts && opts.forceRepelis
+    }).then(url => [url]).catch(err => {
+      if (item._poseidonRefreshTried) throw err;
+      return tryPoseidonLiveRefresh();
     });
-  }).catch(err => {
+  }
+
+  return tryPoseidonLiveRefresh().catch(err => {
     if (!canTryRepelis) throw err;
     return resolveRepelisPlus(item, {
       lang: preferredLang || 'latino',

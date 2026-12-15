@@ -1991,6 +1991,69 @@ test('estrenos RepelisPlus: agrega exclusivos a Últimas películas/series, desc
     assert.equal(feed.latestSeries[0].repelisSlug, 'yellowjackets');
     assert.equal(feed.latestSeries[0].type, 'series');
     assert.equal(feed.latestSeries[0].repelisOnly, true);
+
+    // buildPoseidonRows expone fila dedicada de RepelisPlus tanto en "all" como en "latest"
+    const allRows = buildPoseidonRows(INITIAL_POSEIDON_MOVIES, 'all', '', [], {
+      latestMovies: INITIAL_POSEIDON_MOVIES.slice(0, 4),
+      repelisExclusives: [feed.latestMovies[0], feed.latestSeries[0]]
+    });
+    assert.ok(allRows.some(r => r.id === 'ps:repelis_exclusives' && r.items.length === 2));
+    const latestRows = buildPoseidonRows(INITIAL_POSEIDON_MOVIES, 'latest', '', [], {
+      latestMovies: INITIAL_POSEIDON_MOVIES.slice(0, 4),
+      repelisExclusives: [feed.latestMovies[0], feed.latestSeries[0]]
+    });
+    assert.ok(latestRows.some(r => r.id === 'ps:repelis_exclusives' && r.items.length === 2));
+  } finally {
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('refreshPoseidonUrls: salta directo a RepelisPlus si Poseidon ya está enfriado sin repetir re-raspado', async () => {
+  resetResolverHealth();
+  const oldFetch = globalThis.fetch;
+  let poseidonCalls = 0;
+  const arr = 'https://sb3.ibra.lat/'.split('').map(c => '"' + Buffer.from('a' + (c.charCodeAt(0) + 7123456) + 'b').toString('base64') + '"').join(',');
+  const nuHtml = '<script>var L=[' + arr + ']; var a=""; L.forEach(function Oym(v){ a+=String.fromCharCode(parseInt(atob(v).replace(/\\D/g,""))-7123456); }); var sesz="SESZ_DIRECT_FAST_123456789012345678901234567890";</script>';
+
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('poseidonhd2.co')) {
+      poseidonCalls++;
+      throw new Error('Should not re-scrape Poseidon when already cooled');
+    }
+    if (u === 'https://repelisplus.my/ver/test-fast/') {
+      return { ok: true, status: 200, text: async () => '<script>var jaljz={"type":2,"pos":{"1":{"1":{"0":{"id":"Latino","pos":{"0":{"key":"k_fast","name":"nuuuppp"}}}}}}};</script>' };
+    }
+    if (u.startsWith('https://watchfun.top/bu/?key=k_fast')) {
+      return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/tok_fast"></iframe>' };
+    }
+    if (u.startsWith('https://nupload.my/watch/tok_fast')) {
+      return { ok: true, status: 200, text: async () => nuHtml };
+    }
+    if (u.startsWith('https://sb3.ibra.lat/?s=')) {
+      return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXTINF:10,\nhttps://sb3.ibra.lat/filess/0/a/video0.ts?m=1&e=9999999999' };
+    }
+    throw new Error('Unexpected fetch: ' + u);
+  };
+
+  try {
+    const deadUrl = 'https://cdn-centaurus.example/hls2/01/test/master.m3u8';
+    reportStreamStall(deadUrl);
+    reportStreamStall('streamwish:sw_dead');
+    const ep = {
+      type: 'episode',
+      src: 'poseidon',
+      slug: 'series/123/test-fast/seasons/1/episodes/1',
+      repelisSlug: 'test-fast',
+      season: 1,
+      number: 1,
+      _urls: [deadUrl],
+      servers: { latino: [{ type: 'streamwish', code: 'sw_dead', quality: 'HD' }] }
+    };
+    const urls = await refreshPoseidonUrls(ep, 'latino');
+    assert.equal(poseidonCalls, 0);
+    assert.ok(urls[0].includes('SESZ_DIRECT_FAST'));
   } finally {
     resetResolverHealth();
     globalThis.fetch = oldFetch;

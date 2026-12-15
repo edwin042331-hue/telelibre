@@ -1,5 +1,5 @@
 // Búsqueda: canales y películas ya cargados al instante, y luego todo Internet Archive.
-import { h, clear, closest } from './dom.js';
+import { h, clear, closest, toArray } from './dom.js';
 import { focus, getFocused } from './focus.js';
 import { createKeyboard, handlePhysicalKey } from './keyboard.js';
 import { itemCard, loadVisibleImages } from './card.js';
@@ -144,7 +144,7 @@ export function createSearchScreen(app) {
         if (results.childNodes.length < PAGE) showMore();
         status.textContent = all.length + ' resultados (incluye PoseidonHD e Internet Archive)';
         const cur = getFocused();
-        if (!local.length && results.firstChild && document.activeElement !== query && (!cur || !closest(cur, '.results'))) {
+        if (!local.length && results.firstChild && document.activeElement !== query && (!cur || (!closest(cur, '.results') && !closest(cur, '.search-left')))) {
           focus(results.firstChild);
         }
       }, () => {
@@ -186,6 +186,18 @@ export function createSearchScreen(app) {
     },
     onRawKey(e) {
       return handlePhysicalKey(e, kb);
+    },
+    candidates(current, dir) {
+      if (closest(current, '.results')) {
+        return toArray(results.querySelectorAll('.focusable'));
+      }
+      if (closest(current, '.search-left')) {
+        if ((dir === 'left' || dir === 'right') && kb.el.contains(current)) {
+          return toArray(kb.el.querySelectorAll('.focusable'));
+        }
+        return toArray(el.querySelector('.search-left').querySelectorAll('.focusable'));
+      }
+      return null;
     },
     // Si no hay nada a la derecha alineado, saltar igual a los resultados (y volver al teclado/búsqueda desde ellos).
     onEdge(dir, current) {
