@@ -1,5 +1,6 @@
 // Resolutores de streams de video (Vidara, StreamWish, Doodstream, etc.).
 // Diseñado con XHR para máxima compatibilidad con webOS 3 / Tizen 3 (Chromium 38-47).
+import { recordTrace } from './diag.js';
 
 const cache = {};
 const HOST_COOLDOWN_MS = 3 * 60 * 1000;
@@ -141,6 +142,15 @@ export function extractVidHideCode(input) {
   }
   const clean = raw.match(/^([a-zA-Z0-9_-]{4,32})$/);
   return clean ? clean[1] : raw;
+}
+
+function traceItemLabel(item) {
+  if (!item || typeof item !== 'object') return '';
+  const base = item.seriesName || item.name || item.repelisSlug || item.slug || '';
+  if (item.season != null && (item.number != null || item.episode != null)) {
+    return String(base || 'Serie').slice(0, 26) + ' T' + item.season + ':E' + (item.number || item.episode);
+  }
+  return String(base).slice(0, 36);
 }
 
 function normTitle(s) {
@@ -699,7 +709,14 @@ function resolveRepelisKeyOnce(key, timeoutMs) {
     'Referer': 'https://repelisplus.my/'
   }).then(wfHtml => {
     const m = wfHtml && wfHtml.match(/src=["']([^"']*nupload\.my\/watch\/[^"']+)["']/i);
-    if (!m) throw new Error('RepelisPlus: iframe nupload no encontrado');
+    if (!m) {
+      if (wfHtml && /voe\.sx/i.test(wfHtml)) {
+        const err = new Error('RepelisPlus: límite temporal de nupload (cayó a voe.sx)');
+        err._repelisRateLimited = true;
+        throw err;
+      }
+      throw new Error('RepelisPlus: iframe nupload no encontrado');
+    }
     const iframeUrl = m[1];
     return requestGetText(iframeUrl, timeoutMs || 5500, {
       'User-Agent': REPELIS_UA,
@@ -723,7 +740,9 @@ function resolveRepelisKeyOnce(key, timeoutMs) {
 }
 
 function resolveRepelisKeyWithRetry(key, timeoutMs) {
-  return resolveRepelisKeyOnce(key, timeoutMs).catch(() => resolveRepelisKeyOnce(key, timeoutMs));
+  return resolveRepelisKeyOnce(key, timeoutMs).catch(() =>
+    new Promise(resolve => setTimeout(resolve, 600)).then(() => resolveRepelisKeyOnce(key, timeoutMs))
+  );
 }
 
 function clearRepelisCacheFor(item) {
@@ -742,9 +761,10 @@ function clearRepelisCacheFor(item) {
 /** Resuelve un stream HLS maestro (.m3u8) desde RepelisPlus (watchfun -> nupload -> sb*.ibra.lat). */
 export function resolveRepelisPlus(slugOrTarget, opts) {
   const o = opts || {};
-  if (!canUseRepelisPlus(o)) {
+  if (o.skipRepelis || !canUseRepelisPlus(o)) {
     return Promise.reject(new Error('RepelisPlus: requiere app Android TV con soporte de cabeceras'));
   }
+  const traceLabel = traceItemLabel(typeof slugOrTarget === 'object' ? slugOrTarget : { slug: slugOrTarget });
   const obj = typeof slugOrTarget === 'object' && slugOrTarget ? slugOrTarget : null;
   const slug = normalizeRepelisSlug(slugOrTarget);
   if (!slug || slug === 'naruto') {
@@ -784,7 +804,7 @@ export function resolveRepelisPlus(slugOrTarget, opts) {
       const cacheKey = page.slug + '|' + epTag + '|' + lang;
       if (!o.bypassCache && repelisStreamCache[cacheKey] && repelisStreamCache[cacheKey].expiresAt > now) {
         const cached = repelisStreamCache[cacheKey];
-        attemptChain = attemptChain.catch(() => Promise.resolve({ url: cached.url, lang: cached.lang }));
+        attemptChain = attemptChain.catch(() => Promise.resolve({ url: cached.url, lang: cached.lang, cached: true }));
         return;
       }
       const keys = buckets[lang] || [];
@@ -796,7 +816,7 @@ export function resolveRepelisPlus(slugOrTarget, opts) {
               lang,
               expiresAt: Date.now() + REPELIS_CACHE_TTL
             };
-            return { url: masterUrl, lang };
+            return { url: masterUrl, lang, cached: false };
           })
         );
       });
@@ -814,8 +834,12 @@ export function resolveRepelisPlus(slugOrTarget, opts) {
           obj.languages = ['latino', 'castellano', 'english'].filter(l => Array.isArray(buckets[l]) && buckets[l].length);
         }
       }
+      recordTrace((res.cached ? 'RepelisPlus caché ' : 'RepelisPlus OK ') + res.lang + ' (' + hostOf(res.url) + ')', traceLabel);
       return res.url;
     });
+  }).catch(err => {
+    recordTrace('RepelisPlus falló: ' + (err && err.message ? err.message : 'sin enlace'), traceLabel);
+    throw err;
   });
 }
 
@@ -1825,6 +1849,9 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
     const order = strictLangOrder(preferredLang || 'latino');
     const triedKeys = {};
     const failNotes = [];
+    const quietWarm = !!(opts && opts.skipRepelis);
+    const traceLabel = traceItemLabel(movieOrServers);
+    let repelisErrNote = '';
     let activeMap = serversMap;
 
     function recordFailNote(cand, err) {
@@ -1946,8 +1973,8 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
       return resolvePrimaryCandidate().then(winnerRes => {
         const primaryIndex = winnerRes.idx;
         const primaryUrl = winnerRes.url;
+        const winner = candidates[primaryIndex];
         if (typeof movieOrServers === 'object') {
-          const winner = candidates[primaryIndex];
           movieOrServers._lastError = '';
           movieOrServers._actualLang = normLang;
           if (providerOf(winner) === 'repelisplus') {
@@ -1958,6 +1985,9 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
               ? String(winner.quality).toUpperCase()
               : (movieOrServers.quality || '');
           }
+        }
+        if (!quietWarm && providerOf(winner) !== 'repelisplus') {
+          recordTrace('Poseidon OK ' + (normLang || order[0]) + ' (' + (providerOf(winner) || hostOf(primaryUrl) || 'cdn') + ')', traceLabel);
         }
         const out = [primaryUrl];
         const packedAlt = altStreamMap[primaryUrl];
@@ -2024,7 +2054,8 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
       });
     }
 
-    const canTryRepelis = canUseRepelisPlus(opts) &&
+    const canTryRepelis = !(opts && opts.skipRepelis) &&
+      canUseRepelisPlus(opts) &&
       typeof movieOrServers === 'object' &&
       !!(movieOrServers.slug || movieOrServers.repelisSlug || movieOrServers.name || movieOrServers.seriesName);
 
@@ -2052,12 +2083,16 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
     }).catch(() => {
       // Etapa 2.5: respaldo RepelisPlus en el mismo idioma antes de degradar a inglés u otro audio.
       if (canTryRepelis) {
+        if (!quietWarm) recordTrace('Poseidon falló en ' + order[0] + ' → probando RepelisPlus', traceLabel);
         return resolveRepelisPlus(movieOrServers, {
           lang: order[0],
           strictLangOnly: true,
           timeoutMs: 7500,
           forceRepelis: opts && opts.forceRepelis
-        }).then(url => [url]);
+        }).then(url => [url]).catch(err => {
+          if (err && err.message && !repelisErrNote) repelisErrNote = err.message;
+          throw err;
+        });
       }
       throw new Error('Sin respaldo RepelisPlus en idioma principal');
     }).catch(() => {
@@ -2093,12 +2128,16 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
     }).catch(() => {
       // Etapa 3.5: último respaldo multi-idioma en RepelisPlus si Poseidon falló en todos los idiomas.
       if (canTryRepelis) {
+        if (!quietWarm) recordTrace('Poseidon falló en todos los idiomas → RepelisPlus multi-idioma', traceLabel);
         return resolveRepelisPlus(movieOrServers, {
           lang: order[0],
           strictLangOnly: false,
           timeoutMs: 7500,
           forceRepelis: opts && opts.forceRepelis
-        }).then(url => [url]);
+        }).then(url => [url]).catch(err => {
+          if (err && err.message) repelisErrNote = err.message;
+          throw err;
+        });
       }
       throw new Error('Sin respaldo RepelisPlus');
     }).catch(() => {
@@ -2106,15 +2145,18 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
         const map = movieOrServers.servers && typeof movieOrServers.servers === 'object' ? movieOrServers.servers : {};
         const entries = Object.keys(map).reduce((acc, k) => acc.concat(Array.isArray(map[k]) ? map[k] : []), []);
         const resolvable = entries.some(isResolvableServer);
+        const errParts = failNotes.slice(0, 2);
+        if (repelisErrNote && errParts.indexOf(repelisErrNote) < 0) errParts.push(repelisErrNote);
         movieOrServers._lastError = (movieOrServers.repelisOnly && !canUseRepelisPlus(opts))
           ? 'Este título solo está disponible en la app de Android TV'
-          : (entries.length > 0 && !resolvable
+          : (entries.length > 0 && !resolvable && !canTryRepelis
             ? 'El proveedor solo tiene enlaces protegidos externos que no abren directo en TV'
-            : (entries.length > 0
-              ? (failNotes.length
-                ? 'En el proveedor no hay enlaces activos ahora (' + failNotes.slice(0, 2).join(' · ') + ')'
-                : 'Los servidores directos del proveedor no respondieron (caídos o error 502)')
-              : 'Sin enlaces de video disponibles en el proveedor ahora'));
+            : (errParts.length
+              ? 'En el proveedor no hay enlaces activos ahora (' + errParts.join(' · ') + ')'
+              : (entries.length > 0
+                ? 'Los servidores directos del proveedor no respondieron (caídos o error 502)'
+                : 'Sin enlaces de video disponibles en el proveedor ahora')));
+        if (!quietWarm) recordTrace('Sin enlace activo: ' + movieOrServers._lastError, traceLabel);
       }
       return Promise.reject(new Error('Ningún servidor respondió'));
     });

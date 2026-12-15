@@ -8,7 +8,8 @@ import { BUILTIN_SOURCES, isSourceOn } from '../sources.js';
 import { VOD_SOURCES, isVodSourceOn } from '../vod.js';
 import { platform, platformLabel } from '../platform.js';
 import { load, storageUsage, profiles, activeProfile, removeProfile, PROFILES_FROZEN } from '../store.js';
-import { recentErrors, clearErrors } from '../diag.js';
+import { recentErrors, clearErrors, recentTrace, clearTrace } from '../diag.js';
+import { canUseRepelisPlus } from '../resolvers.js';
 import { available as hasAccounts, username, statusText } from '../sync.js';
 import { formatClock } from './format.js';
 
@@ -206,6 +207,17 @@ export function createSettingsScreen(app) {
     list.appendChild(item('Errores recientes', errs.length ? errs.length + ' (OK para borrarlos)' : 'Ninguno', () => { clearErrors(); app.toast('Errores borrados'); screen.refresh(); }));
     errs.slice(0, 8).forEach(e => {
       list.appendChild(item(formatClock(new Date(e.at)) + (e.n > 1 ? ' ×' + e.n : ''), e.m.slice(0, 90) + (e.w ? ' · ' + e.w : ''), () => {}, 'diag-row'));
+    });
+    list.appendChild(item('Respaldo RepelisPlus', canUseRepelisPlus() ? 'Activo (proxy nativo)' : 'Inactivo (requiere app TV)', () => {}));
+    const traces = recentTrace();
+    const fmtTraceTime = ms => {
+      const d = new Date(ms);
+      const p = n => (n < 10 ? '0' : '') + n;
+      return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+    };
+    list.appendChild(item('Registro de servidores en vivo', traces.length ? traces.length + ' eventos (OK para borrar)' : 'Sin actividad aún', () => { clearTrace(); app.toast('Registro de servidores borrado'); screen.refresh(); }));
+    traces.slice(0, 15).forEach(t => {
+      list.appendChild(item(fmtTraceTime(t.at), (t.w ? t.w + ' · ' : '') + t.m.slice(0, 95), () => {}, 'diag-row'));
     });
 
     section('Acerca de');

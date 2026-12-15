@@ -3,7 +3,9 @@
 import { load, save } from './store.js';
 
 const MAX = 15;
+const MAX_TRACE = 40;
 let errors = load('diag', []);
+let traces = load('trace', []);
 
 function push(message, where) {
   const text = String(message || 'error desconocido').slice(0, 200);
@@ -37,4 +39,27 @@ export function recentErrors() {
 export function clearErrors() {
   errors = [];
   save('diag', errors);
+}
+
+// Registro en vivo de alternancia y caídas de servidores (PoseidonHD / RepelisPlus / CDN).
+export function recordTrace(message, where) {
+  const text = String(message || '').trim().slice(0, 180);
+  if (!text) return;
+  traces.unshift({ m: text, w: where ? String(where).slice(0, 40) : '', at: Date.now() });
+  if (traces.length > MAX_TRACE) traces.length = MAX_TRACE;
+  try { save('trace', traces); } catch (e) { /* almacenamiento no disponible */ }
+  try {
+    if (typeof console !== 'undefined' && typeof console.info === 'function') {
+      console.info('[TeleLibre]', where ? where + ': ' : '', text);
+    }
+  } catch (e) { /* sin consola */ }
+}
+
+export function recentTrace() {
+  return traces.slice();
+}
+
+export function clearTrace() {
+  traces = [];
+  try { save('trace', traces); } catch (e) { /* almacenamiento no disponible */ }
 }

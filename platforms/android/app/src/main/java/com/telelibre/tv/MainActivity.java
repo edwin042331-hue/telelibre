@@ -722,7 +722,9 @@ public class MainActivity extends Activity {
 
         String referer = null;
         String origin = null;
-        if ("watchfun.top".equals(host) || host.endsWith(".watchfun.top")) {
+        if ("repelisplus.my".equals(host) || host.endsWith(".repelisplus.my")) {
+            referer = "https://repelisplus.my/";
+        } else if ("watchfun.top".equals(host) || host.endsWith(".watchfun.top")) {
             referer = "https://repelisplus.my/";
         } else if ("nupload.my".equals(host) || host.endsWith(".nupload.my")) {
             referer = "https://watchfun.top/";
@@ -743,29 +745,55 @@ public class MainActivity extends Activity {
         }
         if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) return null;
 
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) new URL(uri.toString()).openConnection();
-            conn.setInstanceFollowRedirects(true);
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(20000);
-            conn.setRequestMethod(method.toUpperCase(Locale.US));
-            conn.setRequestProperty("User-Agent", REPELIS_UA);
-            conn.setRequestProperty("Accept-Encoding", "identity");
-            conn.setRequestProperty("Referer", referer);
-            if (origin != null) conn.setRequestProperty("Origin", origin);
-
-            Map<String, String> reqHeaders = request.getRequestHeaders();
-            if (reqHeaders != null) {
-                for (Map.Entry<String, String> entry : reqHeaders.entrySet()) {
-                    if ("range".equalsIgnoreCase(entry.getKey()) && entry.getValue() != null) {
-                        conn.setRequestProperty("Range", entry.getValue());
-                        break;
-                    }
+        String rangeHeader = null;
+        Map<String, String> reqHeaders = request.getRequestHeaders();
+        if (reqHeaders != null) {
+            for (Map.Entry<String, String> entry : reqHeaders.entrySet()) {
+                if ("range".equalsIgnoreCase(entry.getKey()) && entry.getValue() != null) {
+                    rangeHeader = entry.getValue();
+                    break;
                 }
             }
+        }
 
-            int code = conn.getResponseCode();
+        HttpURLConnection conn = null;
+        try {
+            String currentUrl = uri.toString();
+            int code = 0;
+            for (int hop = 0; hop < 5; hop++) {
+                conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(20000);
+                conn.setRequestMethod(method.toUpperCase(Locale.US));
+                conn.setRequestProperty("User-Agent", REPELIS_UA);
+                conn.setRequestProperty("Accept", "*/*");
+                conn.setRequestProperty("Accept-Language", "es-419,es;q=0.9,en;q=0.8");
+                conn.setRequestProperty("Accept-Encoding", "identity");
+                if (referer != null) conn.setRequestProperty("Referer", referer);
+                if (origin != null) conn.setRequestProperty("Origin", origin);
+                if (rangeHeader != null) conn.setRequestProperty("Range", rangeHeader);
+
+                code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String location = conn.getHeaderField("Location");
+                    if (location == null || location.trim().isEmpty()) {
+                        break;
+                    }
+                    URL resolvedUrl = new URL(new URL(currentUrl), location.trim());
+                    String resolvedScheme = resolvedUrl.getProtocol();
+                    if (!"http".equalsIgnoreCase(resolvedScheme) && !"https".equalsIgnoreCase(resolvedScheme)) {
+                        break;
+                    }
+                    conn.disconnect();
+                    conn = null;
+                    currentUrl = resolvedUrl.toString();
+                    continue;
+                }
+                break;
+            }
+
+            if (conn == null) return null;
             String reason = conn.getResponseMessage();
             if (reason == null || reason.trim().isEmpty()) {
                 reason = (code >= 200 && code < 400) ? "OK" : "Error";
@@ -774,8 +802,9 @@ public class MainActivity extends Activity {
             String ct = conn.getContentType();
             String mime = ct != null ? ct.split(";")[0].trim().toLowerCase(Locale.US) : "";
             if (mime.isEmpty()) {
-                String path = uri.getPath() != null ? uri.getPath().toLowerCase(Locale.US) : "";
-                String query = uri.getQuery() != null ? uri.getQuery().toLowerCase(Locale.US) : "";
+                Uri finalUri = Uri.parse(currentUrl);
+                String path = finalUri.getPath() != null ? finalUri.getPath().toLowerCase(Locale.US) : "";
+                String query = finalUri.getQuery() != null ? finalUri.getQuery().toLowerCase(Locale.US) : "";
                 if (path.endsWith(".ts")) mime = "video/mp2t";
                 else if (path.endsWith(".m3u8") || query.contains("s=")) mime = "application/vnd.apple.mpegurl";
                 else mime = "text/html";

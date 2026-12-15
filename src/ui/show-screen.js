@@ -313,7 +313,7 @@ export function createShowScreen(app) {
       if (my !== token || !el.classList.contains('active')) return;
       const ep = resolveResumeTarget().ep;
       if (!ep || inspectMediaStatus(ep).directCount === 0) return;
-      resolvePoseidonUrls(ep, selectedLang).catch(() => {});
+      resolvePoseidonUrls(ep, selectedLang, { skipRepelis: true }).catch(() => {});
     }, isLiteTV ? 1200 : 800);
   }
 

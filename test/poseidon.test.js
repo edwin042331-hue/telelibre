@@ -9,6 +9,7 @@ import { attemptsFor, PROVIDER_ATTEMPT_ORDER } from '../src/player-attempts.js';
 import { normalizeGenres, parseStreamTarget, needsCatalogRefresh, mergeCatalogEntry } from '../scripts/upgrade-poseidon-catalog.mjs';
 import { buildMovieRows } from '../src/vod.js';
 import { state } from '../src/store.js';
+import { recordTrace, recentTrace, clearTrace } from '../src/diag.js';
 
 test('Poseidon: catálogo inicial contiene estrenos válidos y metadatos correctos', () => {
   assert.ok(INITIAL_POSEIDON_MOVIES.length >= 8, 'Debe tener al menos 8 estrenos iniciales');
@@ -2055,6 +2056,58 @@ test('refreshPoseidonUrls: salta directo a RepelisPlus si Poseidon ya está enfr
     assert.equal(poseidonCalls, 0);
     assert.ok(urls[0].includes('SESZ_DIRECT_FAST'));
   } finally {
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('v1.17.3: skipRepelis protege cuota de nupload y recordTrace registra alternancias en vivo', async () => {
+  resetResolverHealth();
+  clearTrace();
+  const oldFetch = globalThis.fetch;
+  let repelisCalls = 0;
+
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('repelisplus.my/ver/')) {
+      repelisCalls++;
+      return { ok: true, status: 200, text: async () => '<script>var jaljz={"type":2,"pos":{"2":{"5":{"0":{"id":"Latino","pos":{"0":{"key":"k_911_rl","name":"nuuuppp"}}}}}}};</script>' };
+    }
+    if (u.includes('watchfun.top') || u.includes('nupload.my') || u.includes('repelisplus.my')) {
+      repelisCalls++;
+      return { ok: true, status: 200, text: async () => '<html><iframe src="https://voe.sx/e/abc"></iframe></html>' };
+    }
+    return { ok: false, status: 502, text: async () => 'Bad Gateway' };
+  };
+
+  try {
+    const ep = {
+      type: 'episode',
+      src: 'poseidon',
+      seriesName: '9-1-1',
+      repelisSlug: '9-1-1',
+      season: 2,
+      number: 5,
+      slug: 'series/75219/9-1-1/seasons/2/episodes/5',
+      servers: { latino: [{ type: 'streamwish', code: 'sw_down', quality: 'HD' }] }
+    };
+    await assert.rejects(resolvePoseidonUrls(ep, 'latino', { skipRepelis: true }));
+    assert.equal(repelisCalls, 0, 'Pre-carga silenciosa no debe consumir cuota de RepelisPlus/nupload');
+    assert.equal(recentTrace().length, 0, 'Pre-carga silenciosa no debe llenar la traza en vivo');
+
+    // Al reproducir de verdad (sin skipRepelis), sí intenta RepelisPlus, detecta voe.sx y lo registra en el log en vivo
+    await assert.rejects(resolvePoseidonUrls(ep, 'latino'));
+    assert.ok(repelisCalls > 0);
+    assert.match(ep._lastError, /voe\.sx/i);
+    const traces = recentTrace();
+    assert.ok(traces.some(t => t.w === '9-1-1 T2:E5' && /RepelisPlus/i.test(t.m)));
+
+    recordTrace('Prueba manual', 'Test');
+    assert.equal(recentTrace()[0].m, 'Prueba manual');
+    clearTrace();
+    assert.equal(recentTrace().length, 0);
+  } finally {
+    clearTrace();
     resetResolverHealth();
     globalThis.fetch = oldFetch;
   }

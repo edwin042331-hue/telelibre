@@ -19,10 +19,13 @@ const CACHE_RE = /^telelibre:(cache:|vod:|pluto:series|epg:|verified)/;
 
 function cacheKeysBySize() {
   const keys = [];
-  for (let i = 0; i < localStorage.length; i++) {
-    const k = localStorage.key(i);
-    if (CACHE_RE.test(k)) keys.push([k, (localStorage.getItem(k) || '').length]);
-  }
+  if (typeof localStorage === 'undefined') return keys;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (CACHE_RE.test(k)) keys.push([k, (localStorage.getItem(k) || '').length]);
+    }
+  } catch (e) { /* almacenamiento no accesible */ }
   return keys.sort((a, b) => b[1] - a[1]).map(x => x[0]);
 }
 

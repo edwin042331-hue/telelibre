@@ -79,7 +79,7 @@ export function createDetailScreen(app) {
     warmTimer = setTimeout(() => {
       if (my !== token || movie !== selected || !el.classList.contains('active') || selectedLang !== targetLang) return;
       if (resolved && resolvedLang === targetLang) return;
-      resolvePoseidonUrls(selected, targetLang).then(urls => {
+      resolvePoseidonUrls(selected, targetLang, { skipRepelis: true }).then(urls => {
         if (my !== token || movie !== selected || selectedLang !== targetLang || !Array.isArray(urls) || !urls.length) return;
         resolved = { urls, subtitles: [], duration: selected.runtime || selected.duration || 7200 };
         resolvedLang = targetLang;

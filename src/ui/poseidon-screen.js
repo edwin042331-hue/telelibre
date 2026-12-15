@@ -653,6 +653,9 @@ export function createPoseidonScreen(app) {
           focus(searchInputVal);
           return true;
         }
+        if (dir === 'left' && !liveGrid.contains(current)) {
+          return true;
+        }
         return false;
       }
       if (dir === 'up' && (rowsEl.contains(current) || !genreBar.contains(current))) {

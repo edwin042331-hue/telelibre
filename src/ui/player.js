@@ -10,7 +10,7 @@ import { refreshPoseidonUrls, isResolvableServer, reportStreamStall } from '../r
 import { attemptsFor, buildHlsConfig, createQualityGovernor, computeSkipPrompt } from '../player-attempts.js';
 import { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch, skipTargetForFrag, findBufferGapTarget, createVideoFreezeWatch } from '../playback-guard.js';
 import { inspectMediaStatus } from '../engine.js';
-import { recordError } from '../diag.js';
+import { recordError, recordTrace } from '../diag.js';
 import { isOnline } from '../net.js';
 
 export { attemptsFor };
@@ -513,6 +513,22 @@ export function createPlayer(app) {
     showOsd(true);
   }
 
+  function streamLabel(u) {
+    if (!u || typeof u !== 'string') return 'desconocido';
+    const m = u.match(/^https?:\/\/([^/:?#]+)/i);
+    const h = m ? m[1].toLowerCase() : 'stream';
+    if (h.indexOf('ibra.lat') >= 0 || h.indexOf('nupload') >= 0 || (item && item._sourceProvider === 'repelisplus')) {
+      return 'RepelisPlus (' + h + ')';
+    }
+    return h;
+  }
+
+  function playItemLabel() {
+    if (!item) return '';
+    const base = item.seriesName || item.name || '';
+    return item.season != null && item.number != null ? (base + ' T' + item.season + ':E' + item.number) : base;
+  }
+
   function switchServer() {
     if (mode !== 'movie' || !item) return;
     markResume();
@@ -526,6 +542,7 @@ export function createPlayer(app) {
     lastRecoveryRefreshAt = 0;
     if (nextOther >= 0) {
       attempt = nextOther;
+      recordTrace('Cambiando a siguiente servidor desde ' + streamLabel(curUrl), playItemLabel());
       app.toast('Probando servidor alternativo…');
       startAttempt();
       return;
@@ -598,6 +615,7 @@ export function createPlayer(app) {
       teardown();
       setState('loading');
       app.toast('Buscando otro servidor para continuar…');
+      recordTrace('Caída en ' + Math.round(resumeAt) + 's → buscando servidor nuevo', playItemLabel());
       refreshPoseidonUrls(failedItem, failedItem._preferredLang).then(urls => {
         if (!open || item !== failedItem || my !== token) return;
         recovering = false;
@@ -735,7 +753,9 @@ export function createPlayer(app) {
           } else sourceDead();
           return;
         }
-        reportStreamStall(a.url);
+        const isRepelisToken403 = code === 403 && a && a.url && (a.url.indexOf('ibra.lat') >= 0 || (item && item._sourceProvider === 'repelisplus'));
+        recordTrace('Error HLS ' + (code || data.details || data.type || 'red') + ' en ' + streamLabel(a.url) + (isRepelisToken403 ? ' (renovando token)' : ''), playItemLabel());
+        if (!isRepelisToken403) reportStreamStall(a.url);
         stripUrlFromAttempts(a.url);
         fail();
       });
@@ -861,6 +881,7 @@ export function createPlayer(app) {
         isOnline(3000).then(ok => {
           if (!ok || my !== token || !open || recovering || el.classList.contains('error')) return;
           lastAutoSwitchAt = Date.now();
+          recordTrace('3 cortes seguidos → cambiando a servidor más rápido', playItemLabel());
           app.toast('Servidor lento: cambiando a uno más rápido…', 3200);
           switchServer();
         });
@@ -1037,6 +1058,7 @@ export function createPlayer(app) {
     if (running && hls && now - lastSeekAt > 1200) {
       if (videoFreezeWatch.push(t, decodedFrameCount(), now)) {
         recordError('Imagen congelada con audio andando: se reinició el decodificador', 'reproductor');
+        recordTrace('Congelación audio/imagen: reiniciando decodificador', playItemLabel());
         reattach();
         return;
       }
@@ -1072,6 +1094,9 @@ export function createPlayer(app) {
   video.addEventListener('playing', () => {
     // El aviso llegó tarde: ya se estaba acumulando video para seguir.
     if (hold && video.paused) return;
+    if (!attemptPlayed && mode === 'movie' && attempts[attempt]) {
+      recordTrace('Reproduciendo con ' + streamLabel(attempts[attempt].url) + (item && item._actualLang ? ' [' + item._actualLang + ']' : ''), playItemLabel());
+    }
     hasPlayed = true;
     attemptPlayed = true;
     // El punto para retomar ya se usó: que hls.js no vuelva a él si tiene que reiniciarse.
