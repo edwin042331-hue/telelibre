@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, hasDirectPoseidonServer, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, refreshPoseidonSeriesSeasons, parsePoseidonHomeMovies, syncPoseidonCatalogItem, matchesSearchQuery } from '../src/poseidon.js';
-import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, resolveRepelisPlus, resolveSingleDescriptor, searchRepelisLive, inspectRepelisTitle, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers, resetResolverHealth, reportStreamStall, extractBalancedJsonObject, decodeNuploadPage, normalizeRepelisSlug } from '../src/resolvers.js';
+import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, resolveRepelisPlus, resolveSingleDescriptor, searchRepelisLive, inspectRepelisTitle, loadRepelisLiveFeed, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers, resetResolverHealth, reportStreamStall, extractBalancedJsonObject, decodeNuploadPage, normalizeRepelisSlug } from '../src/resolvers.js';
 import { inspectMediaStatus, healPoseidonItem } from '../src/engine.js';
 import { itemTags } from '../src/ui/format.js';
 import { attemptsFor, PROVIDER_ATTEMPT_ORDER } from '../src/player-attempts.js';
@@ -1941,6 +1941,56 @@ test('servidores rápidos primero: hedging ágil elige el locker más veloz y ma
       }
     }, 'latino', { hedgeMs: 25, forceRepelis: true });
     assert.equal(urls[0], 'https://cdn-fast.example/vidara.m3u8');
+  } finally {
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('estrenos RepelisPlus: agrega exclusivos a Últimas películas/series, descarta 404/Naruto y respeta Poseidon', async () => {
+  resetResolverHealth();
+  const oldFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async url => {
+    calls++;
+    const u = String(url);
+    if (u === 'https://repelisplus.my/') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => [
+          '<a href="https://repelisplus.my/ver/la-odisea/"><img data-src="https://cnddim.xyz/odisea.jpg"><h4>La Odisea</h4></a>',
+          '<a href="https://repelisplus.my/ver/sin-imagen/"><img data-src="https://imgs.repelisplus.hair/404x.jpg"><h4>Sin Imagen</h4></a>',
+          '<a href="https://repelisplus.my/ver/m3gan-2-0/"><img data-src="https://cnddim.xyz/megan2.jpg"><h4>M3GAN 2.0</h4></a>'
+        ].join('')
+      };
+    }
+    if (u === 'https://repelisplus.my/series/') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => [
+          '<a href="https://repelisplus.my/ver/naruto/"><img data-src="https://cnddim.xyz/naruto.jpg"><h4>Naruto</h4></a>',
+          '<a href="https://repelisplus.my/ver/yellowjackets/"><img data-src="https://cnddim.xyz/yj.jpg"><h4>Yellowjackets</h4></a>'
+        ].join('')
+      };
+    }
+    return { ok: false, status: 404, text: async () => '' };
+  };
+  try {
+    const emptyOff = await loadRepelisLiveFeed([{ name: 'La Odisea' }], 3000, { forceRepelis: false });
+    assert.deepEqual(emptyOff, { latestMovies: [], latestSeries: [] });
+    assert.equal(calls, 0);
+
+    const feed = await loadRepelisLiveFeed([{ name: 'La Odisea' }], 3000);
+    assert.equal(feed.latestMovies.length, 1);
+    assert.equal(feed.latestMovies[0].repelisSlug, 'm3gan-2-0');
+    assert.equal(feed.latestMovies[0].type, 'movie');
+    assert.equal(feed.latestMovies[0].repelisOnly, true);
+    assert.equal(feed.latestSeries.length, 1);
+    assert.equal(feed.latestSeries[0].repelisSlug, 'yellowjackets');
+    assert.equal(feed.latestSeries[0].type, 'series');
+    assert.equal(feed.latestSeries[0].repelisOnly, true);
   } finally {
     resetResolverHealth();
     globalThis.fetch = oldFetch;

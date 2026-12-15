@@ -8,7 +8,7 @@ import { recordPlayback, isDead, learnFrom } from '../smart.js';
 import { nowNext } from '../epg.js';
 import { refreshPoseidonUrls, isResolvableServer, reportStreamStall } from '../resolvers.js';
 import { attemptsFor, buildHlsConfig, createQualityGovernor, computeSkipPrompt } from '../player-attempts.js';
-import { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch, skipTargetForFrag, findBufferGapTarget } from '../playback-guard.js';
+import { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch, skipTargetForFrag, findBufferGapTarget, createVideoFreezeWatch } from '../playback-guard.js';
 import { inspectMediaStatus } from '../engine.js';
 import { recordError } from '../diag.js';
 import { isOnline } from '../net.js';
@@ -122,6 +122,8 @@ export function createPlayer(app) {
   const cutCounter = createCutCounter();
   const jumpGuard = createJumpGuard();
   const syncWatch = createSyncWatch();
+  const videoFreezeWatch = createVideoFreezeWatch();
+  let lastAutoSwitchAt = 0;
   let superviseTimer = null;
   // Tras un corte se acumula video antes de seguir: { goal (s), at, cuts }.
   let hold = null;
@@ -246,9 +248,21 @@ export function createPlayer(app) {
     jumpGuard.allow(lastSeekAt, ms || 4000);
   }
 
+  function decodedFrameCount() {
+    try {
+      if (video.getVideoPlaybackQuality) {
+        const q = video.getVideoPlaybackQuality();
+        if (q && typeof q.totalVideoFrames === 'number') return q.totalVideoFrames;
+      }
+      if (typeof video.webkitDecodedFrameCount === 'number') return video.webkitDecodedFrameCount;
+    } catch (e) {}
+    return -1;
+  }
+
   function seekTo(t) {
     cancelPendingCut();
     hold = null;
+    videoFreezeWatch.pause();
     expectSeek(6000);
     lastSeekTarget = t;
     startAt = 0;
@@ -261,11 +275,15 @@ export function createPlayer(app) {
     const inBuf = ranges.some(r => t >= r.start - 0.15 && t <= r.end);
     if (!inBuf) {
       el.classList.add('loading');
-      if (hls && !hls.loadingEnabled) {
-        try { hls.startLoad(t, true); } catch (e) { /* hls cerrándose */ }
+      // Detener primero la descarga del trozo viejo para que no choque en el decodificador al saltar de zona.
+      if (hls) {
+        try { hls.stopLoad(); } catch (e) { /* hls cerrándose */ }
       }
     }
     try { video.currentTime = t; resumeTarget = t; } catch (e) { /* stream sin seek */ }
+    if (!inBuf && hls) {
+      try { hls.startLoad(t); } catch (e) { /* hls cerrándose */ }
+    }
     if (!el.classList.contains('paused') && video.paused) safePlay();
   }
 
@@ -630,6 +648,7 @@ export function createPlayer(app) {
     fragSkips = 0;
     lastSkippedSn = -1;
     lastFragSkipAt = 0;
+    videoFreezeWatch.reset();
     stale = false;
     if (mode === 'movie') resumeTarget = startAt;
     expectSeek();
@@ -782,6 +801,7 @@ export function createPlayer(app) {
   // punto en que se abrió la película. Al reiniciarse el video queda en pausa, por eso se arranca.
   function reattach() {
     const at = mode === 'movie' ? (resumeTarget || video.currentTime || 0) : 0;
+    videoFreezeWatch.pause();
     expectSeek();
     quietPauseUntil = Date.now() + 400;
     hls.recoverMediaError();
@@ -789,7 +809,7 @@ export function createPlayer(app) {
     safePlay();
   }
 
-  // Pone en hora la imagen y la voz sin perder el punto. Pedido dos veces seguidas, reinicia el decodificador completo.
+  // Pone en hora la imagen y la voz sin perder el punto. Pedido dos veces seguidas (o detectado automático), reinicia el decodificador.
   function resync(manual) {
     if (!hasPlayed || el.classList.contains('error')) return;
     const now = Date.now();
@@ -798,18 +818,19 @@ export function createPlayer(app) {
     if (manual && mode === 'live') {
       // En vivo lo más rápido y seguro es volver a entrar al canal.
       startAttempt();
-    } else if (again && hls) {
+    } else if ((again || !manual) && hls) {
       reattach();
     } else if (again) {
       markResume();
       startAttempt();
     } else seekTo(Math.max(0, (video.currentTime || 0) - (manual ? 0.3 : 0)));
     if (manual) app.toast(again || mode === 'live' ? 'Reiniciando el video para sincronizar la voz…' : 'Voz e imagen sincronizadas · si sigue igual, repítelo', 3200);
-    else recordError('La voz iba desfasada: se sincronizó sola', 'reproductor');
+    else recordError('La voz iba desfasada: se reinició el decodificador', 'reproductor');
   }
 
   function showPaused() {
     pausedAt = Date.now();
+    videoFreezeWatch.pause();
     persist();
     if (app.onPlayerPaused) app.onPlayerPaused();
     el.classList.remove('loading');
@@ -822,12 +843,27 @@ export function createPlayer(app) {
 
   // Un corte de verdad (se acabó lo descargado). Se acumula video antes de seguir: mejor una espera que diez tirones.
   function onCut(now) {
+    videoFreezeWatch.pause();
     const cuts = cutCounter.add(now);
     if (hls && governor.onCut(hls.currentLevel, now)) {
       applyCap();
       if (now - lastNetToastAt > 120000) {
         lastNetToastAt = now;
-        app.toast('Internet lento: bajo un poco la calidad para que no se corte', 3200);
+        app.toast('Ajustando calidad para evitar cortes', 3200);
+      }
+    }
+    if (mode === 'movie' && item && item.src === 'poseidon' && cuts >= 3) {
+      const canLowerQuality = !!(hls && Array.isArray(hls.levels) && hls.levels.length >= 2 && hls.currentLevel > 0);
+      const curUrl = attempts[attempt] && attempts[attempt].url;
+      const hasAlternative = attempts.some((x, i) => i > attempt && x.url !== curUrl) || recoveryCount < 2;
+      if (!canLowerQuality && hasAlternative && now - lastAutoSwitchAt > 90000 && !checkingNet) {
+        const my = token;
+        isOnline(3000).then(ok => {
+          if (!ok || my !== token || !open || recovering || el.classList.contains('error')) return;
+          lastAutoSwitchAt = Date.now();
+          app.toast('Servidor lento: cambiando a uno más rápido…', 3200);
+          switchServer();
+        });
       }
     }
     if (!hls || holeAhead()) return;
@@ -905,7 +941,7 @@ export function createPlayer(app) {
   function paintLoad(ms) {
     if (hold) {
       const pct = Math.max(1, Math.min(99, Math.round(100 * bufferedAhead() / hold.goal)));
-      setLoadInfo('Cargando… ' + pct + ' %' + (hold.cuts > 1 ? '  ·  conexión lenta' : ''));
+      setLoadInfo('Cargando… ' + pct + ' %' + (hold.cuts > 1 ? '  ·  servidor lento' : ''));
     } else if (ms > 12000) setLoadInfo('El servidor tarda en responder, sigue cargando…');
     else setLoadInfo(ms > 5000 ? 'Cargando…' : '');
   }
@@ -997,6 +1033,15 @@ export function createPlayer(app) {
       return;
     }
 
+    // Audio andando pero imagen congelada (fallo típico tras salto en MediaCodec): reiniciar decodificador en vivo.
+    if (running && hls && now - lastSeekAt > 1200) {
+      if (videoFreezeWatch.push(t, decodedFrameCount(), now)) {
+        recordError('Imagen congelada con audio andando: se reinició el decodificador', 'reproductor');
+        reattach();
+        return;
+      }
+    }
+
     // Detenido y sin nada descargado (hay TVs que no avisan el corte), o un adelanto que no termina de cargar.
     if (attemptPlayed && !hold && still > 3000 && !stallWatch.isActive() &&
       (video.seeking || (running && ahead < 0.5 && (hls || video.readyState < 3)))) {
@@ -1050,6 +1095,7 @@ export function createPlayer(app) {
     if (!open || el.classList.contains('error')) return;
     const now = Date.now();
     cancelPendingCut();
+    videoFreezeWatch.pause();
     lastSeekAt = now;
     lastMoveAt = now;
     lastMoveT = video.currentTime || 0;
@@ -1515,6 +1561,8 @@ export function createPlayer(app) {
     cutCounter.reset();
     jumpGuard.reset();
     syncWatch.reset();
+    videoFreezeWatch.reset();
+    lastAutoSwitchAt = 0;
   }
 
   function close() {
@@ -1626,6 +1674,8 @@ export function createPlayer(app) {
       hiddenAt = Date.now();
       hiddenPlaying = !el.classList.contains('paused');
       hold = null;
+      cancelPendingCut();
+      videoFreezeWatch.pause();
       stallWatch.end();
       try { video.pause(); } catch (e) { /* sin video */ }
       if (hls) { try { hls.stopLoad(); } catch (e) { /* cerrándose */ } }

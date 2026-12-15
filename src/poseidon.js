@@ -1,7 +1,7 @@
 // Catálogo y filas para la sección Poseidon (Estrenos de Cine HD y CAM)
 import { getText } from './net.js';
 import { state, continueWatching } from './store.js';
-import { findSlugLive, probePoseidonLanguages, fetchLiveServers, isVidHideHost, deriveQualityFromServers, isResolvableServer, inspectRepelisTitle } from './resolvers.js';
+import { findSlugLive, probePoseidonLanguages, fetchLiveServers, isVidHideHost, deriveQualityFromServers, isResolvableServer, inspectRepelisTitle, loadRepelisLiveFeed } from './resolvers.js';
 
 function smallImage(url, size) {
   if (typeof url !== 'string' || !/^https:\/\/image\.tmdb\.org\/t\/p\/(original|w[0-9]+)\/[A-Za-z0-9._-]+$/.test(url)) return '';
@@ -2084,8 +2084,7 @@ export function loadPoseidonLiveUpdates(force) {
     loadPoseidonBrowsePage('series/tendencias/semana', 1).then(r => r.items).catch(() => []),
     loadPoseidonBrowsePage('series', 1).then(r => r.items).catch(() => [])
   ]).then(([homeMovies, episodes, trendingSeries, browseSeries]) => {
-    liveFeedPending = null;
-    const latestMovies = (homeMovies && homeMovies.latestMovies) || [];
+    const latestMovies = ((homeMovies && homeMovies.latestMovies) || []).slice();
     const trendingMovies = (homeMovies && homeMovies.trendingMovies) || [];
     const premierMovies = (homeMovies && homeMovies.premierMovies) || [];
     const seenSeries = {};
@@ -2096,18 +2095,34 @@ export function loadPoseidonLiveUpdates(force) {
         latestSeries.push(s);
       }
     });
-    if (latestMovies.length || trendingMovies.length || premierMovies.length || latestSeries.length || episodes.length || trendingSeries.length) {
-      liveFeedCache = {
-        latestMovies,
-        trendingMovies,
-        premierMovies,
-        latestSeries: latestSeries.slice(0, 24),
-        episodes,
-        trendingSeries
-      };
-      liveFeedAt = Date.now();
-    }
-    return liveFeedCache || { latestMovies: [], trendingMovies: [], premierMovies: [], latestSeries: [], episodes: [], trendingSeries: [] };
+    const knownPoseidon = getPoseidonMoviesSync()
+      .concat(latestMovies, trendingMovies, premierMovies, latestSeries, trendingSeries || []);
+    return loadRepelisLiveFeed(knownPoseidon, 5500).catch(() => ({ latestMovies: [], latestSeries: [] })).then(repFeed => {
+      liveFeedPending = null;
+      if (repFeed && Array.isArray(repFeed.latestMovies)) {
+        repFeed.latestMovies.forEach(m => { if (m && latestMovies.length < 36) latestMovies.push(m); });
+      }
+      if (repFeed && Array.isArray(repFeed.latestSeries)) {
+        repFeed.latestSeries.forEach(s => {
+          if (s && s.key && !seenSeries[s.key]) {
+            seenSeries[s.key] = true;
+            latestSeries.push(s);
+          }
+        });
+      }
+      if (latestMovies.length || trendingMovies.length || premierMovies.length || latestSeries.length || episodes.length || trendingSeries.length) {
+        liveFeedCache = {
+          latestMovies,
+          trendingMovies,
+          premierMovies,
+          latestSeries: latestSeries.slice(0, 32),
+          episodes,
+          trendingSeries
+        };
+        liveFeedAt = Date.now();
+      }
+      return liveFeedCache || { latestMovies: [], trendingMovies: [], premierMovies: [], latestSeries: [], episodes: [], trendingSeries: [] };
+    });
   }).catch(() => {
     liveFeedPending = null;
     return liveFeedCache || { latestMovies: [], trendingMovies: [], premierMovies: [], latestSeries: [], episodes: [], trendingSeries: [] };

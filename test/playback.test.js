@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const { createQualityGovernor, capLevelForScreen } = await import('../src/player-attempts.js');
-const { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch, skipTargetForFrag, findBufferGapTarget } = await import('../src/playback-guard.js');
+const { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch, skipTargetForFrag, findBufferGapTarget, createVideoFreezeWatch } = await import('../src/playback-guard.js');
 
 const LEVELS = [
   { width: 640, height: 360, bitrate: 450000 },
@@ -151,4 +151,29 @@ test('adelanto: salta huecos cortos PTS tras seek y destraba cuadro sin brincar 
   assert.equal(findBufferGapTarget([{ start: 100, end: 120 }], 105), 105.15);
   assert.equal(findBufferGapTarget([{ start: 605, end: 615 }], 600), null);
   assert.equal(findBufferGapTarget([], 100), null);
+});
+
+test('imagen congelada con audio andando: detecta cuadros quietos y respeta TVs sin métrica ni pausa', () => {
+  const fw = createVideoFreezeWatch();
+  // Si la TV siempre devuelve 0 cuadros, no dispara falsos positivos.
+  assert.equal(fw.push(10, 0, 1000), false);
+  assert.equal(fw.push(15, 0, 6000), false);
+  // Reproducción normal (cuadros avanzando): nunca dispara.
+  assert.equal(fw.push(20, 100, 7000), false);
+  assert.equal(fw.push(22.5, 160, 9500), false);
+  // Audio avanza 2.4 s con totalVideoFrames congelado en 160 -> dispara recuperación.
+  assert.equal(fw.push(24.9, 160, 11900), true);
+  // Throttling de 12 s entre recuperaciones consecutivas.
+  assert.equal(fw.push(27.5, 160, 14500), false);
+  // pause() limpia el ancla al hacer seek/reattach manual.
+  fw.pause();
+  assert.equal(fw.push(120, 160, 26000), false);
+  assert.equal(fw.push(122.4, 160, 28400), true);
+  // Máximo 3 recuperaciones por intento.
+  fw.pause();
+  fw.push(130, 160, 42000);
+  assert.equal(fw.push(132.5, 160, 44500), true);
+  fw.pause();
+  fw.push(140, 160, 60000);
+  assert.equal(fw.push(142.5, 160, 62500), false);
 });

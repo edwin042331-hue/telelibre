@@ -891,6 +891,57 @@ export function searchRepelisLive(query, existingItems, timeoutMs, opts) {
   }).catch(() => []);
 }
 
+function buildExistingTitleSet(existingItems) {
+  const existingNorms = {};
+  (Array.isArray(existingItems) ? existingItems : []).forEach(it => {
+    const raw = it && (it.seriesName || it.name);
+    const full = normTitle(raw);
+    if (full) existingNorms[full] = true;
+    const base = raw ? normTitle(String(raw).split(/[:(]/)[0]) : '';
+    if (base && base.length >= 5) existingNorms[base] = true;
+  });
+  return existingNorms;
+}
+
+/** Obtiene estrenos exclusivos recientes de RepelisPlus (películas y series) que no existen en PoseidonHD. */
+export function loadRepelisLiveFeed(existingItems, timeoutMs, opts) {
+  if (!canUseRepelisPlus(opts)) {
+    return Promise.resolve({ latestMovies: [], latestSeries: [] });
+  }
+  const existingNorms = buildExistingTitleSet(existingItems);
+  const hdrs = { 'User-Agent': REPELIS_UA };
+  const t = timeoutMs || 5500;
+  const seenSlugs = {};
+
+  function filterFeed(html, isSeries, limit) {
+    const cards = parseRepelisSearchCards(html || '');
+    const out = [];
+    for (let i = 0; i < cards.length && out.length < limit; i++) {
+      const c = cards[i];
+      const slugLower = String(c.slug || '').toLowerCase();
+      if (!slugLower || slugLower === 'naruto' || seenSlugs[slugLower]) continue;
+      if (!c.poster || c.poster.indexOf('404x.jpg') >= 0) continue;
+      const fullNorm = normTitle(c.title);
+      const baseNorm = normTitle(String(c.title || '').split(/[:(]/)[0]);
+      if ((fullNorm && existingNorms[fullNorm]) || (baseNorm && baseNorm.length >= 5 && existingNorms[baseNorm])) continue;
+      seenSlugs[slugLower] = true;
+      if (fullNorm) existingNorms[fullNorm] = true;
+      const card = buildRepelisCard(c.slug, c.title, c.poster, c.poster, '');
+      if (isSeries) card.type = 'series';
+      out.push(card);
+    }
+    return out;
+  }
+
+  return Promise.all([
+    requestGetText('https://repelisplus.my/', t, hdrs).catch(() => ''),
+    requestGetText('https://repelisplus.my/series/', t, hdrs).catch(() => '')
+  ]).then(([homeHtml, seriesHtml]) => ({
+    latestMovies: filterFeed(homeHtml, false, 12),
+    latestSeries: filterFeed(seriesHtml, true, 12)
+  })).catch(() => ({ latestMovies: [], latestSeries: [] }));
+}
+
 /** Inspecciona una ficha exclusiva de RepelisPlus y la hidrata con sus idiomas/temporadas reales (sin inventar calidad). */
 export function inspectRepelisTitle(item, timeoutMs, opts) {
   if (!item || !item.repelisSlug || !canUseRepelisPlus(opts)) return Promise.resolve(item);

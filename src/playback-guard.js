@@ -163,3 +163,48 @@ export function findBufferGapTarget(ranges, t) {
   }
   return null;
 }
+
+/**
+ * Detecta el fallo típico de WebView/MediaCodec en Android TV tras un salto: el audio avanza
+ * (`currentTime` sube >= 2.2 s) pero los cuadros de video decodificados (`totalVideoFrames`) siguen congelados.
+ * Solo se activa si la TV reporta cuadros reales (> 0) y se limita a 3 recuperaciones por intento.
+ */
+export function createVideoFreezeWatch() {
+  let seenFrames = false;
+  let anchorT = -1;
+  let anchorFrames = -1;
+  let fixes = 0;
+  let lastFixAt = 0;
+  return {
+    reset() {
+      seenFrames = false;
+      anchorT = -1;
+      anchorFrames = -1;
+      fixes = 0;
+      lastFixAt = 0;
+    },
+    pause() {
+      anchorT = -1;
+      anchorFrames = -1;
+    },
+    push(t, totalFrames, now) {
+      if (!isFinite(t) || !(totalFrames >= 0)) return false;
+      if (totalFrames > 0) seenFrames = true;
+      if (!seenFrames) return false;
+      if (anchorT < 0 || totalFrames !== anchorFrames || t < anchorT || t - anchorT > 10) {
+        anchorT = t;
+        anchorFrames = totalFrames;
+        return false;
+      }
+      if (t - anchorT >= 2.2) {
+        anchorT = t;
+        anchorFrames = totalFrames;
+        if (fixes >= 3 || (lastFixAt && now - lastFixAt < 12000)) return false;
+        fixes++;
+        lastFixAt = now;
+        return true;
+      }
+      return false;
+    }
+  };
+}
