@@ -311,6 +311,8 @@ app.markDirty = function () {
   screens.series.dirty = true;
 };
 
+app.wakeSync = ms => sync.wake(ms == null ? 5000 : ms);
+
 function refreshCurrent() {
   const scr = current();
   if (!scr) return;
@@ -1664,9 +1666,9 @@ function typingScreen() {
 window.__telelibreKey = runAction;
 // OK aparte: Android avisa cuándo se presiona y cuándo se suelta, para que "mantener OK" abra las opciones.
 window.__telelibreOk = (down, repeat) => { if (down) okDown(!!repeat); else okUp(); };
-window.__telelibreHidden = () => { player.onHidden(); sync.syncNow(); };
+window.__telelibreHidden = () => { player.onHidden(); sync.flushOnHide(); };
 window.__telelibreResume = () => {
-  sync.wake(20000);
+  sync.wake(5000);
   if (player.isOpen()) player.onShown();
   if (!started || player.isOpen()) return;
   if (Date.now() - lastLiveSyncAt > 15 * 60 * 1000) {
@@ -1716,10 +1718,10 @@ document.addEventListener('paste', e => {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     player.onHidden();
-    sync.syncNow();
+    sync.flushOnHide();
     return;
   }
-  sync.wake(20000);
+  sync.wake(5000);
   if (player.isOpen()) player.onShown();
   if (!started || player.isOpen()) return;
   if (Date.now() - lastLiveSyncAt > 15 * 60 * 1000) {
@@ -1754,6 +1756,7 @@ function switchProfile(id) {
   publishWatchNext();
   lastShowcase = '';
   publishShowcaseChannel();
+  sync.wake(5000);
   if (firstPick) setTimeout(inviteToSignIn, 2500);
 }
 

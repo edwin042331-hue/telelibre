@@ -247,3 +247,46 @@ test('títulos repelisOnly conservan repelisOnly y repelisSlug entre TVs sin env
   assert.equal(tv2.progress[repEp.key].item.season, 1);
   assert.equal(tv2.progress[repEp.key].item.number, 1);
 });
+
+test('v1.17.5: writeUser limpia beat atrasado y flushOnHide envía cambios sin duplicar', async t => {
+  t.after(sync.stop);
+  const m = movie('beatfix');
+  store.useProfile('p1');
+  store.saveProgress(m, 120, 6000);
+  // Simula reloj adelantado en heartbeat local (at mucho mayor), luego llega progreso nuevo de la nube via writeUser.
+  store.save('u:p1:beat', { k: m.key, t: 120, d: 6000, at: Date.now() + 9000000 });
+  const freshUser = store.readUser('p1');
+  freshUser.progress = { [m.key]: { item: m, t: 1850, d: 6000, lang: 'latino', readyNext: false, at: Date.now() } };
+  store.writeUser('p1', freshUser, ['progress']);
+  assert.equal(store.getProgress(m.key).t, 1850, 'writeUser debe limpiar beat viejo para no pisar progreso de la nube');
+
+  const handle = createHandler(memoryStore(), { invite: '24681357' });
+  const call = async body => (await handle(new Request('https://x/api', { method: 'POST', body: JSON.stringify(body) }), '1.1.1.1')).json();
+  await sync.init({ post: call, playing: () => false, changed() {}, closed() {} });
+  await sync.start(await sync.open('signup', 'hogar911', '839201', '24681357'), true);
+
+  const beacons = [];
+  globalThis.window = {
+    TeleLibreNative: {
+      syncBeacon(url, payload) { beacons.push({ url, payload: JSON.parse(payload) }); }
+    }
+  };
+  try {
+    // Sin cambios nuevos no dispara peticiones innecesarias a Netlify.
+    assert.equal(sync.flushOnHide(), false);
+    assert.equal(beacons.length, 0);
+
+    // Tras avanzar en reproducción, flushOnHide envía de inmediato via TeleLibreNative.syncBeacon.
+    store.saveHeartbeat(m, 1920, 6000);
+    assert.equal(sync.flushOnHide(), true);
+    assert.equal(beacons.length, 1);
+    assert.equal(beacons[0].payload.op, 'sync');
+    assert.equal(beacons[0].payload.set['p1|p|' + m.key].t, 1920);
+
+    // Llamada doble inmediata (__telelibreHidden + visibilitychange) queda deduplicada.
+    assert.equal(sync.flushOnHide(), true);
+    assert.equal(beacons.length, 1);
+  } finally {
+    delete globalThis.window;
+  }
+});

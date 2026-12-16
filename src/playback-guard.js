@@ -38,10 +38,10 @@ export function createStallWatch() {
       if (!since) return 'none';
       if (info.bytes !== lastBytes) { lastBytes = info.bytes; lastMoveAt = now; }
       const idle = now - lastMoveAt;
-      // Al arrancar con respaldo disponible se espera menos; sin respaldo, más (no hay a dónde ir).
+      // Al abrir con respaldo disponible se espera menos; al adelantar en frío se da más margen antes de reiniciar.
       const idleMax = info.starting
         ? (info.canFailover ? 8000 : (info.live ? 18000 : 25000))
-        : (info.live ? 7000 : 10000);
+        : (info.live ? 7000 : (info.seeking ? 18000 : 10000));
       if (idle >= idleMax) {
         if (!info.starting && kicks < 1) { kicks++; lastMoveAt = now; return 'kick'; }
         return 'dead';

@@ -99,6 +99,12 @@ test('parado: mientras lleguen datos se espera; si no llega nada, se reintenta y
   b.begin(1, 0);
   assert.equal(b.check(13000, { bytes: 0, starting: true, canFailover: false }), 'wait');
   assert.equal(b.check(26000, { bytes: 0, starting: true, canFailover: false }), 'dead');
+  // Salto en frío (seeking: true): da 18 s antes de kick para no abortar segmentos largos.
+  const sk = createStallWatch();
+  sk.begin(1000, 0);
+  assert.equal(sk.check(12000, { bytes: 0, seeking: true }), 'wait');
+  assert.equal(sk.check(19500, { bytes: 0, seeking: true }), 'kick');
+  assert.equal(sk.check(38000, { bytes: 0, seeking: true }), 'dead');
 });
 
 test('saltos: la película no se adelanta sola, pero los adelantos del usuario se respetan', () => {

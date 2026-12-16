@@ -169,6 +169,9 @@ export function createPlayer(app) {
   let fragSkips = 0;
   let lastSkippedSn = -1;
   let lastFragSkipAt = 0;
+  let softStallRetry = 0;
+  let seekLockFrags = 0;
+  let seekLevelCap = -1;
   // Momento en que empezó a verse el contenido actual (para aprender gustos por tiempo visto).
   let watchedSince = 0;
 
@@ -277,6 +280,13 @@ export function createPlayer(app) {
       el.classList.add('loading');
       // Detener primero la descarga del trozo viejo para que no choque en el decodificador al saltar de zona.
       if (hls) {
+        if (Array.isArray(hls.levels) && hls.levels.length > 1 && fragsLoaded < 4) {
+          const curLv = hls.currentLevel >= 0 ? hls.currentLevel : Math.min(1, hls.levels.length - 1);
+          seekLevelCap = (hls.levels.length >= 3 && fragsLoaded < 2) ? Math.min(curLv, hls.levels.length - 2) : curLv;
+          seekLockFrags = 2;
+          applyCap();
+          recordTrace('Salto en frío a ' + Math.round(t) + 's (estabilizando calidad)', playItemLabel());
+        }
         try { hls.stopLoad(); } catch (e) { /* hls cerrándose */ }
       }
     }
@@ -289,7 +299,10 @@ export function createPlayer(app) {
 
   // El techo de calidad se aplica a lo que falta por descargar; lo que ya está en el búfer no se toca.
   function applyCap() {
-    if (hls && hls.autoLevelCapping !== governor.cap()) hls.autoLevelCapping = governor.cap();
+    const govCap = governor.cap();
+    let eff = govCap;
+    if (seekLevelCap >= 0 && (eff < 0 || seekLevelCap < eff)) eff = seekLevelCap;
+    if (hls && hls.autoLevelCapping !== eff) hls.autoLevelCapping = eff;
   }
 
   function applyQualityModeToHls(hlsInst) {
@@ -476,6 +489,8 @@ export function createPlayer(app) {
     clearTimers();
     rememberBandwidth();
     loadingFrags = {};
+    seekLockFrags = 0;
+    seekLevelCap = -1;
     if (hls) { try { hls.destroy(); } catch (e) { /* ya destruido */ } hls = null; }
     quietPauseUntil = Date.now() + 400;
     try { video.pause(); } catch (e) { /* sin video */ }
@@ -489,7 +504,11 @@ export function createPlayer(app) {
     teardown();
     setState('error');
     const isEp = mode === 'movie' && item && item.type === 'episode';
-    if (mode === 'movie' && item && item.src === 'poseidon') {
+    if (mode === 'movie' && hasPlayed) {
+      errorBox.textContent = isEp
+        ? 'La conexión o el servidor se detuvo mientras veías el episodio. Pulsa OK para continuar donde ibas.'
+        : 'La conexión o el servidor se detuvo durante la reproducción. Pulsa OK para continuar donde ibas.';
+    } else if (mode === 'movie' && item && item.src === 'poseidon') {
       const diag = inspectMediaStatus(item);
       if (diag.totalCount > 0 && diag.directCount === 0) {
         errorBox.textContent = (isEp ? 'No se pudo reproducir este episodio: ' : 'No se pudo reproducir esta película: ') + diag.reason;
@@ -669,6 +688,8 @@ export function createPlayer(app) {
     fragSkips = 0;
     lastSkippedSn = -1;
     lastFragSkipAt = 0;
+    seekLockFrags = 0;
+    seekLevelCap = -1;
     videoFreezeWatch.reset();
     stale = false;
     if (mode === 'movie') resumeTarget = startAt;
@@ -800,6 +821,13 @@ export function createPlayer(app) {
         flowCount++;
         fragsLoaded++;
         netRetries = 0;
+        if (seekLockFrags > 0) {
+          seekLockFrags--;
+          if (seekLockFrags === 0 && seekLevelCap >= 0) {
+            seekLevelCap = -1;
+            applyCap();
+          }
+        }
       });
     }, () => fail());
   }
@@ -932,11 +960,23 @@ export function createPlayer(app) {
       // Mientras se preguntaba volvió a llegar video: no hacía falta nada.
       if (attemptPlayed && dataSignal() !== before) return;
       const url = attempts[attempt] && attempts[attempt].url;
+      if (mode === 'movie' && attemptPlayed) {
+        const hasOtherSrv = attempts.some((x, i) => i > attempt && x.url !== url);
+        if (!hasOtherSrv && softStallRetry < 1) {
+          softStallRetry++;
+          markResume();
+          recordTrace('↻ Bache lento en ' + streamLabel(url) + ': reconectando en ' + Math.round(startAt) + 's', playItemLabel());
+          app.toast('Conexión lenta: reconectando donde ibas…', 3200);
+          startAttempt();
+          return;
+        }
+      }
+      const isRepelisUrl = !!(url && (url.indexOf('ibra.lat') >= 0 || url.indexOf('nupload') >= 0 || (item && item._sourceProvider === 'repelisplus')));
       if (mode === 'movie') {
         recordTrace('✗ Servidor sin datos (internet OK) → cambiando desde ' + streamLabel(url), playItemLabel());
       }
       if (url) {
-        reportStreamStall(url);
+        if (!isRepelisUrl) reportStreamStall(url);
         stripUrlFromAttempts(url);
       }
       fail();
@@ -1031,6 +1071,7 @@ export function createPlayer(app) {
     const ahead = bufferedAhead();
     const still = now - lastMoveAt;
     const running = attemptPlayed && !hold && !video.paused && !video.seeking;
+    if (running && softStallRetry > 0 && now - lastSeekAt > 30000 && ahead > 6 && still < 1000) softStallRetry = 0;
 
     // Colchón listo (o ya no llega más): seguir viendo.
     if (hold && (ahead >= hold.goal || (ahead > 1 && now - hold.at > 40000) || (ahead < 0.5 && holeAhead()))) { releaseHold(); return; }
@@ -1083,7 +1124,7 @@ export function createPlayer(app) {
 
     if (!attemptPlayed || hold || stallWatch.isActive()) {
       stallWatch.begin(now, dataSignal());
-      const verdict = stallWatch.check(now, { bytes: dataSignal(), live: mode === 'live', starting: !attemptPlayed, canFailover: attempt + 1 < attempts.length });
+      const verdict = stallWatch.check(now, { bytes: dataSignal(), live: mode === 'live', starting: !attemptPlayed, seeking: !!(video.seeking || (now - lastSeekAt < 15000)), canFailover: attempt + 1 < attempts.length });
       if (verdict === 'dead') {
         if (hold && ahead > 1) releaseHold(); else sourceDead();
         return;
@@ -1145,8 +1186,9 @@ export function createPlayer(app) {
     if (!attemptPlayed || hold || recovering || video.paused || video.seeking || seekTarget != null) return;
     const now = Date.now();
     stallWatch.begin(now, dataSignal());
+    const seekGrace = fragsLoaded < 4 ? 10000 : 6000;
     // Justo después de adelantar o retomar siempre carga un momento: eso no es un corte. Y con video ya descargado, tampoco.
-    if (now - lastSeekAt < 6000 || bufferedAhead() > 1) return;
+    if (now - lastSeekAt < seekGrace || bufferedAhead() > 1) return;
     // Pequeños tropiezos entre segmentos (< 1.2 s) se resuelven solos sin pausar ni reiniciar búfer.
     if (!cutTimer) {
       const my = token;
@@ -1154,7 +1196,8 @@ export function createPlayer(app) {
         cutTimer = null;
         const tNow = Date.now();
         if (my !== token || !open || !attemptPlayed || hold || recovering || video.paused || video.seeking || seekTarget != null) return;
-        if (tNow - lastSeekAt < 6000 || bufferedAhead() > 1) return;
+        const cutGrace = fragsLoaded < 4 ? 10000 : 6000;
+        if (tNow - lastSeekAt < cutGrace || bufferedAhead() > 1) return;
         onCut(tNow);
         stallWatch.begin(tNow, dataSignal());
       }, 1200);
@@ -1359,7 +1402,7 @@ export function createPlayer(app) {
     el.classList.add('seeking');
     showOsd();
     clearTimeout(seekTimer);
-    seekTimer = setTimeout(commitSeek, 420);
+    seekTimer = setTimeout(commitSeek, 650);
   }
 
   setInterval(() => {
@@ -1611,6 +1654,7 @@ export function createPlayer(app) {
     syncWatch.reset();
     videoFreezeWatch.reset();
     lastAutoSwitchAt = 0;
+    softStallRetry = 0;
   }
 
   function close() {
@@ -1893,6 +1937,11 @@ export function createPlayer(app) {
         lastRecoveryRefreshAt = 0;
         renewals = 0;
         liveRounds = 0;
+        softStallRetry = 0;
+        markResume();
+        if (!attempts.length && item && Array.isArray(item._urls) && item._urls.length) {
+          attempts = buildAttempts(item._urls);
+        }
         attempt = 0;
         if (attempts.length) startAttempt(); else fail();
         return;

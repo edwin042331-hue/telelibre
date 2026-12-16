@@ -9,7 +9,7 @@ import { pack, hashes, diff, merge, changes, patchUser, twinProfiles } from './s
 export const SYNC_URL = 'https://telelibre-cuentas.netlify.app/api';
 
 const AFTER_CHANGE = 4000;
-const WHILE_PLAYING = 3 * 60 * 1000;
+const WHILE_PLAYING = 2 * 60 * 1000;
 const POLL = 10 * 60 * 1000;
 
 const ERRORS = {
@@ -36,6 +36,7 @@ let poll = null;
 let failures = 0;
 let lastTry = 0;
 let applying = false;
+let lastBeaconAt = 0;
 
 export function available() {
   return !!SYNC_URL;
@@ -81,6 +82,30 @@ export function soon(ms) {
 // El usuario volvió a la TV: ver si hay novedades, si hace rato que no se pregunta.
 export function wake(quietMs) {
   if (link && Date.now() - lastTry > quietMs) soon(0);
+}
+
+// Envía al instante los cambios pendientes al apagar o pasar la app a segundo plano, sin esperar al timer ni perder la petición.
+export function flushOnHide() {
+  if (!link || !SYNC_URL) return false;
+  const now = Date.now();
+  if (now - lastBeaconAt < 3000) return true;
+  const before = here();
+  const d = diff(base, before.map, before.lost);
+  if (d.empty) return false;
+  lastBeaconAt = now;
+  const payload = JSON.stringify({ op: 'sync', user: link.user, token: link.token, rev: d.recover ? -1 : link.rev, set: d.set, del: d.del });
+  try {
+    if (typeof window !== 'undefined' && window.TeleLibreNative && typeof window.TeleLibreNative.syncBeacon === 'function') {
+      window.TeleLibreNative.syncBeacon(SYNC_URL, payload);
+      return true;
+    }
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      navigator.sendBeacon(SYNC_URL, payload);
+      return true;
+    }
+  } catch (e) { /* respaldo por fetch/xhr abajo */ }
+  syncNow();
+  return true;
 }
 
 export function syncNow() {

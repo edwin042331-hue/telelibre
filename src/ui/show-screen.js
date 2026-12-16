@@ -532,6 +532,7 @@ export function createShowScreen(app) {
       clear(episodesEl);
       updateEpEngineNote(null);
       screen.lastFocus = null;
+      if (app.wakeSync) app.wakeSync(8000);
       load();
     },
     // Al volver del reproductor: progreso, ✓ y "Continuar" al día, sin perder la temporada ni el foco del botón superior.

@@ -432,8 +432,11 @@ public class MainActivity extends Activity {
         activityResumed = false;
         // Guardar el punto de la película antes de que Android congele la app (TV apagada o cambio de app).
         if (web != null) {
-            web.evaluateJavascript("window.__telelibreHidden && window.__telelibreHidden()", null);
-            web.onPause();
+            final WebView w = web;
+            w.evaluateJavascript("window.__telelibreHidden && window.__telelibreHidden()", null);
+            w.postDelayed(() -> {
+                if (!activityResumed && w == web) w.onPause();
+            }, 200);
         }
         super.onPause();
     }
@@ -709,6 +712,35 @@ public class MainActivity extends Activity {
             }
             if (clean.matches("^172\\.(1[6-9]|2\\d|3[0-1])\\..*")) return;
             repelisCdnHosts.add(clean);
+        }
+
+        @JavascriptInterface
+        public void syncBeacon(final String url, final String jsonBody) {
+            if (url == null || !url.startsWith("https://telelibre-cuentas.netlify.app/")) return;
+            if (jsonBody == null || jsonBody.isEmpty() || jsonBody.length() > 200000) return;
+            new Thread(() -> {
+                HttpURLConnection conn = null;
+                try {
+                    byte[] payload = jsonBody.getBytes("UTF-8");
+                    conn = (HttpURLConnection) new URL(url).openConnection();
+                    conn.setConnectTimeout(6000);
+                    conn.setReadTimeout(8000);
+                    conn.setRequestMethod("POST");
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "text/plain; charset=UTF-8");
+                    conn.setFixedLengthStreamingMode(payload.length);
+                    try (OutputStream out = conn.getOutputStream()) {
+                        out.write(payload);
+                    }
+                    conn.getResponseCode();
+                } catch (Exception e) {
+                    Log.w(TAG, "syncBeacon falló: " + e);
+                } finally {
+                    if (conn != null) {
+                        try { conn.disconnect(); } catch (Exception ignored) {}
+                    }
+                }
+            }).start();
         }
     }
 

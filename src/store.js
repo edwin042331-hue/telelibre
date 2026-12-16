@@ -247,6 +247,7 @@ export function readUser(id) {
 // names: cuáles cambiaron.
 export function writeUser(id, u, names) {
   names.forEach(name => save('u:' + id + ':' + name, u[name]));
+  if (names.indexOf('progress') >= 0) remove('u:' + id + ':beat');
   if (id === profiles.active) loadUserState();
 }
 
