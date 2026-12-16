@@ -342,8 +342,8 @@ export function saveProgress(item, t, d) {
         }
       });
     }
-    const lang = (item && (item._actualLang || item._preferredLang)) || '';
-    state.progress[item.key] = { item: snapshot(item), t: Math.floor(t), d: Math.floor(d), lang: lang, readyNext: false, at: stamp(state.progress[item.key]) };
+    const lang = (item && (item._preferredLang || item._actualLang)) || '';
+    state.progress[item.key] = { item: snapshot(item), t: Math.floor(t), d: Math.floor(d), lang: lang, explicitLang: !!(item && item._explicitLang), readyNext: false, at: stamp(state.progress[item.key]) };
   }
   const keys = Object.keys(state.progress).sort((a, b) => state.progress[b].at - state.progress[a].at);
   keys.slice(MAX_PROGRESS).forEach(k => { delete state.progress[k]; });
@@ -381,12 +381,13 @@ export function advanceSeriesProgress(watchedEp, nextEp) {
     }
   }
   if (nextEp && nextEp.type === 'episode' && !isWatched(nextEp.key)) {
-    const lang = (watchedEp && (watchedEp._actualLang || watchedEp._preferredLang)) || '';
+    const lang = (watchedEp && (watchedEp._preferredLang || watchedEp._actualLang)) || '';
     state.progress[nextEp.key] = {
       item: snapshot(nextEp),
       t: 0,
       d: nextEp.runtime || 2700,
       lang: lang,
+      explicitLang: !!(watchedEp && watchedEp._explicitLang),
       readyNext: true,
       at: stamp(state.progress[nextEp.key])
     };

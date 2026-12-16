@@ -172,6 +172,8 @@ export function createPlayer(app) {
   let softStallRetry = 0;
   let seekLockFrags = 0;
   let seekLevelCap = -1;
+  let errorLevelCap = -1;
+  let lastLevelDropAt = 0;
   // Momento en que empezó a verse el contenido actual (para aprender gustos por tiempo visto).
   let watchedSince = 0;
 
@@ -299,9 +301,9 @@ export function createPlayer(app) {
 
   // El techo de calidad se aplica a lo que falta por descargar; lo que ya está en el búfer no se toca.
   function applyCap() {
-    const govCap = governor.cap();
-    let eff = govCap;
+    let eff = governor.cap();
     if (seekLevelCap >= 0 && (eff < 0 || seekLevelCap < eff)) eff = seekLevelCap;
+    if (errorLevelCap >= 0 && (eff < 0 || errorLevelCap < eff)) eff = errorLevelCap;
     if (hls && hls.autoLevelCapping !== eff) hls.autoLevelCapping = eff;
   }
 
@@ -491,6 +493,8 @@ export function createPlayer(app) {
     loadingFrags = {};
     seekLockFrags = 0;
     seekLevelCap = -1;
+    errorLevelCap = -1;
+    lastLevelDropAt = 0;
     if (hls) { try { hls.destroy(); } catch (e) { /* ya destruido */ } hls = null; }
     quietPauseUntil = Date.now() + 400;
     try { video.pause(); } catch (e) { /* sin video */ }
@@ -690,6 +694,8 @@ export function createPlayer(app) {
     lastFragSkipAt = 0;
     seekLockFrags = 0;
     seekLevelCap = -1;
+    errorLevelCap = -1;
+    lastLevelDropAt = 0;
     videoFreezeWatch.reset();
     stale = false;
     if (mode === 'movie') resumeTarget = startAt;
@@ -727,8 +733,31 @@ export function createPlayer(app) {
       });
       hls = new Hls(hlsConfig);
       hls.on(Hls.Events.ERROR, (evt, data) => {
-        if (my !== token || !data.fatal) return;
+        if (my !== token) return;
         const code = data.response && data.response.code;
+        if (mode === 'movie' && data.frag && code === 404 &&
+          data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR &&
+          Array.isArray(hls.levels) && hls.levels.length > 1) {
+          const curLv = (typeof data.frag.level === 'number' && data.frag.level >= 0)
+            ? data.frag.level
+            : (hls.currentLevel >= 0 ? hls.currentLevel : hls.loadLevel);
+          if (curLv > 0 && curLv < hls.levels.length && Date.now() - lastLevelDropAt > 1500) {
+            lastLevelDropAt = Date.now();
+            const lowerLv = curLv - 1;
+            errorLevelCap = errorLevelCap >= 0 ? Math.min(errorLevelCap, lowerLv) : lowerLv;
+            applyCap();
+            hls.nextLoadLevel = lowerLv;
+            hls.currentLevel = lowerLv;
+            const resumeFrom = Math.max(video.currentTime || 0, isFinite(data.frag.start) ? data.frag.start : 0);
+            expectSeek();
+            hls.stopLoad();
+            hls.startLoad(resumeFrom);
+            recordTrace('↻ Segmento 404 en nivel ' + curLv + ' → bajando a nivel ' + lowerLv, playItemLabel());
+            safePlay();
+            return;
+          }
+        }
+        if (!data.fatal) return;
         if (mode === 'movie' && data.frag &&
           (data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR || data.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT || data.details === Hls.ErrorDetails.FRAG_PARSING_ERROR) &&
           ((code === 404 && attemptPlayed) || !code || data.details === Hls.ErrorDetails.FRAG_PARSING_ERROR) &&
@@ -1854,6 +1883,7 @@ export function createPlayer(app) {
           icon: 'globe',
           action: () => {
             const curTime = video.currentTime || 0;
+            item._explicitLang = true;
             app.toast('Cambiando a audio ' + nextLangDisplay + '…');
             if (item.type === 'episode' && item._epList && item._epIndex >= 0) {
               app.playEpisode(item, item._epList, item._epIndex, curTime, nextLangName);

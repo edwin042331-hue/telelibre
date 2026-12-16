@@ -1225,12 +1225,10 @@ function selectBestPackedUrls(unpacked, mirrorOrigin) {
     if (isProxyStreamUrl(cands.fallback)) {
       return probeProxyStreamHealth(cands.fallback, 3200).then(ok => {
         if (!ok) return [];
-        altStreamMap[cands.fallback] = cands.primary;
-        return [cands.fallback, cands.primary];
+        return [cands.fallback];
       });
     }
-    altStreamMap[cands.fallback] = cands.primary;
-    return Promise.resolve([cands.fallback, cands.primary]);
+    return Promise.resolve([cands.fallback]);
   }
 
   if (cands.fallback && isHostCooled(cands.primary)) {
@@ -2110,11 +2108,6 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
           if (needOtherProvider && primaryProv && providerOf(c) === primaryProv) return false;
           return true;
         });
-        if (!needOtherProvider && (normLang === 'latino' || normLang === 'castellano')) {
-          const otherSpanish = normLang === 'latino' ? 'castellano' : 'latino';
-          const spList = collectLangBucket(sMap, otherSpanish).filter(c => isResolvableServer(c) && !isProviderCooled(c) && sameTierOrOk(c));
-          if (spList.length > 0) altCandidates.push(spList[0]);
-        }
         if (!canUsePartner && !altCandidates.length) return out;
 
         let altP = canUsePartner
@@ -2342,10 +2335,11 @@ export function refreshPoseidonUrls(item, preferredLang, opts) {
         if (canTryRepelis && urls[0] && (isHostCooled(urls[0]) || (prevHostWasCooled && hostOf(urls[0]) === hostOf(prevFailedUrl)))) {
           return resolveRepelisPlus(item, {
             lang: preferredLang || 'latino',
+            strictLangOnly: true,
             bypassCache: true,
             timeoutMs: 7500,
             forceRepelis: opts && opts.forceRepelis
-          }).then(repUrl => [repUrl]);
+          }).then(repUrl => [repUrl]).catch(() => urls);
         }
         item.servers = fresh;
         if (box._actualLang) item._actualLang = box._actualLang;
@@ -2358,15 +2352,27 @@ export function refreshPoseidonUrls(item, preferredLang, opts) {
     });
   };
 
-  // Si Poseidon ya se agotó/enfrió en todos sus nodos conocidos, ir directo a RepelisPlus sin perder tiempo re-raspando.
-  if (canTryRepelis && (prevHostWasCooled || item._poseidonRefreshTried) && !hasUncooledPoseidon()) {
-    recordTrace('↻ Poseidon enfriado → directo a RepelisPlus', traceLabel);
+  const tryRepelisStrictFirst = targetLang => {
+    const reqLang = targetLang || 'latino';
     return resolveRepelisPlus(item, {
-      lang: preferredLang || 'latino',
+      lang: reqLang,
+      strictLangOnly: true,
       bypassCache: true,
       timeoutMs: 7500,
       forceRepelis: opts && opts.forceRepelis
-    }).then(url => [url]).catch(err => {
+    }).then(url => [url]).catch(() => resolveRepelisPlus(item, {
+      lang: reqLang,
+      strictLangOnly: false,
+      bypassCache: true,
+      timeoutMs: 7500,
+      forceRepelis: opts && opts.forceRepelis
+    }).then(url => [url]));
+  };
+
+  // Si Poseidon ya se agotó/enfrió en todos sus nodos conocidos, ir directo a RepelisPlus sin perder tiempo re-raspando.
+  if (canTryRepelis && (prevHostWasCooled || item._poseidonRefreshTried) && !hasUncooledPoseidon()) {
+    recordTrace('↻ Poseidon enfriado → directo a RepelisPlus', traceLabel);
+    return tryRepelisStrictFirst(preferredLang || 'latino').catch(err => {
       if (item._poseidonRefreshTried) throw err;
       return tryPoseidonLiveRefresh();
     });
@@ -2374,11 +2380,6 @@ export function refreshPoseidonUrls(item, preferredLang, opts) {
 
   return tryPoseidonLiveRefresh().catch(err => {
     if (!canTryRepelis) throw err;
-    return resolveRepelisPlus(item, {
-      lang: preferredLang || 'latino',
-      bypassCache: true,
-      timeoutMs: 7500,
-      forceRepelis: opts && opts.forceRepelis
-    }).then(url => [url]);
+    return tryRepelisStrictFirst(preferredLang || 'latino');
   });
 }

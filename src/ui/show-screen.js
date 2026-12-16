@@ -40,6 +40,7 @@ export function createShowScreen(app) {
   let resumeKey = null;
   let autoplay = false;
   let selectedLang = 'latino';
+  let userPickedLang = false;
   let seasonTimer = null;
   let epProbeTimer = null;
   let warmEpTimer = null;
@@ -158,6 +159,7 @@ export function createShowScreen(app) {
       resumeAt = 0;
     }
     if (series && series.src === 'poseidon') {
+      if (ep) ep._explicitLang = userPickedLang;
       const failOpt = { onResolveFail: () => handleEpisodeResolveFail(ep, list) };
       const st = inspectMediaStatus(ep);
       if (st.totalCount > 0 && st.directCount === 0 && !canUseRepelisPlus()) {
@@ -264,6 +266,7 @@ export function createShowScreen(app) {
       }
       if (availLangs.length > 1) {
         actions.appendChild(button('globe', formatLangLabel(selectedLang), () => {
+          userPickedLang = true;
           const nextIdx = (availLangs.indexOf(selectedLang) + 1) % availLangs.length;
           selectedLang = availLangs[nextIdx];
           app.toast(formatLangLabel(selectedLang));
@@ -471,7 +474,11 @@ export function createShowScreen(app) {
       const last = lastEpisodeOf(series.key);
       if (series.src === 'poseidon' && last && last.lang) {
         const l = String(last.lang).toLowerCase();
-        selectedLang = l === 'spanish' ? 'castellano' : (l === 'english' ? 'subtitulado' : l);
+        const mapped = l === 'spanish' ? 'castellano' : (l === 'english' ? 'subtitulado' : l);
+        if (last.explicitLang || mapped === 'latino') {
+          selectedLang = mapped;
+          if (last.explicitLang) userPickedLang = true;
+        }
       }
       const resumeInfo = resolveResumeTarget();
       const requested = resumeKey ? findEpisodeMatch({ key: resumeKey }) : null;
@@ -519,6 +526,7 @@ export function createShowScreen(app) {
       resumeKey = params.resumeKey || null;
       autoplay = !!params.autoplay;
       selectedLang = 'latino';
+      userPickedLang = false;
       seasonLastEp = {};
       seasons = [];
       bg.load(series.art || series.poster);

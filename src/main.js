@@ -518,7 +518,7 @@ app.playEpisode = function (ep, list, index, startAt, preferredLang, opts) {
       if (preferredLang) ep._preferredLang = preferredLang;
       else if (!ep._preferredLang) ep._preferredLang = 'latino';
       notifyAudioFallback(ep, ep._preferredLang);
-      const nextLangPref = preferredLang || ep._actualLang || ep._preferredLang || 'latino';
+      const nextLangPref = preferredLang || ep._preferredLang || 'latino';
       player.playMovie(ep, { urls: urls, subtitles: [], duration: ep.runtime || 2700 }, startAt || 0, {
         next: next ? () => app.playEpisode(next, list, index + 1, 0, nextLangPref) : null,
         nextLabel: next ? ('T' + next.season + ':E' + next.number + '  ·  ' + next.title) : '',

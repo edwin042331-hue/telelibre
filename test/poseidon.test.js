@@ -9,6 +9,7 @@ import { attemptsFor, PROVIDER_ATTEMPT_ORDER } from '../src/player-attempts.js';
 import { normalizeGenres, parseStreamTarget, needsCatalogRefresh, mergeCatalogEntry } from '../scripts/upgrade-poseidon-catalog.mjs';
 import { buildMovieRows } from '../src/vod.js';
 import { state } from '../src/store.js';
+import * as store from '../src/store.js';
 import { recordTrace, recentTrace, clearTrace } from '../src/diag.js';
 
 test('Poseidon: catálogo inicial contiene estrenos válidos y metadatos correctos', () => {
@@ -2189,6 +2190,82 @@ test('v1.17.4: proxy /stream/ con segmentos 404 se descarta hacia RepelisPlus si
     backupDeadNow = true;
     await resolveStreamWish('sw_cooled_cache');
     assert.equal(swCooledFetches, 2, 'Debe ignorar caché enfriada y volver a consultar el locker');
+  } finally {
+    clearTrace();
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('v1.17.6: latino nunca se reemplaza con castellano ni arrastra URL hls2 muerta ni contagia preferencia', async () => {
+  resetResolverHealth();
+  clearTrace();
+  const oldFetch = globalThis.fetch;
+  const deadLatHls2 = 'https://dead-acek.example/hls2/e4/master.m3u8';
+  const healthyLatProxy = '/stream/lat_ok/master.m3u8';
+  const directEspHls2 = 'https://esp-direct.example/hls2/e4/master.m3u8';
+  const pack = (k1, v1, k2, v2) => {
+    const o = k2 ? '{"0":"1","2":"3"}' : '{"0":"1"}';
+    const d = k2 ? [k1, v1, k2, v2] : [k1, v1];
+    return "eval(function(p,a,c,k,e,d){return p;}('" + o + "'," + d.length + "," + d.length + ",'" + d.join('|') + "'.split('|')))";
+  };
+
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('/v/vh_lat_proxy')) return { ok: true, status: 200, text: async () => pack('hls2', deadLatHls2, 'hls4', healthyLatProxy) };
+    if (u.includes('cdnwish.com/e/sw_esp_direct')) return { ok: true, status: 200, text: async () => pack('hls2', directEspHls2) };
+    if (u === deadLatHls2) return { ok: false, status: 502, text: async () => 'Bad Gateway' };
+    if (u === 'https://vidhidepre.com/stream/lat_ok/master.m3u8') return { ok: true, status: 200, text: async () => '#EXTM3U\nseg0.ts' };
+    if (u === 'https://vidhidepre.com/stream/lat_ok/seg0.ts') return { ok: true, status: 206, text: async () => '' };
+    if (u === directEspHls2) return { ok: true, status: 200, text: async () => '#EXTM3U\nindex.m3u8' };
+    throw new Error('Unexpected fetch: ' + u);
+  };
+
+  try {
+    const item = {
+      key: 'poseidon:ep:t3e4',
+      type: 'episode',
+      src: 'poseidon',
+      seriesKey: 'poseidon:serie:75219',
+      seriesName: '9-1-1',
+      season: 3,
+      number: 4,
+      servers: {
+        latino: [{ type: 'vidhide', code: 'vh_lat_proxy', quality: 'HD' }],
+        castellano: [{ type: 'streamwish', code: 'sw_esp_direct', quality: 'HD' }]
+      }
+    };
+    const urls = await resolvePoseidonUrls(item, 'latino');
+    assert.equal(item._actualLang, 'latino');
+    assert.equal(urls[0], 'https://vidhidepre.com/stream/lat_ok/master.m3u8', 'No debe promover castellano por encima del proxy latino');
+    assert.equal(urls.length, 1, 'No debe meter la URL hls2 muerta ni castellano como respaldo de latino');
+
+    // Guardar progreso tras caer un episodio puntual a castellano conserva _preferredLang ('latino')
+    const fallbackEp = {
+      type: 'episode',
+      key: 'poseidon:ep:t3e5',
+      seriesKey: 'poseidon:serie:75219',
+      seriesName: '9-1-1',
+      season: 3,
+      number: 5,
+      title: 'E5',
+      _preferredLang: 'latino',
+      _actualLang: 'castellano'
+    };
+    const nextEp = {
+      type: 'episode',
+      key: 'poseidon:ep:t3e6',
+      seriesKey: 'poseidon:serie:75219',
+      seriesName: '9-1-1',
+      season: 3,
+      number: 6,
+      title: 'E6'
+    };
+    store.saveProgress(fallbackEp, 300, 2700);
+    assert.equal(store.getProgress(fallbackEp.key).lang, 'latino');
+    assert.equal(store.getProgress(fallbackEp.key).explicitLang, false);
+    store.advanceSeriesProgress(fallbackEp, nextEp);
+    assert.equal(store.getProgress(nextEp.key).lang, 'latino');
   } finally {
     clearTrace();
     resetResolverHealth();
