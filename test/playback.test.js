@@ -157,6 +157,9 @@ test('adelanto: salta huecos cortos PTS tras seek y destraba cuadro sin brincar 
   assert.equal(findBufferGapTarget([{ start: 100, end: 120 }], 105), 105.15);
   assert.equal(findBufferGapTarget([{ start: 605, end: 615 }], 600), null);
   assert.equal(findBufferGapTarget([], 100), null);
+  // Con maxGapSec explícito puentea huecos de 20s tras saltar fragmentos 404 por delante, manteniendo 2.0s por defecto
+  assert.equal(findBufferGapTarget([{ start: 50.0, end: 80.0 }], 30.0), null);
+  assert.equal(findBufferGapTarget([{ start: 50.0, end: 80.0 }], 30.0, 30), 50.05);
 });
 
 test('imagen congelada con audio andando: detecta cuadros quietos y respeta TVs sin métrica ni pausa', () => {

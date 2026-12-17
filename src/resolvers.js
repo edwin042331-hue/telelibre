@@ -72,7 +72,7 @@ function providerOf(c) {
     : (typeof c === 'string' ? c.toLowerCase() : '');
   if (isVidHideHost(t) || t.indexOf('vidhide:') === 0) return 'vidhide';
   if (t.indexOf('vidara') >= 0) return 'vidara';
-  if (t.indexOf('streamwish') >= 0 || t.indexOf('cdnwish') >= 0 || t.indexOf('hlswish') >= 0) return 'streamwish';
+  if (t.indexOf('streamwish') >= 0 || t.indexOf('cdnwish') >= 0 || t.indexOf('embedwish') >= 0 || t.indexOf('hlswish') >= 0) return 'streamwish';
   if (t.indexOf('repelisplus') >= 0 || t.indexOf('ibra.lat') >= 0 || t.indexOf('nupload') >= 0) return 'repelisplus';
   return '';
 }
@@ -1206,9 +1206,27 @@ function requestRangeProbeOk(url, timeoutMs) {
   });
 }
 
+function pickProxySampleIndices(len) {
+  if (len <= 0) return [];
+  const raw = [0, 1, 3, 6, Math.floor(len * 0.25), Math.floor(len * 0.6)];
+  const seen = {};
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    const idx = raw[i];
+    if (idx >= 0 && idx < len && !seen[idx]) {
+      seen[idx] = true;
+      out.push(idx);
+    }
+  }
+  return out;
+}
+
 function probeProxyStreamHealth(masterUrl, timeoutMs) {
   if (!masterUrl) return Promise.resolve(false);
   const tMs = timeoutMs || 2800;
+  let swissGaps = 0;
+  let swissTotal = 0;
+  let headFailed = false;
   return requestGetText(masterUrl, tMs).then(txt => {
     if (!txt || typeof txt !== 'string' || txt.indexOf('#EXTM3U') < 0) return false;
     const lines = txt.split(/\r?\n/).map(l => l.trim()).filter(l => l && l.charAt(0) !== '#');
@@ -1231,12 +1249,27 @@ function probeProxyStreamHealth(masterUrl, timeoutMs) {
       : Promise.resolve({ base: masterUrl, segs: lines });
     return nextPromise.then(res => {
       if (!res.segs.length) return false;
-      const sample = res.segs.slice(0, 2);
-      return Promise.all(sample.map(s => requestRangeProbeOk(resolveRelativeUrl(res.base, s), 2400)))
-        .then(oks => oks.every(Boolean));
+      const sampleIdxs = pickProxySampleIndices(res.segs.length);
+      return Promise.all(sampleIdxs.map(i => requestRangeProbeOk(resolveRelativeUrl(res.base, res.segs[i]), 2400)))
+        .then(oks => {
+          swissTotal = oks.length;
+          let badCount = 0;
+          for (let i = 0; i < oks.length; i++) if (!oks[i]) badCount++;
+          swissGaps = badCount;
+          if (!oks[0] || (oks.length >= 2 && !oks[1])) {
+            headFailed = true;
+            return false;
+          }
+          return badCount <= 1;
+        });
     });
   }).catch(() => false).then(ok => {
-    if (!ok) recordTrace('Proxy /stream/ roto (segmentos 404/caídos): descartado', hostOf(masterUrl));
+    if (!ok) {
+      const msg = (!headFailed && swissGaps >= 2)
+        ? 'Proxy /stream/ roto e incompleto (' + swissGaps + '/' + swissTotal + ' huecos 404): descartado'
+        : 'Proxy /stream/ roto (segmentos 404/caídos): descartado';
+      recordTrace(msg, hostOf(masterUrl));
+    }
     return ok;
   });
 }
@@ -2505,17 +2538,12 @@ export function refreshPoseidonUrls(item, preferredLang, opts) {
         syncItemMetaFromServers(item, fresh);
       };
       return resolvePoseidonUrls(box, preferredLang, opts).then(urls => {
-        if (canTryRepelis && urls[0] && (isHostCooled(urls[0]) || (prevHostWasCooled && hostOf(urls[0]) === hostOf(prevFailedUrl)))) {
-          return resolveRepelisPlus(item, {
-            lang: preferredLang || 'latino',
-            strictLangOnly: true,
-            bypassCache: true,
-            timeoutMs: 7500,
-            forceRepelis: opts && opts.forceRepelis
-          }).then(repUrl => {
+        const sameBrokenProxy = !!(prevHostWasCooled && isProxyStreamUrl(prevFailedUrl) && isProxyStreamUrl(urls[0]) && providerOf(urls[0]) && providerOf(urls[0]) === providerOf(prevFailedUrl));
+        if (canTryRepelis && urls[0] && (isHostCooled(urls[0]) || (prevHostWasCooled && hostOf(urls[0]) === hostOf(prevFailedUrl)) || sameBrokenProxy)) {
+          return tryRepelisStrictFirst(preferredLang || 'latino').then(repUrls => {
             item.servers = fresh;
             syncItemMetaFromServers(item, fresh);
-            return [repUrl];
+            return repUrls;
           }).catch(() => {
             syncItemFromBox();
             return urls;

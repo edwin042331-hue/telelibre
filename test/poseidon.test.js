@@ -2491,3 +2491,98 @@ test('v1.17.8: búsqueda con ñ en matchesSearchQuery y buildPoseidonRows sin fi
   assert.equal(hitSearch[0].id, 'ps:search');
   assert.equal(hitSearch[0].items.length, 1);
 });
+
+test('v1.17.9: descarta proxy /stream/ "queso suizo" (seg 0..2 ok pero 3,6 404) y refreshPoseidonUrls no recicla mismo proveedor roto', async () => {
+  resetResolverHealth();
+  clearTrace();
+  const oldFetch = globalThis.fetch;
+  const pack = (k1, v1, k2, v2) => {
+    const o = k2 ? '{"0":"1","2":"3"}' : '{"0":"1"}';
+    const d = k2 ? [k1, v1, k2, v2] : [k1, v1];
+    return "eval(function(p,a,c,k,e,d){return p;}('" + o + "'," + d.length + "," + d.length + ",'" + d.join('|') + "'.split('|')))";
+  };
+  const segLines = Array.from({ length: 16 }, (_, i) => 'https://cdn.swiss.example/seg' + i + '.image').join('\n');
+  const goodSegLines = Array.from({ length: 16 }, (_, i) => 'https://cdn.goodproxy.example/seg' + i + '.image').join('\n');
+  const swOkUrl = 'https://sw-alive.example/hls2/ok/master.m3u8';
+  const rpArr = 'https://sj4.ibra.lat/'.split('').map(c => '"' + Buffer.from('x' + (c.charCodeAt(0) + 6123456) + 'y').toString('base64') + '"').join(',');
+  const nuHtml = '<script>var L=[' + rpArr + ']; var a=""; L.forEach(function Oym(v){ a+=String.fromCharCode(parseInt(atob(v).replace(/\\D/g,""))-6123456); }); var sesz="SESZ_179_REPELIS_1234567890123456789012345678";</script>';
+
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('/v/vh_swiss')) return { ok: true, status: 200, text: async () => pack('hls2', 'https://dead.example/hls2/x.m3u8', 'hls4', '/stream/swiss179/master.m3u8') };
+    if (u === 'https://dead.example/hls2/x.m3u8') return { ok: false, status: 502, text: async () => 'Bad Gateway' };
+    if (u.endsWith('/stream/swiss179/master.m3u8')) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex-v1-a1.m3u8' };
+    if (u.endsWith('/stream/swiss179/index-v1-a1.m3u8')) return { ok: true, status: 200, text: async () => '#EXTM3U\n' + segLines };
+    if (u.includes('cdn.swiss.example/seg3.image') || u.includes('cdn.swiss.example/seg6.image')) return { ok: false, status: 404, text: async () => 'Not found' };
+    if (u.includes('cdn.swiss.example/seg')) return { ok: true, status: 206, text: async () => '' };
+
+    if (u.includes('/v/vh_good_proxy')) return { ok: true, status: 200, text: async () => pack('hls2', 'https://dead.example/hls2/x.m3u8', 'hls4', '/stream/good179/master.m3u8') };
+    if (u.endsWith('/stream/good179/master.m3u8')) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex-v1-a1.m3u8' };
+    if (u.endsWith('/stream/good179/index-v1-a1.m3u8')) return { ok: true, status: 200, text: async () => '#EXTM3U\n' + goodSegLines };
+    if (u.includes('cdn.goodproxy.example/seg4.image')) return { ok: true, status: 206, text: async () => '' };
+    if (u.includes('cdn.goodproxy.example/seg9.image')) return { ok: false, status: 404, text: async () => 'Not found' };
+    if (u.includes('cdn.goodproxy.example/seg')) return { ok: true, status: 206, text: async () => '' };
+
+    if (u.includes('cdnwish.com/e/sw_swiss_fb')) return { ok: true, status: 200, text: async () => pack('hls2', swOkUrl) };
+    if (u === swOkUrl) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
+
+    if (u === 'https://www.poseidonhd2.co/serie/456/los-simpson/temporada/35/episodio/2') {
+      return { ok: true, status: 200, text: async () => '{"url":"https://callistanise.com/v/vh_good_proxy","cyberlocker":"vidhide","quality":"HD"}' };
+    }
+    if (u.includes('https://www.poseidonhd2.co/player.php')) return { ok: true, status: 200, text: async () => '' };
+    if (u === 'https://repelisplus.my/ver/los-simpson/') {
+      return { ok: true, status: 200, text: async () => '<script>var jaljz={"type":2,"pos":{"35":{"2":{"0":{"id":"Subtitulado","pos":{"0":{"key":"k_simp_rp","name":"nuuuppp"}}}}}}};</script>' };
+    }
+    if (u.startsWith('https://watchfun.top/bu/?key=k_simp_rp')) return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/tok_simp_rp"></iframe>' };
+    if (u.startsWith('https://nupload.my/watch/tok_simp_rp')) return { ok: true, status: 200, text: async () => nuHtml };
+    if (u.startsWith('https://sj4.ibra.lat/?s=')) return { ok: true, status: 200, text: async () => '#EXTM3U\nhttps://sj4.ibra.lat/files/0/a/video0.ts' };
+    throw new Error('Unexpected fetch: ' + u);
+  };
+
+  try {
+    // 1) Proxy "queso suizo" (0,1 ok pero 3 y 6 404) es descartado hacia StreamWish sano
+    const swissItem = {
+      key: 'poseidon:ep:swiss179',
+      type: 'episode',
+      seriesName: 'Los Simpson',
+      season: 35,
+      number: 2,
+      servers: {
+        latino: [
+          { type: 'vidhide', code: 'vh_swiss', quality: 'HD' },
+          { type: 'streamwish', code: 'sw_swiss_fb', quality: 'HD' }
+        ]
+      }
+    };
+    const swissRes = await resolvePoseidonUrls(swissItem, 'latino');
+    assert.equal(swissRes[0], swOkUrl);
+    assert.ok(recentTrace().some(t => /incompleto/i.test(t.m)));
+
+    // 2) Proxy sano con 0, 1 y mayoría de puntos muestreados en 206 (ej. solo 1 hueco en seg 9) sigue pasando
+    const goodRes = await resolveVidHide('vh_good_proxy');
+    assert.equal(goodRes, 'https://vidhidepre.com/stream/good179/master.m3u8');
+
+    // 3) refreshPoseidonUrls: si falló vidhidepre.com/stream/... y Poseidon en vivo devuelve callistanise.com/stream/... (mismo proveedor proxy), salta directo a RepelisPlus
+    const ep = {
+      key: 'poseidon:ep:456:35:2',
+      type: 'episode',
+      src: 'poseidon',
+      seriesName: 'Los Simpson',
+      season: 35,
+      number: 2,
+      slug: 'serie/456/los-simpson/temporada/35/episodio/2',
+      _preferredLang: 'latino',
+      _urls: ['https://vidhidepre.com/stream/prev_broken/master.m3u8'],
+      servers: { latino: [{ type: 'vidhide', code: 'vh_good_proxy', quality: 'HD' }] }
+    };
+    reportStreamStall(ep._urls[0]);
+    const refreshed = await refreshPoseidonUrls(ep, 'latino');
+    assert.ok(refreshed[0].startsWith('https://sj4.ibra.lat/?s=SESZ_179_REPELIS'));
+    assert.equal(ep._sourceProvider, 'repelisplus');
+    assert.equal(ep._actualLang, 'english');
+  } finally {
+    clearTrace();
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});

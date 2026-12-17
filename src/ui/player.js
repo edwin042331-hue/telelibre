@@ -167,8 +167,9 @@ export function createPlayer(app) {
   let lastQuality = null;
   let frameChecks = 0;
   let fragSkips = 0;
+  let consecutiveFragSkips = 0;
   let lastSkippedSn = -1;
-  let lastFragSkipAt = 0;
+  let skippedHoleEnd = -1;
   let softStallRetry = 0;
   let seekLockFrags = 0;
   let seekLevelCap = -1;
@@ -661,7 +662,7 @@ export function createPlayer(app) {
       lastRecoveryRefreshAt = Date.now();
       recovering = true;
       const failedItem = item;
-      const resumeAt = Math.max(startAt || 0, video.currentTime || 0);
+      const resumeAt = Math.max(resumeTarget || 0, startAt || 0, video.currentTime || 0);
       const my = ++token;
       teardown();
       setState('loading');
@@ -718,8 +719,9 @@ export function createPlayer(app) {
     lastFrame = null;
     lastQuality = null;
     fragSkips = 0;
+    consecutiveFragSkips = 0;
     lastSkippedSn = -1;
-    lastFragSkipAt = 0;
+    skippedHoleEnd = -1;
     seekLockFrags = 0;
     seekLevelCap = -1;
     errorLevelCap = -1;
@@ -788,25 +790,30 @@ export function createPlayer(app) {
           (data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR || data.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT || data.details === Hls.ErrorDetails.FRAG_PARSING_ERROR) &&
           ((code === 404 && attemptPlayed) || !code || data.details === Hls.ErrorDetails.FRAG_PARSING_ERROR) &&
           (!hasAnotherHlsAttempt(a.url) || attemptPlayed) &&
-          fragSkips < 3 && data.frag.sn !== lastSkippedSn &&
-          (lastFragSkipAt === 0 || Date.now() - lastFragSkipAt > 8000)) {
+          consecutiveFragSkips < 3 && fragSkips < 12 && data.frag.sn !== lastSkippedSn) {
           const target = skipTargetForFrag(data.frag, duration());
           if (target > 0) {
             fragSkips++;
+            consecutiveFragSkips++;
             lastSkippedSn = data.frag.sn;
-            lastFragSkipAt = Date.now();
-            expectSeek();
-            lastSeekTarget = target;
-            if (!attemptPlayed) {
-              startAt = resumeTarget = target;
-              hls.config.startPosition = target;
-            }
-            hls.stopLoad();
-            hls.startLoad(target);
-            if (!attemptPlayed || !isFinite(data.frag.start) || data.frag.start <= (video.currentTime || 0) + 3) {
+            recordTrace('↻ Hueco 404 en seg #' + data.frag.sn + ' → saltando a ' + Math.round(target) + 's', playItemLabel());
+            if (attemptPlayed && isFinite(data.frag.start) && data.frag.start > (video.currentTime || 0) + 3) {
+              skippedHoleEnd = Math.max(skippedHoleEnd, target);
+              hls.stopLoad();
+              hls.startLoad(target);
+              safePlay();
+            } else {
+              expectSeek();
+              lastSeekTarget = target;
+              if (!attemptPlayed) {
+                startAt = resumeTarget = target;
+                hls.config.startPosition = target;
+              }
+              hls.stopLoad();
+              hls.startLoad(target);
               try { video.currentTime = target; } catch (e) { /* stream aún no permite seek */ }
+              safePlay();
             }
-            safePlay();
             return;
           }
         }
@@ -877,6 +884,7 @@ export function createPlayer(app) {
         if (my !== token) return;
         flowCount++;
         fragsLoaded++;
+        consecutiveFragSkips = 0;
         netRetries = 0;
         if (seekLockFrags > 0) {
           seekLockFrags--;
@@ -1134,17 +1142,19 @@ export function createPlayer(app) {
     // Colchón listo (o ya no llega más): seguir viendo.
     if (hold && (ahead >= hold.goal || (ahead > 1 && now - hold.at > 40000) || (ahead < 0.5 && holeAhead()))) { releaseHold(); return; }
 
-    // Si al caer en el nuevo punto queda un pequeño hueco PTS delante, avanzar directo al trozo descargado.
-    if (running && hls && ahead < 0.2 && still > 2200 && now - lastSeekAt > 1500 && stuckStep === 0) {
-      const ranges = bufferedRanges();
-      for (let i = 0; i < ranges.length; i++) {
-        const r = ranges[i];
-        if (r.start > t + 0.02 && r.start <= t + 2.0 && r.end - r.start > 0.3) {
-          stuckStep = 1;
-          el.classList.add('loading');
-          seekTo(Math.round((r.start + 0.05) * 1000) / 1000, { keepStuck: true });
-          return;
-        }
+    // Si al caer en el nuevo punto (o tras saltar un segmento 404 por delante) queda un hueco delante, cruzar directo al trozo sano.
+    if (skippedHoleEnd > 0 && t >= skippedHoleEnd - 0.5) skippedHoleEnd = -1;
+    const hasSkippedHole = skippedHoleEnd > t + 0.5;
+    const holeWaitMs = hasSkippedHole ? 900 : 2200;
+    const maxGap = hasSkippedHole ? Math.min(35, Math.max(2.0, skippedHoleEnd - t + 4)) : 2.0;
+    if (running && hls && ahead < 0.2 && still > holeWaitMs && now - lastSeekAt > 1200 && stuckStep === 0) {
+      const jumpTo = findBufferGapTarget(bufferedRanges(), t, maxGap);
+      if (jumpTo != null && jumpTo > t + 0.02) {
+        stuckStep = 1;
+        if (hasSkippedHole && jumpTo >= skippedHoleEnd - 1) skippedHoleEnd = -1;
+        el.classList.add('loading');
+        seekTo(jumpTo, { keepStuck: true });
+        return;
       }
     }
 

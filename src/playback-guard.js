@@ -145,12 +145,13 @@ export function skipTargetForFrag(frag, totalDuration) {
  * - Si hay un pequeño hueco PTS justo delante (<= 2 s), salta al inicio real del trozo descargado.
  * - Si el decodificador quedó trabado dentro de un rango válido, avanza 150 ms al siguiente cuadro.
  */
-export function findBufferGapTarget(ranges, t) {
+export function findBufferGapTarget(ranges, t, maxGapSec) {
   if (!Array.isArray(ranges) || !ranges.length || !isFinite(t)) return null;
+  const limit = (typeof maxGapSec === 'number' && maxGapSec > 0) ? maxGapSec : 2.0;
   for (let i = 0; i < ranges.length; i++) {
     const r = ranges[i];
     if (!r || !(r.end > r.start)) continue;
-    if (r.start > t + 0.02 && r.start <= t + 2.0 && r.end - r.start > 0.3) {
+    if (r.start > t + 0.02 && r.start <= t + limit && r.end - r.start > 0.3) {
       return Math.round((r.start + 0.05) * 1000) / 1000;
     }
   }
