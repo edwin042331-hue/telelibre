@@ -22,7 +22,7 @@ import { activeVod, loadVod, buildMovieRows, buildAnimeMovieRows, resolveMovie }
 import { loadPoseidonCatalog, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, loadPoseidonLiveUpdates, resetLiveUpdatesCache, getPoseidonMoviesSync, refreshPoseidonRemote, hasPoseidonSource, autoUpgradeCamFromLiveFeed, hasDirectPoseidonServer } from './poseidon.js';
 import { inspectMediaStatus, healPoseidonItem } from './engine.js';
 import { loadTmdbBrowsePage, resetTmdbManifestCache } from './tmdb.js';
-import { resolvePoseidon, resolvePoseidonUrls } from './resolvers.js';
+import { resolvePoseidon, resolvePoseidonUrls, deriveQualityForLang, normalizePoseidonLang } from './resolvers.js';
 import { applyFilters, buildRows, buildEnglishRows, buildWorldRows, sortChannels, indexByKey, resolveSaved, mergeChannels, searchChannels, normalizeText } from './catalog.js';
 import { orderForTime, recommendations, rankByHealth, withoutDead, greeting, resolveTheme, surprise, reloadTaste, buildShowcaseItems, parseVoiceCommand } from './smart.js';
 import { createProfilesScreen, createNewProfileScreen } from './ui/profiles-screen.js';
@@ -37,6 +37,10 @@ installErrorCapture();
 import { buildDominicanRows } from './dominican.js';
 import { loadEpg, useSavedEpg, epgIsOld, loadPlutoEpg } from './epg.js';
 import { formatClock, formatAudioLabel, formatTime } from './ui/format.js';
+
+(function () {
+if (window.__telelibreStarted || (window.__telelibreOta && window.__telelibreBootCancelOta)) return;
+window.__telelibreStarted = true;
 
 const HTTPS_ONLY = location.protocol === 'https:';
 
@@ -141,6 +145,51 @@ tick();
 setInterval(tick, 30000);
 app.applyTheme = tick;
 
+function hydrateSavedItem(saved) {
+  if (!saved || !saved.key) return saved;
+  const cachedByKey = (app.data.byKey && app.data.byKey[saved.key]) ||
+    (app.data.moviesByKey && app.data.moviesByKey[saved.key]) ||
+    (app.data.seriesByKey && app.data.seriesByKey[saved.key]);
+  let fresh = cachedByKey || null;
+  if (!fresh && saved.type === 'episode' && saved.seriesKey) {
+    const ser = (app.data.seriesByKey && app.data.seriesByKey[saved.seriesKey]) ||
+      (getPoseidonMoviesSync() || []).filter(s => s.key === saved.seriesKey)[0];
+    if (ser && Array.isArray(ser.seasons)) {
+      for (let i = 0; i < ser.seasons.length && !fresh; i++) {
+        const eps = (ser.seasons[i] && ser.seasons[i].episodes) || [];
+        for (let j = 0; j < eps.length; j++) {
+          const ep = eps[j];
+          if (ep && (ep.key === saved.key || (saved.season && saved.number && ep.season === saved.season && ep.number === saved.number))) {
+            fresh = ep;
+            break;
+          }
+        }
+      }
+    }
+  }
+  if (!fresh || fresh === saved) return saved;
+  if (saved.slug && !fresh.slug) fresh.slug = saved.slug;
+  if (saved.repelisOnly && !fresh.repelisOnly) fresh.repelisOnly = true;
+  if (saved.repelisSlug && !fresh.repelisSlug) fresh.repelisSlug = saved.repelisSlug;
+  return fresh;
+}
+
+function isKidsAllowedItem(item) {
+  if (!item) return false;
+  if (item.type === 'movie') {
+    const g = Array.isArray(item.genres) ? item.genres : [];
+    return g.indexOf('animacion') >= 0 || g.indexOf('familia') >= 0;
+  }
+  if (item.type === 'series') return !!item.kids;
+  if (item.type === 'episode') {
+    const parent = (app.data.seriesByKey && app.data.seriesByKey[item.seriesKey]) ||
+      (getPoseidonMoviesSync() || []).filter(s => s.key === item.seriesKey)[0];
+    return !!(item.kids || (parent && parent.kids));
+  }
+  const cats = Array.isArray(item.cats) ? item.cats : [];
+  return cats.indexOf('kids') >= 0 || cats.indexOf('family') >= 0;
+}
+
 // ---------- Filas de Inicio ----------
 // Personales arriba (continuar, recientes, Mi lista, recomendaciones); luego en vivo y películas
 // intercalados y reordenados según la hora (noticias en la mañana, películas de noche…).
@@ -148,7 +197,7 @@ function homeRows() {
   const rows = [];
   // En modo infantil no se muestra lo que vio el adulto (continuar, recientes, Mi lista, recomendaciones).
   if (!kidsOn()) {
-    const cw = continueWatching();
+    const cw = continueWatching().map(hydrateSavedItem);
     if (cw.length) rows.push({ id: 'continue', title: 'Continuar viendo', items: cw });
     const showcase = app.data.showcase;
     if (showcase.items.length >= 3) {
@@ -161,7 +210,7 @@ function homeRows() {
     }
     const recents = resolveSaved(state.recents, app.data.byKey);
     if (recents.length) rows.push({ id: 'recents', title: 'Canales que viste', items: recents });
-    const mine = resolveSaved(state.favorites, app.data.byKey);
+    const mine = resolveSaved(state.favorites, app.data.byKey).map(hydrateSavedItem);
     if (mine.length) rows.push({ id: 'mylist', title: 'Mi lista', items: mine });
     recommendations(app.data.channels, app.data.movies, recents, mine, cw).forEach(r => rows.push(r));
   }
@@ -287,7 +336,7 @@ function navigate(id) {
   if (id === 'mylist') {
     show('grid', {
       title: 'Mi lista',
-      items: resolveSaved(state.favorites, app.data.byKey),
+      items: resolveSaved(state.favorites, app.data.byKey).map(hydrateSavedItem),
       emptyText: 'Aún no tienes nada en Mi lista. Sobre cualquier canal o película presiona el botón ● Rojo del control (F en el teclado).'
     }, 'mylist');
   } else {
@@ -366,6 +415,7 @@ app.resumeItem = function (item) {
           epToPlay = flat[foundIdx];
         }
       }
+      if (p) epToPlay._explicitLang = !!p.explicitLang;
       app.playEpisode(epToPlay, epList, epIdx, startAt, savedLang || 'latino', {
         onResolveFail: () => openEpisode(epToPlay, false)
       });
@@ -380,6 +430,7 @@ app.resumeItem = function (item) {
     if (fresh !== item && item.servers && !fresh.servers) fresh.servers = item.servers;
     if (fresh !== item && item.repelisOnly && !fresh.repelisOnly) fresh.repelisOnly = true;
     if (fresh !== item && item.repelisSlug && !fresh.repelisSlug) fresh.repelisSlug = item.repelisSlug;
+    if (p) fresh._explicitLang = !!p.explicitLang;
     if (fresh.direct && fresh.urls && !fresh.path) {
       app.playMovie(fresh, [fresh], 0, { urls: fresh.urls, subtitles: [], duration: fresh.runtime || 0 }, startAt, savedLang || undefined);
     } else {
@@ -418,12 +469,98 @@ function notifyAudioFallback(item, preferredLang) {
     app.toast('Reproduciendo en Subtitulado (Inglés) · Latino no disponible aún', 4500);
   }
 }
+app.notifyAudioFallback = notifyAudioFallback;
 
 app.openTmdbBrowse = function (section, title) {
   app.push('grid', { title, loadPage: page => loadTmdbBrowsePage(section, page) });
 };
 
 let playReqToken = 0;
+
+app.switchPlayerAudio = function (curItem, nextLangName, curTime, opts) {
+  if (!curItem || !nextLangName) return;
+  const myReq = ++playReqToken;
+  const wantLabel = formatAudioLabel(nextLangName, true);
+  const keepLabel = formatAudioLabel(curItem._actualLang || curItem._preferredLang || 'latino', true);
+  app.toast('Buscando audio ' + wantLabel + '…');
+  const probe = Object.assign({}, curItem, {
+    _poseidonRefreshTried: false,
+    _sourceProvider: curItem.repelisOnly ? 'repelisplus' : ''
+  });
+  if (curItem.servers && typeof curItem.servers === 'object') {
+    probe.servers = Object.assign({}, curItem.servers);
+  }
+  resolvePoseidonUrls(probe, nextLangName, { strictLangOnly: true, forceFresh: true }).then(urls => {
+    if (myReq !== playReqToken || !player.isOpen() || !Array.isArray(urls) || !urls.length) return;
+    const gotNorm = normalizePoseidonLang(probe._actualLang || '');
+    const wantNorm = normalizePoseidonLang(nextLangName);
+    if (gotNorm && gotNorm !== wantNorm) {
+      app.toast('Audio ' + wantLabel + ' no disponible · Sigues en ' + keepLabel, 4200);
+      return;
+    }
+    curItem._preferredLang = nextLangName;
+    curItem._explicitLang = true;
+    curItem._actualLang = probe._actualLang || nextLangName;
+    curItem._actualQuality = probe._actualQuality || '';
+    curItem._sourceProvider = probe._sourceProvider || '';
+    curItem._poseidonRefreshTried = false;
+    curItem._lastError = '';
+    if (probe._repelisSlug) curItem._repelisSlug = probe._repelisSlug;
+    if (probe.servers) curItem.servers = probe.servers;
+    if (probe.quality) curItem.quality = probe.quality;
+    if (probe.languages) curItem.languages = probe.languages;
+
+    const origMovie = curItem.type === 'movie' && curItem.key ? app.data.moviesByKey[curItem.key] : null;
+    if (origMovie && origMovie !== curItem) {
+      origMovie._preferredLang = nextLangName;
+      origMovie._explicitLang = true;
+      origMovie._actualLang = curItem._actualLang;
+      origMovie._actualQuality = curItem._actualQuality;
+      origMovie._sourceProvider = curItem._sourceProvider;
+      if (curItem.servers) origMovie.servers = curItem.servers;
+      if (curItem.quality) origMovie.quality = curItem.quality;
+    }
+
+    const epList = curItem._epList;
+    const epIdx = typeof curItem._epIndex === 'number' ? curItem._epIndex : -1;
+    if (curItem.type === 'episode' && Array.isArray(epList) && epIdx >= 0 && epList[epIdx]) {
+      const origEp = epList[epIdx];
+      origEp._preferredLang = nextLangName;
+      origEp._explicitLang = true;
+      origEp._actualLang = curItem._actualLang;
+      origEp._actualQuality = curItem._actualQuality;
+      origEp._sourceProvider = curItem._sourceProvider;
+      if (curItem.servers) origEp.servers = curItem.servers;
+      if (curItem.quality) origEp.quality = curItem.quality;
+    }
+
+    const nextEp = (curItem.type === 'episode' && Array.isArray(epList) && epIdx >= 0) ? epList[epIdx + 1] : null;
+    const nextCb = nextEp
+      ? () => { nextEp._explicitLang = true; app.playEpisode(nextEp, epList, epIdx + 1, 0, nextLangName); }
+      : (opts && opts.next);
+    const preloadCb = nextEp
+      ? () => { resolvePoseidonUrls(nextEp, nextLangName, { skipRepelis: true }).catch(() => {}); }
+      : (opts && opts.preloadNext);
+
+    player.playMovie(curItem, {
+      urls,
+      subtitles: [],
+      duration: curItem.runtime || curItem.duration || (curItem.type === 'episode' ? 2700 : 7200)
+    }, curTime || 0, {
+      next: nextCb || null,
+      nextLabel: nextEp ? ('T' + nextEp.season + ':E' + nextEp.number + '  ·  ' + nextEp.title) : ((opts && opts.nextLabel) || ''),
+      preloadNext: preloadCb || null,
+      markFinished: (opts && opts.markFinished) || null,
+      openSeries: (opts && opts.openSeries) || null,
+      epList: epList || null,
+      epIndex: epIdx
+    });
+    app.toast('Audio cambiado a ' + formatAudioLabel(curItem._actualLang || nextLangName, true), 3200);
+  }, () => {
+    if (myReq !== playReqToken || !player.isOpen()) return;
+    app.toast('Audio ' + wantLabel + ' no disponible ahora · Sigues en ' + keepLabel, 4500);
+  });
+};
 
 app.playMovie = function (movie, list, index, resolved, startAt, preferredLang) {
   const myReq = ++playReqToken;
@@ -440,7 +577,8 @@ app.playMovie = function (movie, list, index, resolved, startAt, preferredLang) 
       app.toast('Próximamente en PoseidonHD (sin enlaces de video aún)');
       return;
     }
-    app.toast(String(movie.quality || '').toUpperCase() === 'CAM' ? 'Preparando video (CAM)…' : 'Preparando video…');
+    const qForLang = deriveQualityForLang(movie.servers, preferredLang || 'latino', movie.quality);
+    app.toast(String(qForLang || '').toUpperCase() === 'CAM' ? 'Preparando video (CAM)…' : 'Preparando video…');
     resolvePoseidonUrls(movie, preferredLang).then(urls => {
       if (myReq !== playReqToken) return;
       if (preferredLang) movie._preferredLang = preferredLang;
@@ -491,8 +629,15 @@ app.syncPlayerEpisodes = function (seriesObj, flatList, prefLang) {
   if (!player.isOpen() || !seriesObj || !Array.isArray(flatList) || !flatList.length) return;
   const langChoice = prefLang || 'latino';
   player.updateSeriesEpisodes(flatList, seriesObj.key, {
-    onNext: (nextEp, listArr, nextIdx) => app.playEpisode(nextEp, listArr, nextIdx, 0, langChoice),
-    onPreload: nextEp => { if (nextEp.src === 'poseidon' || seriesObj.src === 'poseidon') resolvePoseidonUrls(nextEp, langChoice, { skipRepelis: true }).catch(() => {}); },
+    onNext: (nextEp, listArr, nextIdx, activePref) => {
+      const useLang = activePref || langChoice;
+      app.playEpisode(nextEp, listArr, nextIdx, 0, useLang);
+    },
+    onPreload: (nextEp, activePref) => {
+      if (nextEp.src === 'poseidon' || seriesObj.src === 'poseidon') {
+        resolvePoseidonUrls(nextEp, activePref || langChoice, { skipRepelis: true }).catch(() => {});
+      }
+    },
     onFinish: (watchedEp, nextEp) => { advanceSeriesProgress(watchedEp, nextEp || null); publishWatchNext(); }
   });
 };
@@ -519,8 +664,9 @@ app.playEpisode = function (ep, list, index, startAt, preferredLang, opts) {
       else if (!ep._preferredLang) ep._preferredLang = 'latino';
       notifyAudioFallback(ep, ep._preferredLang);
       const nextLangPref = preferredLang || ep._preferredLang || 'latino';
+      const nextExplicit = !!ep._explicitLang;
       player.playMovie(ep, { urls: urls, subtitles: [], duration: ep.runtime || 2700 }, startAt || 0, {
-        next: next ? () => app.playEpisode(next, list, index + 1, 0, nextLangPref) : null,
+        next: next ? () => { if (nextExplicit) next._explicitLang = true; app.playEpisode(next, list, index + 1, 0, nextLangPref); } : null,
         nextLabel: next ? ('T' + next.season + ':E' + next.number + '  ·  ' + next.title) : '',
         preloadNext: next ? () => { resolvePoseidonUrls(next, nextLangPref, { skipRepelis: true }).catch(() => {}); } : null,
         markFinished,
@@ -659,8 +805,18 @@ app.loadSeries = function () {
   return seriesLoading;
 };
 
-app.onPlayerClosed = function () {
+app.onPlayerClosed = function (closedItem) {
   playReqToken++;
+  if (closedItem && closedItem.key) {
+    app._lastClosedMedia = closedItem;
+    const orig = app.data.moviesByKey[closedItem.key];
+    if (orig) {
+      if (closedItem._preferredLang) orig._preferredLang = closedItem._preferredLang;
+      if (closedItem._explicitLang) orig._explicitLang = true;
+      if (closedItem._actualLang) orig._actualLang = closedItem._actualLang;
+      if (closedItem._sourceProvider !== undefined) orig._sourceProvider = closedItem._sourceProvider;
+    }
+  }
   nativeCall('keepScreenOn', false);
   clearTimeout(behindTimer);
   root.classList.remove('behind');
@@ -713,6 +869,13 @@ app.hideKeyboard = function () { return nativeCall('hideKeyboard'); };
 let lastWatchNext = '';
 function publishWatchNext() {
   if (!native || !native.setWatchNext) return;
+  if (kidsOn()) {
+    if (lastWatchNext !== '[]') {
+      lastWatchNext = '[]';
+      nativeCall('setWatchNext', '[]');
+    }
+    return;
+  }
   const items = continueWatching().slice(0, 10).map(it => {
     const p = getProgress(it.key);
     if (!p) return null;
@@ -791,15 +954,30 @@ function openFromLauncher(key) {
   }
   const p = state.progress[key];
   if (p) {
+    const item = p.item;
+    if (kidsOn() && !isKidsAllowedItem(item)) {
+      app.toast('Disponible solo fuera del Modo infantil');
+      navigate('home');
+      return;
+    }
     menu.close();
     if (player.isOpen()) player.onAction('stop');
     stack = [];
     navigate('home');
-    const item = p.item;
-    if (item.type === 'episode') { openEpisode(item, true); return; }
+    if (item.type === 'episode') {
+      item._explicitLang = !!p.explicitLang;
+      openEpisode(item, true);
+      return;
+    }
     const fresh = app.data.moviesByKey[key] || item;
-    if (fresh.direct && fresh.urls && !fresh.path) app.playMovie(fresh, [fresh], 0, { urls: fresh.urls, subtitles: [], duration: fresh.runtime || 0 }, p.t);
-    else app.playMovie(fresh, [fresh], 0, null, p.t);
+    if (fresh !== item && item.slug && !fresh.slug) fresh.slug = item.slug;
+    if (fresh !== item && item.servers && !fresh.servers) fresh.servers = item.servers;
+    if (fresh !== item && item.repelisOnly && !fresh.repelisOnly) fresh.repelisOnly = true;
+    if (fresh !== item && item.repelisSlug && !fresh.repelisSlug) fresh.repelisSlug = item.repelisSlug;
+    fresh._explicitLang = !!p.explicitLang;
+    const savedLang = p.lang || undefined;
+    if (fresh.direct && fresh.urls && !fresh.path) app.playMovie(fresh, [fresh], 0, { urls: fresh.urls, subtitles: [], duration: fresh.runtime || 0 }, p.t, savedLang);
+    else app.playMovie(fresh, [fresh], 0, null, p.t, savedLang);
     return;
   }
   const found = app.data.moviesByKey[key] ||
@@ -808,6 +986,11 @@ function openFromLauncher(key) {
     (getPoseidonMoviesSync() || []).filter(m => m.key === key)[0];
   if (!found) {
     app.toast('Ese contenido ya no está disponible');
+    return;
+  }
+  if (kidsOn() && !isKidsAllowedItem(found)) {
+    app.toast('Disponible solo fuera del Modo infantil');
+    navigate('home');
     return;
   }
   menu.close();
@@ -1887,7 +2070,8 @@ window.addEventListener('online', () => { if (started) { wanted.filter(l => got[
 setTimeout(() => { if (!player.isOpen() && player.preloadHls) player.preloadHls(); }, isLiteTV ? 6000 : 3500);
 
 // Señales del proyecto en GitHub Pages: canales verificados anoche y aviso de versión nueva en la TV.
-loadVerified().then(ok => { if (ok) rebuildSoon(true); });
-if (platform !== 'web') {
-  setTimeout(() => checkAndPromptUpdate(true), 12000);
-}
+  loadVerified().then(ok => { if (ok) rebuildSoon(true); });
+  if (platform !== 'web') {
+    setTimeout(() => checkAndPromptUpdate(true), 12000);
+  }
+})();

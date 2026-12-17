@@ -157,7 +157,7 @@ function normTitle(s) {
   return String(s || '').toLowerCase()
     .replace(/[áàäâ]/g, 'a').replace(/[éèëê]/g, 'e')
     .replace(/[íìïî]/g, 'i').replace(/[óòöô]/g, 'o')
-    .replace(/[úùüû]/g, 'u').replace(/[^a-z0-9]+/g, ' ').trim();
+    .replace(/[úùüû]/g, 'u').replace(/ñ/g, 'n').replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
 function requestPostJson(url, data, headers, timeoutMs) {
@@ -316,20 +316,23 @@ export function checkStreamHealth(url, timeoutMs) {
   if (url.indexOf('97bf1') < 0 && url.indexOf('vidara') < 0) return Promise.resolve(true);
   if (typeof fetch === 'undefined') return Promise.resolve(true);
 
+  const mkFetchOpts = () => (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function')
+    ? { signal: AbortSignal.timeout(timeoutMs || 2500) }
+    : undefined;
   const base = url.substring(0, url.lastIndexOf('/') + 1);
-  return fetch(url, { signal: AbortSignal.timeout(timeoutMs || 2500) })
+  return fetch(url, mkFetchOpts())
     .then(r => r.ok ? r.text() : '')
     .then(txt => {
       if (!txt || typeof txt !== 'string') return false;
       const subline = txt.split('\n').find(l => l.indexOf('.m3u8') >= 0);
       if (!subline) return true;
-      return fetch(base + subline.trim(), { signal: AbortSignal.timeout(timeoutMs || 2500) })
+      return fetch(base + subline.trim(), mkFetchOpts())
         .then(sr => sr.ok ? sr.text() : '')
         .then(subtxt => {
           if (!subtxt) return false;
           const segline = subtxt.split('\n').find(l => l && l.charAt(0) !== '#');
           if (!segline) return true;
-          return fetch(base + segline.trim(), { signal: AbortSignal.timeout(timeoutMs || 2500) })
+          return fetch(base + segline.trim(), mkFetchOpts())
             .then(segr => {
               const cr = segr.headers.get('content-range');
               const cl = parseInt(segr.headers.get('content-length') || '0', 10);
@@ -740,17 +743,35 @@ function resolveRepelisKeyOnce(key, timeoutMs) {
 }
 
 function resolveRepelisKeyWithRetry(key, timeoutMs) {
-  return resolveRepelisKeyOnce(key, timeoutMs).catch(() =>
-    new Promise(resolve => setTimeout(resolve, 600)).then(() => resolveRepelisKeyOnce(key, timeoutMs))
-  );
+  return resolveRepelisKeyOnce(key, timeoutMs).catch(err => {
+    if (err && (err._repelisRateLimited || isNetworkTimeoutError(err))) throw err;
+    return new Promise(resolve => setTimeout(resolve, 600)).then(() => resolveRepelisKeyOnce(key, timeoutMs));
+  });
 }
 
 function clearRepelisCacheFor(item) {
   const slug = normalizeRepelisSlug(item);
+  const mappedSlugs = {};
+  if (slug) mappedSlugs[slug] = true;
+  if (item && typeof item === 'object') {
+    if (item.repelisSlug) mappedSlugs[normalizeRepelisSlug(item.repelisSlug)] = true;
+    if (item._repelisSlug) mappedSlugs[normalizeRepelisSlug(item._repelisSlug)] = true;
+    const rawTitle = item.seriesName || String(item.name || '').split('·')[0].trim();
+    if (rawTitle) {
+      const tNorm = normTitle(rawTitle);
+      [tNorm, tNorm + '#t1', tNorm + '#t2'].forEach(tk => {
+        if (repelisSlugCache[tk] && repelisSlugCache[tk].slug) {
+          mappedSlugs[repelisSlugCache[tk].slug] = true;
+        }
+      });
+    }
+  }
+  const slugList = Object.keys(mappedSlugs).filter(Boolean);
   const season = item && item.season ? String(item.season) : '';
   const epNum = item && (item.number || item.episode) ? String(item.number || item.episode) : '';
   Object.keys(repelisStreamCache).forEach(k => {
-    if (!slug || k.indexOf(slug + '|') === 0) {
+    const matchesSlug = !slugList.length || slugList.some(s => k.indexOf(s + '|') === 0);
+    if (matchesSlug) {
       if (!season || k.indexOf('|S' + season + 'E' + epNum + '|') >= 0) {
         delete repelisStreamCache[k];
       }
@@ -775,6 +796,7 @@ export function resolveRepelisPlus(slugOrTarget, opts) {
   const season = isEp ? (o.season != null ? o.season : (obj && obj.season != null ? obj.season : 1)) : null;
   const episode = isEp ? (o.episode != null ? o.episode : (o.number != null ? o.number : (obj && (obj.number || obj.episode) ? (obj.number || obj.episode) : 1))) : null;
   const prefLang = normalizeRepelisLang(o.lang || o.preferredLang || (obj && (obj.lang || obj._preferredLang)) || 'latino') || 'latino';
+  const exclLang = o.excludeLang ? normalizeRepelisLang(o.excludeLang) : '';
   const order = o.strictLangOnly ? [prefLang] : strictLangOrder(prefLang);
   const timeoutMs = o.timeoutMs || 6000;
   const wantType = isEp ? 2 : 1;
@@ -786,10 +808,12 @@ export function resolveRepelisPlus(slugOrTarget, opts) {
     const buckets = extractRepelisBuckets(page.jaljz, season, episode);
     const availLangs = [];
     order.forEach(l => {
+      if (exclLang && l === exclLang) return;
       if (Array.isArray(buckets[l]) && buckets[l].length && availLangs.indexOf(l) < 0) availLangs.push(l);
     });
     if (!o.strictLangOnly) {
       Object.keys(buckets).forEach(l => {
+        if (exclLang && l === exclLang) return;
         if (Array.isArray(buckets[l]) && buckets[l].length && availLangs.indexOf(l) < 0) availLangs.push(l);
       });
     }
@@ -840,6 +864,7 @@ export function resolveRepelisPlus(slugOrTarget, opts) {
       return res.url;
     });
   }).catch(err => {
+    if (isNetworkTimeoutError(err)) markProviderFailed('repelisplus');
     recordTrace('✗ RepelisPlus falló: ' + (err && err.message ? err.message : 'sin enlace'), traceLabel);
     throw err;
   });
@@ -1189,7 +1214,8 @@ function probeProxyStreamHealth(masterUrl, timeoutMs) {
     const lines = txt.split(/\r?\n/).map(l => l.trim()).filter(l => l && l.charAt(0) !== '#');
     if (!lines.length) return false;
     const firstLine = lines[0];
-    const nextPromise = (/\.m3u8/i.test(firstLine) || /index-/i.test(firstLine))
+    const isMaster = txt.indexOf('#EXT-X-STREAM-INF') >= 0 || /\.m3u8/i.test(firstLine) || /index-/i.test(firstLine);
+    const nextPromise = isMaster
       ? (() => {
           const subUrl = resolveRelativeUrl(masterUrl, firstLine);
           return requestGetText(subUrl, tMs).then(subTxt => {
@@ -1218,39 +1244,49 @@ function probeProxyStreamHealth(masterUrl, timeoutMs) {
 function selectBestPackedUrls(unpacked, mirrorOrigin) {
   const cands = extractPackedHlsCandidates(unpacked, mirrorOrigin);
   if (!cands.primary) return Promise.resolve([]);
-  if (!cands.fallback && !cands.hasAltMarker) return Promise.resolve([cands.primary]);
+  const hadProxyFallback = !!(cands.fallback && isProxyStreamUrl(cands.fallback));
+  const emptyRes = () => {
+    const out = [];
+    if (hadProxyFallback) out._hadProxyFallback = true;
+    return out;
+  };
+  const fbOkPromise = (!cands.fallback || isHostCooled(cands.fallback))
+    ? Promise.resolve(false)
+    : (hadProxyFallback ? probeProxyStreamHealth(cands.fallback, 3200) : probeHlsMaster(cands.fallback, 3200));
 
-  function pickFallback() {
-    if (!cands.fallback) return Promise.resolve([]);
-    if (isProxyStreamUrl(cands.fallback)) {
-      return probeProxyStreamHealth(cands.fallback, 3200).then(ok => {
-        if (!ok) return [];
-        return [cands.fallback];
-      });
-    }
-    return Promise.resolve([cands.fallback]);
-  }
-
-  if (cands.fallback && isHostCooled(cands.primary)) {
-    return pickFallback();
-  }
   if (isHostCooled(cands.primary)) {
-    // El host principal sufrió stall/timeout reciente y no hay hls4: no sondearlo (un 200 al master borraría el cooldown).
-    return Promise.resolve([]);
+    // El host principal sufrió stall/timeout reciente: usar hls4 solo si pasa validación; si no, descartar.
+    return cands.fallback ? fbOkPromise.then(fbOk => (fbOk ? [cands.fallback] : emptyRes())) : Promise.resolve(emptyRes());
   }
+
+  if (isProxyStreamUrl(cands.primary)) {
+    return probeProxyStreamHealth(cands.primary, 3200).then(ok => {
+      if (ok) return [cands.primary];
+      return cands.fallback ? fbOkPromise.then(fbOk => (fbOk ? [cands.fallback] : emptyRes())) : emptyRes();
+    });
+  }
+
   return probeHlsMaster(cands.primary, 3800).then(ok => {
     if (ok) {
-      if (cands.fallback) {
-        altStreamMap[cands.primary] = cands.fallback;
-        return [cands.primary, cands.fallback];
+      if (!cands.fallback || isHostCooled(cands.fallback)) {
+        delete altStreamMap[cands.primary];
+        return [cands.primary];
       }
-      return [cands.primary];
+      let fbCapTimer = null;
+      return Promise.race([
+        fbOkPromise.then(res => { if (fbCapTimer) clearTimeout(fbCapTimer); return res; }),
+        new Promise(resolve => { fbCapTimer = setTimeout(() => resolve(false), 300); })
+      ]).then(fbOk => {
+        if (fbOk) {
+          altStreamMap[cands.primary] = cands.fallback;
+          return [cands.primary, cands.fallback];
+        }
+        delete altStreamMap[cands.primary];
+        return [cands.primary];
+      });
     }
-    if (cands.fallback) {
-      return pickFallback();
-    }
-    // hls2 devolvió 502/timeout y no hay hls4: rechazar este locker para pasar al siguiente servidor.
-    return [];
+    // hls2 devolvió 502/timeout: esperar validación completa de hls4 o rechazar este locker.
+    return cands.fallback ? fbOkPromise.then(fbOk => (fbOk ? [cands.fallback] : emptyRes())) : emptyRes();
   });
 }
 
@@ -1272,7 +1308,8 @@ export function resolveStreamWish(codeOrParam, timeoutMs) {
   const now = Date.now();
   const cached = cache['sw_' + code];
   if (cached && cached.expiresAt > now && !isHostCooled(cached.streamUrl)) {
-    if (cached.altUrl) altStreamMap[cached.streamUrl] = cached.altUrl;
+    if (cached.altUrl && !isHostCooled(cached.altUrl)) altStreamMap[cached.streamUrl] = cached.altUrl;
+    else delete altStreamMap[cached.streamUrl];
     return Promise.resolve(cached.streamUrl);
   }
 
@@ -1312,6 +1349,7 @@ export function resolveStreamWish(codeOrParam, timeoutMs) {
         if (!urls.length) {
           const dead = new Error('StreamWish: no se encontró stream HLS');
           dead._deadStream = true;
+          dead._hadProxyFallback = !!(urls && urls._hadProxyFallback);
           throw dead;
         }
         markProviderOk('streamwish');
@@ -1324,7 +1362,7 @@ export function resolveStreamWish(codeOrParam, timeoutMs) {
         sawNetTimeout = true;
         markHostFailed(mirrorUrl);
       }
-      if (err && (err._fileGone || err._deadStream)) throw err;
+      if (err && (err._fileGone || (err._deadStream && !err._hadProxyFallback))) throw err;
       if (index + 1 < orderedMirrors.length) return tryMirror(index + 1);
       if (sawNetTimeout) markProviderFailed('streamwish');
       throw err;
@@ -1342,7 +1380,8 @@ export function resolveVidHide(codeOrUrl, timeoutMs) {
   const now = Date.now();
   const cached = cache['vh_' + code];
   if (cached && cached.expiresAt > now && !isHostCooled(cached.streamUrl)) {
-    if (cached.altUrl) altStreamMap[cached.streamUrl] = cached.altUrl;
+    if (cached.altUrl && !isHostCooled(cached.altUrl)) altStreamMap[cached.streamUrl] = cached.altUrl;
+    else delete altStreamMap[cached.streamUrl];
     return Promise.resolve(cached.streamUrl);
   }
 
@@ -1386,6 +1425,7 @@ export function resolveVidHide(codeOrUrl, timeoutMs) {
         if (!urls.length) {
           const dead = new Error('VidHide: no se encontró stream HLS');
           dead._deadStream = true;
+          dead._hadProxyFallback = !!(urls && urls._hadProxyFallback);
           throw dead;
         }
         markProviderOk('vidhide');
@@ -1398,7 +1438,7 @@ export function resolveVidHide(codeOrUrl, timeoutMs) {
         sawNetTimeout = true;
         markHostFailed(mirrorUrl);
       }
-      if (err && (err._fileGone || err._deadStream)) throw err;
+      if (err && (err._fileGone || (err._deadStream && !err._hadProxyFallback))) throw err;
       if (index + 1 < orderedMirrors.length) return tryMirror(index + 1);
       if (sawNetTimeout) markProviderFailed('vidhide');
       throw err;
@@ -1481,10 +1521,12 @@ export function resolveSingleDescriptor(target, timeoutMs) {
       return resolveDood(target.url || target.code);
     }
     if (target.type === 'repelisplus' || target.cyberlocker === 'repelisplus' || target.cyberlocker === 'nuuuppp') {
+      const targetLang = target.lang || target.preferredLang || '';
       return resolveRepelisPlus(target, {
         season: target.season,
         episode: target.episode || target.number,
-        lang: target.lang || target.preferredLang,
+        lang: targetLang,
+        strictLangOnly: !!targetLang,
         timeoutMs: timeoutMs,
         forceRepelis: target.forceRepelis
       });
@@ -1519,53 +1561,119 @@ export function resolveSingleDescriptor(target, timeoutMs) {
   return Promise.reject(new Error('Servidor no soportado: ' + JSON.stringify(target)));
 }
 
-function normalizePoseidonLang(lk) {
+export function normalizePoseidonLang(lk) {
   const clean = String(lk || '').toLowerCase();
   if (clean === 'spanish') return 'castellano';
   if (clean === 'subtitulado') return 'english';
   return clean;
 }
 
-function isHdQualityTag(q) {
+export function isCamQualityTag(q) {
   const clean = String(q || '').trim().toUpperCase();
-  return !!clean && clean.indexOf('CAM') < 0 && !/(?:^|\b)TS(?:\b|$)|TELESYNC/.test(clean) && /(?:HD|FHD|1080|720|4K|WEB|BLURAY)/.test(clean);
+  return !!clean && /(?:CAM|HDTS|(?:^|\b)TS(?:\b|$)|TELESYNC|CAMRIP)/.test(clean);
 }
 
-function isCamQualityTag(q) {
+export function isHdQualityTag(q) {
   const clean = String(q || '').trim().toUpperCase();
-  return !!clean && /(?:CAM|(?:^|\b)TS(?:\b|$)|TELESYNC|HDCAM|CAMRIP)/.test(clean);
+  return !!clean && !isCamQualityTag(clean) && /(?:HD|FHD|1080|720|4K|WEB|BLURAY)/.test(clean);
 }
 
-/** Calcula la calidad real (HD vs CAM) a partir de los servidores disponibles, corrigiendo falsos HD */
-export function deriveQualityFromServers(servers, fallback) {
+function inspectBucketQuality(list) {
+  const arr = Array.isArray(list) ? list : [];
+  const resolvable = arr.filter(isResolvableServer);
+  const usingResolvable = resolvable.length > 0;
+  const target = usingResolvable ? resolvable : arr;
   let hasServerQualities = false;
   let hasHd = false;
+  let hasResolvableHd = false;
   let hasNonCam = false;
   let hasCam = false;
 
-  if (servers && typeof servers === 'object') {
-    Object.keys(servers).forEach(k => {
-      const list = servers[k];
-      if (!Array.isArray(list)) return;
-      for (let i = 0; i < list.length; i++) {
-        const s = list[i];
-        const q = s && typeof s === 'object' ? String(s.quality || '').trim().toUpperCase() : '';
-        if (!q) continue;
-        hasServerQualities = true;
-        if (isHdQualityTag(q)) {
-          hasHd = true;
-          hasNonCam = true;
-        } else if (isCamQualityTag(q)) {
-          hasCam = true;
-        } else {
-          hasNonCam = true;
-        }
-      }
-    });
+  for (let i = 0; i < target.length; i++) {
+    const s = target[i];
+    const q = s && typeof s === 'object' ? String(s.quality || '').trim().toUpperCase() : '';
+    if (!q) continue;
+    hasServerQualities = true;
+    if (isHdQualityTag(q)) {
+      hasHd = true;
+      if (isResolvableServer(s)) hasResolvableHd = true;
+      hasNonCam = true;
+    } else if (isCamQualityTag(q)) {
+      hasCam = true;
+    } else {
+      hasNonCam = true;
+    }
   }
+  return { hasServerQualities, hasHd, hasResolvableHd, hasNonCam, hasCam, resolvableCount: resolvable.length };
+}
 
-  if (hasHd) return 'HD';
-  if (hasServerQualities && hasCam && !hasNonCam) return 'CAM';
+function combineLangBucket(servers, normLang) {
+  if (!servers || typeof servers !== 'object') return [];
+  const keys = normLang === 'castellano' ? ['castellano', 'spanish']
+    : (normLang === 'english' ? ['english', 'subtitulado'] : [normLang]);
+  let out = [];
+  for (let i = 0; i < keys.length; i++) {
+    const arr = servers[keys[i]];
+    if (Array.isArray(arr) && arr.length) out = out.concat(arr);
+  }
+  return out;
+}
+
+/** Calcula la calidad real (HD vs CAM) para un idioma específico */
+export function deriveQualityForLang(servers, lang, fallback) {
+  const norm = normalizePoseidonLang(lang || 'latino') || 'latino';
+  const bucket = combineLangBucket(servers, norm);
+  if (!bucket.length) return fallback ? String(fallback).toUpperCase() : '';
+  const stats = inspectBucketQuality(bucket);
+  if (stats.hasResolvableHd) return 'HD';
+  if (stats.hasServerQualities && stats.hasCam && !stats.hasNonCam) return 'CAM';
+  if (!stats.hasResolvableHd && stats.hasCam) return 'CAM';
+  if (stats.hasHd) return 'HD';
+  return fallback ? String(fallback).toUpperCase() : '';
+}
+
+/** Indica si un título aún tiene copia en cámara (global o en alguno de sus idiomas resolubles sin HD) */
+export function hasPendingCamUpgrade(item) {
+  if (!item || typeof item !== 'object') return false;
+  if (isCamQualityTag(item.quality)) return true;
+  const servers = item.servers && typeof item.servers === 'object' ? item.servers : null;
+  if (!servers) return false;
+  const seenLang = {};
+  const langs = Object.keys(servers).map(normalizePoseidonLang).filter(l => {
+    if (!l || seenLang[l]) return false;
+    seenLang[l] = true;
+    return true;
+  });
+  for (let i = 0; i < langs.length; i++) {
+    const bucket = combineLangBucket(servers, langs[i]);
+    const st = inspectBucketQuality(bucket);
+    if (st.resolvableCount > 0 && st.hasCam && !st.hasResolvableHd) return true;
+  }
+  return false;
+}
+
+/** Calcula la calidad real (HD vs CAM) a partir de los servidores disponibles, priorizando Latino y servidores resolubles */
+export function deriveQualityFromServers(servers, fallback) {
+  if (servers && typeof servers === 'object') {
+    const latStats = inspectBucketQuality(combineLangBucket(servers, 'latino'));
+    if (latStats.resolvableCount > 0 && latStats.hasServerQualities) {
+      if (latStats.hasResolvableHd) return 'HD';
+      if (latStats.hasCam && !latStats.hasNonCam) return 'CAM';
+    }
+    const castStats = inspectBucketQuality(combineLangBucket(servers, 'castellano'));
+    if (latStats.resolvableCount === 0 && castStats.resolvableCount > 0 && castStats.hasServerQualities) {
+      if (castStats.hasResolvableHd) return 'HD';
+      if (castStats.hasCam && !castStats.hasNonCam) return 'CAM';
+    }
+    let all = [];
+    Object.keys(servers).forEach(k => {
+      if (Array.isArray(servers[k]) && servers[k].length) all = all.concat(servers[k]);
+    });
+    const allStats = inspectBucketQuality(all);
+    if (allStats.hasResolvableHd) return 'HD';
+    if (allStats.hasServerQualities && allStats.hasCam && !allStats.hasNonCam) return 'CAM';
+    if (allStats.hasHd && allStats.resolvableCount === 0) return 'HD';
+  }
   return fallback ? String(fallback).toUpperCase() : '';
 }
 
@@ -1624,6 +1732,7 @@ export function probePoseidonHealth(slug, timeoutMs) {
       const blockedLockers = [];
       const byLang = {};
       let hasHd = false;
+      let hasResolvableHd = false;
       let hasCam = false;
       let totalServers = 0;
       let directCount = 0;
@@ -1634,29 +1743,42 @@ export function probePoseidonHealth(slug, timeoutMs) {
         if (!Array.isArray(list) || !list.length) continue;
         const norm = normalizePoseidonLang(lk);
         if (languages.indexOf(norm) < 0) languages.push(norm);
-        if (!byLang[norm]) byLang[norm] = { total: 0, direct: 0, hasHd: false };
+        if (!byLang[norm]) byLang[norm] = { total: 0, direct: 0, hasHd: false, hasResolvableHd: false, hasCam: false };
         for (let j = 0; j < list.length; j++) {
           const entry = list[j] || {};
           const locker = String(entry.cyberlocker || 'externo').toLowerCase();
           const q = String(entry.quality || '');
-          const isHd = /(?:HD|1080|720|4K)/i.test(q) && !/CAM/i.test(q);
+          const isHd = isHdQualityTag(q);
+          const isCam = isCamQualityTag(q);
+          const isDirect = isDirectCyberlockerName(locker);
           if (isHd) hasHd = true;
-          else if (/CAM|\bTS\b/i.test(q)) hasCam = true;
+          else if (isCam) hasCam = true;
           totalServers++;
           byLang[norm].total++;
           if (isHd) byLang[norm].hasHd = true;
-          if (isDirectCyberlockerName(locker)) {
+          if (isCam && isDirect) byLang[norm].hasCam = true;
+          if (isDirect) {
             directCount++;
             byLang[norm].direct++;
+            if (isHd) {
+              hasResolvableHd = true;
+              byLang[norm].hasResolvableHd = true;
+            }
           } else if (blockedLockers.indexOf(locker) < 0) {
             blockedLockers.push(locker);
           }
         }
       }
+      const prioQuality = (byLang.latino && byLang.latino.direct > 0)
+        ? (byLang.latino.hasResolvableHd ? 'HD' : (byLang.latino.hasCam ? 'CAM' : ''))
+        : ((byLang.castellano && byLang.castellano.direct > 0)
+          ? (byLang.castellano.hasResolvableHd ? 'HD' : (byLang.castellano.hasCam ? 'CAM' : ''))
+          : (hasResolvableHd ? 'HD' : (hasCam ? 'CAM' : '')));
       return {
         languages,
-        quality: hasHd ? 'HD' : (hasCam ? 'CAM' : ''),
+        quality: prioQuality,
         hasHd,
+        hasResolvableHd,
         totalServers,
         directCount,
         blockedLockers,
@@ -1675,7 +1797,7 @@ export function probePoseidonLanguages(slug, timeoutMs) {
     return {
       languages: h.languages,
       quality: h.quality,
-      hasHd: h.hasHd
+      hasHd: h.hasResolvableHd || h.hasHd
     };
   });
 }
@@ -1722,10 +1844,12 @@ export function fetchLiveServers(slug, timeoutMs) {
                   const code = extractVidHideCode(embed);
                   servers[normLang].push({ type: 'vidhide', code: code, url: embed, cyberlocker: 'vidhide', quality: s.quality || 'HD' });
                 } else if (embed.indexOf('vidara.to/e/') >= 0) {
-                  servers[normLang].push({ type: 'vidara', code: embed.split('/e/')[1], url: embed, cyberlocker: 'vidara', quality: s.quality || 'HD' });
+                  const rawCode = (embed.split('/e/')[1] || '').replace(/[/?#].*$/, '');
+                  servers[normLang].push({ type: 'vidara', code: rawCode, url: embed, cyberlocker: 'vidara', quality: s.quality || 'HD' });
                 } else if (embed.indexOf('streamwish') >= 0 || embed.indexOf('strwish') >= 0 || embed.indexOf('wish') >= 0) {
                   const parts = embed.split('/e/');
-                  servers[normLang].push({ type: 'streamwish', code: parts[1] || '', url: embed, cyberlocker: 'streamwish', quality: s.quality || 'HD' });
+                  const rawSwCode = (parts[1] || '').replace(/[/?#].*$/, '');
+                  servers[normLang].push({ type: 'streamwish', code: rawSwCode, url: embed, cyberlocker: 'streamwish', quality: s.quality || 'HD' });
                 } else if (embed.indexOf('voe.sx/e/') >= 0) {
                   servers[normLang].push({ type: 'voe', url: embed, cyberlocker: 'voesx', quality: s.quality || 'HD' });
                 } else if (embed.indexOf('dood') >= 0) {
@@ -1843,6 +1967,10 @@ function descriptorKey(c) {
   if (!c) return '';
   if (typeof c === 'string') return c;
   const t = String(c.type || c.cyberlocker || '').toLowerCase();
+  if (t === 'repelisplus' || t === 'nuuuppp') {
+    const rSlug = c.repelisSlug || c.slug || c.name || c.seriesName || '';
+    return 'repelisplus:' + rSlug + ':' + (c.season || '') + ':' + (c.episode || c.number || '') + ':' + (c.lang || c.preferredLang || '');
+  }
   const id = isVidHideHost(t + ' ' + (c.url || ''))
     ? (extractVidHideCode(c.code || c.url) || c.url || '')
     : (c.code || c.filecode || c.url || '');
@@ -1931,6 +2059,10 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
     : Promise.resolve(movieOrServers.servers || (movieOrServers.latino || movieOrServers.castellano || movieOrServers.spanish || movieOrServers.english || movieOrServers.subtitulado ? movieOrServers : null));
 
   return getServersPromise.then(serversMap => {
+    if (typeof movieOrServers === 'object') {
+      movieOrServers._actualLang = '';
+    }
+    const strictLangOnly = !!(opts && opts.strictLangOnly);
     const order = strictLangOrder(preferredLang || 'latino');
     const triedKeys = {};
     const failNotes = [];
@@ -1969,6 +2101,9 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
         const candidate = candidates[i];
         const dk = descriptorKey(candidate);
         if (dk) triedKeys[dk] = true;
+        if (candidate && typeof candidate === 'object' && providerOf(candidate) === 'repelisplus') {
+          candidate._actualLang = '';
+        }
         const started = Date.now();
         return resolveSingleDescriptor(candidate, timeoutMs).then(
           url => {
@@ -2072,11 +2207,13 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
         const winner = candidates[primaryIndex];
         if (typeof movieOrServers === 'object') {
           movieOrServers._lastError = '';
-          movieOrServers._actualLang = normLang;
+          const resolvedWinnerLang = (winner && typeof winner === 'object' && winner._actualLang) ? winner._actualLang : '';
+          movieOrServers._actualLang = resolvedWinnerLang || normLang;
           if (providerOf(winner) === 'repelisplus') {
             movieOrServers._sourceProvider = 'repelisplus';
             movieOrServers._actualQuality = '';
           } else {
+            movieOrServers._sourceProvider = '';
             movieOrServers._actualQuality = (winner && typeof winner === 'object' && winner.quality)
               ? String(winner.quality).toUpperCase()
               : (movieOrServers.quality || '');
@@ -2088,7 +2225,7 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
         }
         const out = [primaryUrl];
         const packedAlt = altStreamMap[primaryUrl];
-        if (packedAlt && out.indexOf(packedAlt) < 0) out.push(packedAlt);
+        if (packedAlt && !isHostCooled(packedAlt) && out.indexOf(packedAlt) < 0) out.push(packedAlt);
         if (!includeBackup || out.length >= 3) return out;
 
         // Respaldo: otro proveedor sano del mismo audio/calidad (nunca bajar HD -> CAM ni mezclar inglés aquí).
@@ -2110,29 +2247,33 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
         });
         if (!canUsePartner && !altCandidates.length) return out;
 
+        let raceSettled = false;
         let altP = canUsePartner
           ? winnerRes.partnerPromise.then(u => { if (u) return u; throw new Error('Sin respaldo en par'); })
           : Promise.reject(new Error('Sin alt'));
         altCandidates.forEach(cand => {
-          altP = altP.catch(() => resolveSingleDescriptor(cand, 2600));
+          altP = altP.catch(() => (raceSettled ? '' : resolveSingleDescriptor(cand, 2600)));
         });
         const altWaitMs = isProxyStreamUrl(primaryUrl)
           ? 2600
           : (winnerRes.partnerPromise ? 20 : 2200);
         let capTimer = null;
         const timeoutP = new Promise(resolve => {
-          capTimer = setTimeout(() => resolve(''), altWaitMs);
+          capTimer = setTimeout(() => { raceSettled = true; resolve(''); }, altWaitMs);
         });
         return Promise.race([
           altP.then(altUrl => {
+            raceSettled = true;
             if (capTimer) { clearTimeout(capTimer); capTimer = null; }
             return altUrl;
           }).catch(() => {
+            raceSettled = true;
             if (capTimer) { clearTimeout(capTimer); capTimer = null; }
             return '';
           }),
           timeoutP
         ]).then(altUrl => {
+          raceSettled = true;
           if (altUrl && out.indexOf(altUrl) < 0) {
             if (isProxyStreamUrl(primaryUrl) && !isProxyStreamUrl(altUrl)) {
               out.unshift(altUrl);
@@ -2155,7 +2296,7 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
     return resolveBucket(activeMap, order[0], 6500, true).catch(() => {
       // Etapa 2: refrescar servidores en vivo para recuperar el idioma principal antes de degradar de idioma.
       if (!needsLiveFetch && typeof movieOrServers === 'object' && !movieOrServers.repelisOnly &&
-        !(movieOrServers._liveCheckedAt && Date.now() - movieOrServers._liveCheckedAt < 60000) &&
+        (strictLangOnly || (opts && opts.forceFresh) || !(movieOrServers._liveCheckedAt && Date.now() - movieOrServers._liveCheckedAt < 60000)) &&
         (rawSlug || movieOrServers.name || movieOrServers.seriesName)) {
         const slugPromise = rawSlug ? Promise.resolve(rawSlug) : findSlugLive(movieOrServers, 4500);
         return slugPromise.then(slug => {
@@ -2188,6 +2329,7 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
       }
       throw new Error('Sin respaldo RepelisPlus en idioma principal');
     }).catch(() => {
+      if (strictLangOnly) throw new Error('Audio ' + order[0] + ' no disponible en modo estricto');
       // Etapa 3: cascada estricta de respaldo (p. ej. latino -> castellano -> english), nunca al azar.
       if (activeMap && typeof activeMap === 'object') {
         const fallbackLangs = order.slice(1);
@@ -2203,21 +2345,24 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
       }
       throw new Error('Ningún servidor en mapa respondió');
     }).catch(() => {
+      if (strictLangOnly) throw new Error('Audio ' + order[0] + ' no disponible en modo estricto');
       const direct = movieOrServers.stream || movieOrServers.url;
       if (direct) return resolveSingleDescriptor(direct, 4500).then(u => {
         if (typeof movieOrServers === 'object') {
           movieOrServers._lastError = '';
+          movieOrServers._sourceProvider = '';
           if (!movieOrServers._actualLang) {
             movieOrServers._actualLang = (Array.isArray(movieOrServers.languages) && movieOrServers.languages[0]) || order[0];
           }
         }
         const out = [u];
         const alt = altStreamMap[u];
-        if (alt && out.indexOf(alt) < 0) out.push(alt);
+        if (alt && !isHostCooled(alt) && out.indexOf(alt) < 0) out.push(alt);
         return out;
       });
       throw new Error('Sin enlace directo');
     }).catch(() => {
+      if (strictLangOnly) throw new Error('Audio ' + order[0] + ' no disponible en modo estricto');
       // Etapa 3.5: último respaldo multi-idioma en RepelisPlus si Poseidon falló en todos los idiomas.
       if (canTryRepelis) {
         if (!quietWarm) recordTrace('Poseidon falló en todos los idiomas → RepelisPlus multi-idioma', traceLabel);
@@ -2241,13 +2386,15 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
         if (repelisErrNote && errParts.indexOf(repelisErrNote) < 0) errParts.push(repelisErrNote);
         movieOrServers._lastError = (movieOrServers.repelisOnly && !canUseRepelisPlus(opts))
           ? 'Este título solo está disponible en la app de Android TV'
-          : (entries.length > 0 && !resolvable && !canTryRepelis
-            ? 'El proveedor solo tiene enlaces protegidos externos que no abren directo en TV'
-            : (errParts.length
-              ? 'En el proveedor no hay enlaces activos ahora (' + errParts.join(' · ') + ')'
-              : (entries.length > 0
-                ? 'Los servidores directos del proveedor no respondieron (caídos o error 502)'
-                : 'Sin enlaces de video disponibles en el proveedor ahora')));
+          : (strictLangOnly
+            ? ('No hay servidores activos para audio ' + order[0] + ' ahora')
+            : (entries.length > 0 && !resolvable && !canTryRepelis
+              ? 'El proveedor solo tiene enlaces protegidos externos que no abren directo en TV'
+              : (errParts.length
+                ? 'En el proveedor no hay enlaces activos ahora (' + errParts.join(' · ') + ')'
+                : (entries.length > 0
+                  ? 'Los servidores directos del proveedor no respondieron (caídos o error 502)'
+                  : 'Sin enlaces de video disponibles en el proveedor ahora'))));
         if (!quietWarm) recordTrace('Sin enlace activo: ' + movieOrServers._lastError, traceLabel);
       }
       return Promise.reject(new Error('Ningún servidor respondió'));
@@ -2268,13 +2415,26 @@ export function refreshPoseidonUrls(item, preferredLang, opts) {
   const canTryRepelis = canUseRepelisPlus(opts);
   const traceLabel = traceItemLabel(item);
 
+  const strictOnly = !!(opts && opts.strictLangOnly);
   if ((item.repelisOnly || item._sourceProvider === 'repelisplus') && canTryRepelis) {
+    const reqLang = preferredLang || item._preferredLang || item._actualLang || 'latino';
     return resolveRepelisPlus(item, {
-      lang: preferredLang || item._actualLang || 'latino',
+      lang: reqLang,
+      strictLangOnly: true,
       bypassCache: true,
       timeoutMs: 7500,
       forceRepelis: opts && opts.forceRepelis
     }).then(url => [url]).catch(err => {
+      if (strictOnly) throw err;
+      return resolveRepelisPlus(item, {
+        lang: reqLang,
+        strictLangOnly: false,
+        excludeLang: reqLang,
+        bypassCache: true,
+        timeoutMs: 7500,
+        forceRepelis: opts && opts.forceRepelis
+      }).then(url => [url]);
+    }).catch(err => {
       if (item.repelisOnly || (!item.slug && !item.name && !item.seriesName)) throw err;
       item._sourceProvider = '';
       return refreshPoseidonUrls(item, preferredLang, opts);
@@ -2299,6 +2459,21 @@ export function refreshPoseidonUrls(item, preferredLang, opts) {
     return false;
   };
 
+  const clearServerMapCache = mapObj => {
+    if (!mapObj || typeof mapObj !== 'object') return;
+    Object.keys(mapObj).forEach(lang => {
+      (mapObj[lang] || []).forEach(server => {
+        if (!server || typeof server !== 'object') return;
+        const kind = server.type || server.cyberlocker;
+        const code = server.code || server.filecode;
+        if (!code) return;
+        if (kind === 'vidhide' || isVidHideHost(server.url)) delete cache['vh_' + extractVidHideCode(code)];
+        else if (kind === 'vidara') delete cache[code];
+        else if (kind === 'streamwish') { delete cache[code]; delete cache['sw_' + code]; }
+      });
+    });
+  };
+
   const tryPoseidonLiveRefresh = () => {
     item._poseidonRefreshTried = true;
     recordTrace('↻ Renovando enlaces en vivo', traceLabel);
@@ -2309,27 +2484,25 @@ export function refreshPoseidonUrls(item, preferredLang, opts) {
     }).then(fresh => {
       const hasServers = fresh && Object.keys(fresh).some(lang => Array.isArray(fresh[lang]) && fresh[lang].length);
       if (!hasServers) throw new Error('Sin servidores nuevos');
-      const old = item.servers || {};
-      Object.keys(old).forEach(lang => {
-        (old[lang] || []).forEach(server => {
-          if (!server || typeof server !== 'object') return;
-          const kind = server.type || server.cyberlocker;
-          const code = server.code || server.filecode;
-          if (!code) return;
-          if (kind === 'vidhide' || isVidHideHost(server.url)) delete cache['vh_' + extractVidHideCode(code)];
-          else if (kind === 'vidara') delete cache[code];
-          else if (kind === 'streamwish') { delete cache[code]; delete cache['sw_' + code]; }
-        });
-      });
+      clearServerMapCache(item.servers);
+      clearServerMapCache(fresh);
       const box = {
         type: item.type,
         slug: item.slug,
-        repelisSlug: item.repelisSlug,
+        repelisSlug: item.repelisSlug || item._repelisSlug,
         name: item.name,
         seriesName: item.seriesName,
         season: item.season,
         number: item.number,
         servers: fresh
+      };
+      const syncItemFromBox = () => {
+        item.servers = fresh;
+        if (box._actualLang) item._actualLang = box._actualLang;
+        item._actualQuality = box._actualQuality || '';
+        item._sourceProvider = box._sourceProvider || '';
+        if (box._repelisSlug) item._repelisSlug = box._repelisSlug;
+        syncItemMetaFromServers(item, fresh);
       };
       return resolvePoseidonUrls(box, preferredLang, opts).then(urls => {
         if (canTryRepelis && urls[0] && (isHostCooled(urls[0]) || (prevHostWasCooled && hostOf(urls[0]) === hostOf(prevFailedUrl)))) {
@@ -2339,14 +2512,16 @@ export function refreshPoseidonUrls(item, preferredLang, opts) {
             bypassCache: true,
             timeoutMs: 7500,
             forceRepelis: opts && opts.forceRepelis
-          }).then(repUrl => [repUrl]).catch(() => urls);
+          }).then(repUrl => {
+            item.servers = fresh;
+            syncItemMetaFromServers(item, fresh);
+            return [repUrl];
+          }).catch(() => {
+            syncItemFromBox();
+            return urls;
+          });
         }
-        item.servers = fresh;
-        if (box._actualLang) item._actualLang = box._actualLang;
-        if (box._actualQuality) item._actualQuality = box._actualQuality;
-        if (box._sourceProvider) item._sourceProvider = box._sourceProvider;
-        if (box._repelisSlug) item._repelisSlug = box._repelisSlug;
-        syncItemMetaFromServers(item, fresh);
+        syncItemFromBox();
         return urls;
       });
     });
@@ -2360,13 +2535,17 @@ export function refreshPoseidonUrls(item, preferredLang, opts) {
       bypassCache: true,
       timeoutMs: 7500,
       forceRepelis: opts && opts.forceRepelis
-    }).then(url => [url]).catch(() => resolveRepelisPlus(item, {
-      lang: reqLang,
-      strictLangOnly: false,
-      bypassCache: true,
-      timeoutMs: 7500,
-      forceRepelis: opts && opts.forceRepelis
-    }).then(url => [url]));
+    }).then(url => [url]).catch(err => {
+      if (strictOnly) throw err;
+      return resolveRepelisPlus(item, {
+        lang: reqLang,
+        strictLangOnly: false,
+        excludeLang: reqLang,
+        bypassCache: true,
+        timeoutMs: 7500,
+        forceRepelis: opts && opts.forceRepelis
+      }).then(url => [url]);
+    });
   };
 
   // Si Poseidon ya se agotó/enfrió en todos sus nodos conocidos, ir directo a RepelisPlus sin perder tiempo re-raspando.

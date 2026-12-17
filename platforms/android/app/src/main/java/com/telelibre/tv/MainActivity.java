@@ -40,13 +40,17 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FilterInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -56,7 +60,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.GZIPInputStream;
+import java.util.zip.InflaterInputStream;
 
 /**
  * Contenedor de TeleLibre para Android TV / Google TV: carga la web empaquetada en assets/www
@@ -78,6 +84,10 @@ public class MainActivity extends Activity {
 
     private WebView web;
     private final Set<String> repelisCdnHosts = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private final AtomicBoolean apkUpdating = new AtomicBoolean(false);
+    private final Object tvProviderLock = new Object();
+    private Runnable pendingPauseTask = null;
+    private Runnable pendingVoiceTask = null;
     // Contenido pedido desde "Seguir viendo" de Google TV, esperando a que la app lo recoja.
     private volatile String pendingOpen = null;
     private volatile String pendingVoiceQuery = null;
@@ -137,8 +147,12 @@ public class MainActivity extends Activity {
         web.setFocusable(true);
         web.requestFocus();
         setContentView(web);
-        takeDeepLink(getIntent());
-        takeSearchIntent(getIntent());
+        if (ACTION_INSTALL_STATUS.equals(getIntent().getAction())) {
+            onInstallStatus(getIntent());
+        } else {
+            takeDeepLink(getIntent());
+            takeSearchIntent(getIntent());
+        }
         web.loadUrl("file:///android_asset/www/index.html");
     }
 
@@ -169,6 +183,15 @@ public class MainActivity extends Activity {
 
     /** Descarga la APK, comprueba que esté firmada con la misma llave y se la pasa al instalador de Android. */
     private void downloadAndInstall(String url) {
+        if (url == null || !url.startsWith("https://edwin042331-hue.github.io/telelibre/")) {
+            updateStatus("error", 0, "origen de actualización no permitido");
+            return;
+        }
+        if (!apkUpdating.compareAndSet(false, true)) return;
+        HttpURLConnection conn = null;
+        PackageInstaller installer = null;
+        int sessionId = -1;
+        File apk = new File(getCacheDir(), "update.apk");
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
                 // Primera vez: Android pide permitir que TeleLibre instale actualizaciones.
@@ -182,12 +205,16 @@ public class MainActivity extends Activity {
                 });
                 return;
             }
-            File apk = new File(getCacheDir(), "update.apk");
-            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+            conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setInstanceFollowRedirects(true);
             conn.setConnectTimeout(20000);
             conn.setReadTimeout(30000);
-            long total = conn.getContentLength();
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                updateStatus("error", 0, "HTTP " + code);
+                return;
+            }
+            long total = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N ? conn.getContentLengthLong() : conn.getContentLength();
             long done = 0;
             int lastPercent = -1;
             try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(apk)) {
@@ -203,18 +230,23 @@ public class MainActivity extends Activity {
                     }
                 }
             }
+            if ((total > 0 && done != total) || done <= 0) {
+                apk.delete();
+                updateStatus("error", 0, "descarga incompleta");
+                return;
+            }
             if (!sameSigner(apk)) {
                 apk.delete();
                 updateStatus("error", 0, "la descarga no está firmada con la llave de TeleLibre");
                 return;
             }
-            PackageInstaller installer = getPackageManager().getPackageInstaller();
+            installer = getPackageManager().getPackageInstaller();
             PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
             params.setAppPackageName(getPackageName());
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
             }
-            int sessionId = installer.createSession(params);
+            sessionId = installer.createSession(params);
             try (PackageInstaller.Session session = installer.openSession(sessionId)) {
                 try (InputStream src = new FileInputStream(apk); OutputStream dst = session.openWrite("telelibre.apk", 0, apk.length())) {
                     byte[] buf = new byte[65536];
@@ -229,10 +261,20 @@ public class MainActivity extends Activity {
                 PendingIntent pending = PendingIntent.getActivity(this, sessionId, callback, flags);
                 updateStatus("installing", 100, null);
                 session.commit(pending.getIntentSender());
+                sessionId = -1;
             }
         } catch (Exception e) {
             Log.w(TAG, "Actualización fallida: " + e);
+            apk.delete();
+            if (installer != null && sessionId >= 0) {
+                try { installer.abandonSession(sessionId); } catch (Exception ignored) {}
+            }
             updateStatus("error", 0, e.getMessage());
+        } finally {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Exception ignored) {}
+            }
+            apkUpdating.set(false);
         }
     }
 
@@ -433,10 +475,24 @@ public class MainActivity extends Activity {
         // Guardar el punto de la película antes de que Android congele la app (TV apagada o cambio de app).
         if (web != null) {
             final WebView w = web;
-            w.evaluateJavascript("window.__telelibreHidden && window.__telelibreHidden()", null);
-            w.postDelayed(() -> {
-                if (!activityResumed && w == web) w.onPause();
-            }, 200);
+            if (pendingPauseTask != null) {
+                w.removeCallbacks(pendingPauseTask);
+                pendingPauseTask = null;
+            }
+            final Runnable pauseNow = () -> {
+                if (!activityResumed && w == web) {
+                    pendingPauseTask = null;
+                    w.onPause();
+                }
+            };
+            pendingPauseTask = pauseNow;
+            w.evaluateJavascript("window.__telelibreHidden && window.__telelibreHidden()", value -> {
+                if (pendingPauseTask == pauseNow) {
+                    w.removeCallbacks(pauseNow);
+                    pauseNow.run();
+                }
+            });
+            w.postDelayed(pauseNow, 400);
         }
         super.onPause();
     }
@@ -446,17 +502,43 @@ public class MainActivity extends Activity {
         super.onResume();
         activityResumed = true;
         if (web == null) return;
+        if (pendingPauseTask != null) {
+            web.removeCallbacks(pendingPauseTask);
+            pendingPauseTask = null;
+        }
+        if (pendingVoiceTask != null) {
+            web.removeCallbacks(pendingVoiceTask);
+            pendingVoiceTask = null;
+        }
         web.onResume();
         web.requestFocus();
         js("window.__telelibreResume && window.__telelibreResume()");
         if (pendingVoiceDelivery) {
-            web.postDelayed(this::deliverPendingVoice, 80);
+            pendingVoiceTask = () -> {
+                pendingVoiceTask = null;
+                if (activityResumed && web != null) deliverPendingVoice();
+            };
+            web.postDelayed(pendingVoiceTask, 80);
         }
     }
 
     @Override
     protected void onDestroy() {
-        if (web != null) web.destroy();
+        if (web != null) {
+            final WebView w = web;
+            web = null;
+            if (pendingPauseTask != null) {
+                w.removeCallbacks(pendingPauseTask);
+                pendingPauseTask = null;
+            }
+            if (pendingVoiceTask != null) {
+                w.removeCallbacks(pendingVoiceTask);
+                pendingVoiceTask = null;
+            }
+            try { w.removeJavascriptInterface("TeleLibreNative"); } catch (Exception ignored) {}
+            if (w.getParent() instanceof ViewGroup) ((ViewGroup) w.getParent()).removeView(w);
+            w.destroy();
+        }
         super.onDestroy();
     }
 
@@ -466,38 +548,40 @@ public class MainActivity extends Activity {
      */
     private void writeWatchNext(String json) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
-        try {
-            ContentResolver cr = getContentResolver();
-            cr.delete(TvContract.WatchNextPrograms.CONTENT_URI, null, null);
-            JSONArray items = new JSONArray(json);
-            for (int i = 0; i < items.length(); i++) {
-                JSONObject o = items.getJSONObject(i);
-                boolean episode = "episode".equals(o.optString("type"));
-                boolean readyNext = o.optBoolean("readyNext", false);
-                ContentValues v = new ContentValues();
-                v.put(TvContract.WatchNextPrograms.COLUMN_TYPE,
-                        episode ? TvContract.WatchNextPrograms.TYPE_TV_EPISODE : TvContract.WatchNextPrograms.TYPE_MOVIE);
-                v.put(TvContract.WatchNextPrograms.COLUMN_WATCH_NEXT_TYPE,
-                        readyNext ? TvContract.WatchNextPrograms.WATCH_NEXT_TYPE_NEXT : TvContract.WatchNextPrograms.WATCH_NEXT_TYPE_CONTINUE);
-                v.put(TvContract.WatchNextPrograms.COLUMN_TITLE, o.optString("title"));
-                if (episode) {
-                    v.put(TvContract.WatchNextPrograms.COLUMN_EPISODE_TITLE, o.optString("subtitle"));
-                    int season = o.optInt("season", 0);
-                    int number = o.optInt("number", 0);
-                    if (season > 0) v.put(TvContract.WatchNextPrograms.COLUMN_SEASON_DISPLAY_NUMBER, String.valueOf(season));
-                    if (number > 0) v.put(TvContract.WatchNextPrograms.COLUMN_EPISODE_DISPLAY_NUMBER, String.valueOf(number));
+        synchronized (tvProviderLock) {
+            try {
+                ContentResolver cr = getContentResolver();
+                cr.delete(TvContract.WatchNextPrograms.CONTENT_URI, null, null);
+                JSONArray items = new JSONArray(json);
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject o = items.getJSONObject(i);
+                    boolean episode = "episode".equals(o.optString("type"));
+                    boolean readyNext = o.optBoolean("readyNext", false);
+                    ContentValues v = new ContentValues();
+                    v.put(TvContract.WatchNextPrograms.COLUMN_TYPE,
+                            episode ? TvContract.WatchNextPrograms.TYPE_TV_EPISODE : TvContract.WatchNextPrograms.TYPE_MOVIE);
+                    v.put(TvContract.WatchNextPrograms.COLUMN_WATCH_NEXT_TYPE,
+                            readyNext ? TvContract.WatchNextPrograms.WATCH_NEXT_TYPE_NEXT : TvContract.WatchNextPrograms.WATCH_NEXT_TYPE_CONTINUE);
+                    v.put(TvContract.WatchNextPrograms.COLUMN_TITLE, o.optString("title"));
+                    if (episode) {
+                        v.put(TvContract.WatchNextPrograms.COLUMN_EPISODE_TITLE, o.optString("subtitle"));
+                        int season = o.optInt("season", 0);
+                        int number = o.optInt("number", 0);
+                        if (season > 0) v.put(TvContract.WatchNextPrograms.COLUMN_SEASON_DISPLAY_NUMBER, String.valueOf(season));
+                        if (number > 0) v.put(TvContract.WatchNextPrograms.COLUMN_EPISODE_DISPLAY_NUMBER, String.valueOf(number));
+                    }
+                    v.put(TvContract.WatchNextPrograms.COLUMN_POSTER_ART_URI, o.optString("poster"));
+                    v.put(TvContract.WatchNextPrograms.COLUMN_POSTER_ART_ASPECT_RATIO, TvContract.WatchNextPrograms.ASPECT_RATIO_2_3);
+                    v.put(TvContract.WatchNextPrograms.COLUMN_LAST_PLAYBACK_POSITION_MILLIS, o.optLong("position"));
+                    v.put(TvContract.WatchNextPrograms.COLUMN_DURATION_MILLIS, o.optLong("duration"));
+                    v.put(TvContract.WatchNextPrograms.COLUMN_LAST_ENGAGEMENT_TIME_UTC_MILLIS, o.optLong("at"));
+                    v.put(TvContract.WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID, o.optString("key"));
+                    v.put(TvContract.WatchNextPrograms.COLUMN_INTENT_URI, "telelibre://open?key=" + Uri.encode(o.optString("key")));
+                    cr.insert(TvContract.WatchNextPrograms.CONTENT_URI, v);
                 }
-                v.put(TvContract.WatchNextPrograms.COLUMN_POSTER_ART_URI, o.optString("poster"));
-                v.put(TvContract.WatchNextPrograms.COLUMN_POSTER_ART_ASPECT_RATIO, TvContract.WatchNextPrograms.ASPECT_RATIO_2_3);
-                v.put(TvContract.WatchNextPrograms.COLUMN_LAST_PLAYBACK_POSITION_MILLIS, o.optLong("position"));
-                v.put(TvContract.WatchNextPrograms.COLUMN_DURATION_MILLIS, o.optLong("duration"));
-                v.put(TvContract.WatchNextPrograms.COLUMN_LAST_ENGAGEMENT_TIME_UTC_MILLIS, o.optLong("at"));
-                v.put(TvContract.WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID, o.optString("key"));
-                v.put(TvContract.WatchNextPrograms.COLUMN_INTENT_URI, "telelibre://open?key=" + Uri.encode(o.optString("key")));
-                cr.insert(TvContract.WatchNextPrograms.CONTENT_URI, v);
+            } catch (Exception e) {
+                Log.w(TAG, "No se pudo actualizar Seguir viendo: " + e);
             }
-        } catch (Exception e) {
-            Log.w(TAG, "No se pudo actualizar Seguir viendo: " + e);
         }
     }
 
@@ -549,54 +633,56 @@ public class MainActivity extends Activity {
      */
     private void writeShowcaseChannel(String json) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
-        try {
-            ContentResolver cr = getContentResolver();
-            boolean[] browsableOut = new boolean[] { false };
-            long channelId = findShowcaseChannelId(cr, browsableOut);
-            if (channelId < 0) {
-                ContentValues ch = new ContentValues();
-                ch.put(TvContract.Channels.COLUMN_TYPE, TvContract.Channels.TYPE_PREVIEW);
-                ch.put(TvContract.Channels.COLUMN_DISPLAY_NAME, "TeleLibre · Top 10 y Estrenos");
-                ch.put(TvContract.Channels.COLUMN_APP_LINK_INTENT_URI, "telelibre://open?key=home");
-                ch.put(TvContract.Channels.COLUMN_INTERNAL_PROVIDER_ID, SHOWCASE_CHANNEL_PROVIDER_ID);
-                ch.put(TvContract.Channels.COLUMN_SEARCHABLE, 1);
-                Uri inserted = cr.insert(TvContract.Channels.CONTENT_URI, ch);
-                if (inserted != null) {
-                    channelId = ContentUris.parseId(inserted);
+        synchronized (tvProviderLock) {
+            try {
+                ContentResolver cr = getContentResolver();
+                boolean[] browsableOut = new boolean[] { false };
+                long channelId = findShowcaseChannelId(cr, browsableOut);
+                if (channelId < 0) {
+                    ContentValues ch = new ContentValues();
+                    ch.put(TvContract.Channels.COLUMN_TYPE, TvContract.Channels.TYPE_PREVIEW);
+                    ch.put(TvContract.Channels.COLUMN_DISPLAY_NAME, "TeleLibre · Top 10 y Estrenos");
+                    ch.put(TvContract.Channels.COLUMN_APP_LINK_INTENT_URI, "telelibre://open?key=home");
+                    ch.put(TvContract.Channels.COLUMN_INTERNAL_PROVIDER_ID, SHOWCASE_CHANNEL_PROVIDER_ID);
+                    ch.put(TvContract.Channels.COLUMN_SEARCHABLE, 1);
+                    Uri inserted = cr.insert(TvContract.Channels.CONTENT_URI, ch);
+                    if (inserted != null) {
+                        channelId = ContentUris.parseId(inserted);
+                        writeChannelLogo(channelId);
+                        TvContract.requestChannelBrowsable(this, channelId);
+                    }
+                } else {
                     writeChannelLogo(channelId);
-                    TvContract.requestChannelBrowsable(this, channelId);
+                    if (!browsableOut[0]) TvContract.requestChannelBrowsable(this, channelId);
                 }
-            } else {
-                writeChannelLogo(channelId);
-                if (!browsableOut[0]) TvContract.requestChannelBrowsable(this, channelId);
-            }
-            if (channelId < 0) return;
+                if (channelId < 0) return;
 
-            cr.delete(
-                    TvContract.PreviewPrograms.CONTENT_URI,
-                    TvContract.PreviewPrograms.COLUMN_CHANNEL_ID + "=?",
-                    new String[] { String.valueOf(channelId) }
-            );
-            JSONArray items = new JSONArray(json);
-            for (int i = 0; i < items.length(); i++) {
-                JSONObject o = items.getJSONObject(i);
-                boolean isSeries = "series".equals(o.optString("type"));
-                ContentValues v = new ContentValues();
-                v.put(TvContract.PreviewPrograms.COLUMN_CHANNEL_ID, channelId);
-                v.put(TvContract.PreviewPrograms.COLUMN_TYPE,
-                        isSeries ? TvContract.PreviewPrograms.TYPE_TV_SERIES : TvContract.PreviewPrograms.TYPE_MOVIE);
-                v.put(TvContract.PreviewPrograms.COLUMN_TITLE, o.optString("title"));
-                v.put(TvContract.PreviewPrograms.COLUMN_SHORT_DESCRIPTION, o.optString("subtitle"));
-                v.put(TvContract.PreviewPrograms.COLUMN_POSTER_ART_URI, o.optString("poster"));
-                v.put(TvContract.PreviewPrograms.COLUMN_POSTER_ART_ASPECT_RATIO, TvContract.PreviewPrograms.ASPECT_RATIO_16_9);
-                v.put(TvContract.PreviewPrograms.COLUMN_INTERNAL_PROVIDER_ID, o.optString("key"));
-                v.put(TvContract.PreviewPrograms.COLUMN_INTENT_URI, "telelibre://open?key=" + Uri.encode(o.optString("key")));
-                v.put(TvContract.PreviewPrograms.COLUMN_WEIGHT, Math.max(1, 100 - i));
-                v.put(TvContract.PreviewPrograms.COLUMN_SEARCHABLE, 1);
-                cr.insert(TvContract.PreviewPrograms.CONTENT_URI, v);
+                cr.delete(
+                        TvContract.PreviewPrograms.CONTENT_URI,
+                        TvContract.PreviewPrograms.COLUMN_CHANNEL_ID + "=?",
+                        new String[] { String.valueOf(channelId) }
+                );
+                JSONArray items = new JSONArray(json);
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject o = items.getJSONObject(i);
+                    boolean isSeries = "series".equals(o.optString("type"));
+                    ContentValues v = new ContentValues();
+                    v.put(TvContract.PreviewPrograms.COLUMN_CHANNEL_ID, channelId);
+                    v.put(TvContract.PreviewPrograms.COLUMN_TYPE,
+                            isSeries ? TvContract.PreviewPrograms.TYPE_TV_SERIES : TvContract.PreviewPrograms.TYPE_MOVIE);
+                    v.put(TvContract.PreviewPrograms.COLUMN_TITLE, o.optString("title"));
+                    v.put(TvContract.PreviewPrograms.COLUMN_SHORT_DESCRIPTION, o.optString("subtitle"));
+                    v.put(TvContract.PreviewPrograms.COLUMN_POSTER_ART_URI, o.optString("poster"));
+                    v.put(TvContract.PreviewPrograms.COLUMN_POSTER_ART_ASPECT_RATIO, TvContract.PreviewPrograms.ASPECT_RATIO_16_9);
+                    v.put(TvContract.PreviewPrograms.COLUMN_INTERNAL_PROVIDER_ID, o.optString("key"));
+                    v.put(TvContract.PreviewPrograms.COLUMN_INTENT_URI, "telelibre://open?key=" + Uri.encode(o.optString("key")));
+                    v.put(TvContract.PreviewPrograms.COLUMN_WEIGHT, Math.max(1, 100 - i));
+                    v.put(TvContract.PreviewPrograms.COLUMN_SEARCHABLE, 1);
+                    cr.insert(TvContract.PreviewPrograms.CONTENT_URI, v);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "No se pudo actualizar Top 10 / Estrenos en Google TV: " + e);
             }
-        } catch (Exception e) {
-            Log.w(TAG, "No se pudo actualizar Top 10 / Estrenos en Google TV: " + e);
         }
     }
 
@@ -659,16 +745,18 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean requestHomeChannel() {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false;
-            try {
-                ContentResolver cr = getContentResolver();
-                long channelId = findShowcaseChannelId(cr, null);
-                if (channelId >= 0) {
-                    writeChannelLogo(channelId);
-                    TvContract.requestChannelBrowsable(MainActivity.this, channelId);
-                    return true;
+            synchronized (tvProviderLock) {
+                try {
+                    ContentResolver cr = getContentResolver();
+                    long channelId = findShowcaseChannelId(cr, null);
+                    if (channelId >= 0) {
+                        writeChannelLogo(channelId);
+                        TvContract.requestChannelBrowsable(MainActivity.this, channelId);
+                        return true;
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "No se pudo solicitar visibilidad del carrusel: " + e);
                 }
-            } catch (Exception e) {
-                Log.w(TAG, "No se pudo solicitar visibilidad del carrusel: " + e);
             }
             return false;
         }
@@ -705,23 +793,18 @@ public class MainActivity extends Activity {
         public void registerRepelisHost(final String host) {
             if (host == null) return;
             String clean = host.trim().toLowerCase(Locale.US);
-            if (clean.isEmpty() || clean.length() > 128 || !clean.matches("^[a-z0-9.-]+$")) return;
-            if ("localhost".equals(clean) || clean.endsWith(".local") || clean.startsWith("127.")
-                    || clean.startsWith("10.") || clean.startsWith("192.168.") || clean.equals("0.0.0.0")) {
-                return;
-            }
-            if (clean.matches("^172\\.(1[6-9]|2\\d|3[0-1])\\..*")) return;
+            if (clean.isEmpty() || clean.length() > 128 || !clean.matches("^[a-z0-9.-]+$") || isBlockedPrivateHost(clean)) return;
             repelisCdnHosts.add(clean);
         }
 
         @JavascriptInterface
-        public void syncBeacon(final String url, final String jsonBody) {
-            if (url == null || !url.startsWith("https://telelibre-cuentas.netlify.app/")) return;
-            if (jsonBody == null || jsonBody.isEmpty() || jsonBody.length() > 200000) return;
+        public boolean syncBeacon(final String url, final String jsonBody) {
+            if (url == null || !url.startsWith("https://telelibre-cuentas.netlify.app/")) return false;
+            if (jsonBody == null || jsonBody.isEmpty() || jsonBody.length() > 200000) return false;
             new Thread(() -> {
                 HttpURLConnection conn = null;
                 try {
-                    byte[] payload = jsonBody.getBytes("UTF-8");
+                    byte[] payload = jsonBody.getBytes(StandardCharsets.UTF_8);
                     conn = (HttpURLConnection) new URL(url).openConnection();
                     conn.setConnectTimeout(6000);
                     conn.setReadTimeout(8000);
@@ -732,7 +815,23 @@ public class MainActivity extends Activity {
                     try (OutputStream out = conn.getOutputStream()) {
                         out.write(payload);
                     }
-                    conn.getResponseCode();
+                    int code = conn.getResponseCode();
+                    if (code >= 200 && code < 300) {
+                        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                        try (InputStream in = conn.getInputStream()) {
+                            byte[] chunk = new byte[4096];
+                            int n;
+                            while (in != null && (n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+                        }
+                        String respText = new String(buf.toByteArray(), StandardCharsets.UTF_8).trim();
+                        if (!respText.isEmpty() && respText.startsWith("{")) {
+                            JSONObject obj = new JSONObject(respText);
+                            long newRev = obj.optLong("rev", -1L);
+                            if (!obj.optBoolean("stale", false) && newRev >= 0) {
+                                js("window.__telelibreBeaconAck && window.__telelibreBeaconAck(" + newRev + ")");
+                            }
+                        }
+                    }
                 } catch (Exception e) {
                     Log.w(TAG, "syncBeacon falló: " + e);
                 } finally {
@@ -741,7 +840,20 @@ public class MainActivity extends Activity {
                     }
                 }
             }).start();
+            return true;
         }
+    }
+
+    private static boolean isBlockedPrivateHost(String host) {
+        if (host == null || host.isEmpty()) return true;
+        String clean = host.trim().toLowerCase(Locale.US);
+        if ("localhost".equals(clean) || "::1".equals(clean) || "[::1]".equals(clean)
+                || clean.endsWith(".local") || clean.endsWith(".internal")
+                || clean.startsWith("127.") || clean.startsWith("10.")
+                || clean.startsWith("192.168.") || clean.startsWith("169.254.") || clean.equals("0.0.0.0")) {
+            return true;
+        }
+        return clean.matches("^172\\.(1[6-9]|2\\d|3[0-1])\\..*");
     }
 
     private WebResourceResponse interceptRepelisRequest(WebResourceRequest request) {
@@ -798,6 +910,9 @@ public class MainActivity extends Activity {
             for (int hop = 0; hop < 5; hop++) {
                 URL targetUrl = new URL(currentUrl);
                 String hopHost = targetUrl.getHost() != null ? targetUrl.getHost().toLowerCase(Locale.US) : "";
+                if (isBlockedPrivateHost(hopHost)) {
+                    throw new IOException("Host bloqueado en redirección: " + hopHost);
+                }
                 if ("repelisplus.my".equals(hopHost) || hopHost.endsWith(".repelisplus.my")) {
                     hopReferer = "https://repelisplus.my/";
                     hopOrigin = null;
@@ -810,6 +925,9 @@ public class MainActivity extends Activity {
                 } else if ("ibra.lat".equals(hopHost) || hopHost.endsWith(".ibra.lat") || repelisCdnHosts.contains(hopHost)) {
                     hopReferer = "https://nupload.my/";
                     hopOrigin = "https://nupload.my";
+                } else {
+                    hopReferer = null;
+                    hopOrigin = null;
                 }
 
                 conn = (HttpURLConnection) targetUrl.openConnection();
@@ -833,7 +951,8 @@ public class MainActivity extends Activity {
                     }
                     URL resolvedUrl = new URL(targetUrl, location.trim());
                     String resolvedScheme = resolvedUrl.getProtocol();
-                    if (!"http".equalsIgnoreCase(resolvedScheme) && !"https".equalsIgnoreCase(resolvedScheme)) {
+                    if ((!"http".equalsIgnoreCase(resolvedScheme) && !"https".equalsIgnoreCase(resolvedScheme))
+                            || isBlockedPrivateHost(resolvedUrl.getHost())) {
                         break;
                     }
                     conn.disconnect();
@@ -844,12 +963,20 @@ public class MainActivity extends Activity {
                 break;
             }
 
-            if (conn == null) return null;
+            if (conn == null || (code >= 300 && code < 400) || code < 100 || code >= 600) {
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Exception ignored) {}
+                }
+                Map<String, String> redirErrHeaders = new HashMap<>();
+                redirErrHeaders.put("Access-Control-Allow-Origin", "*");
+                return new WebResourceResponse("text/plain", "UTF-8", 502, "Bad Gateway", redirErrHeaders, new ByteArrayInputStream(new byte[0]));
+            }
             if (code >= 400) {
                 Log.w(TAG, "Proxy RepelisPlus HTTP " + code + " en " + currentUrl);
             }
             String reason = conn.getResponseMessage();
-            if (reason == null || reason.trim().isEmpty()) {
+            if (reason != null) reason = reason.replaceAll("[^\\x20-\\x7E]", "").trim();
+            if (reason == null || reason.isEmpty()) {
                 reason = (code >= 200 && code < 400) ? "OK" : "Error";
             }
 
@@ -863,7 +990,9 @@ public class MainActivity extends Activity {
                 else if (path.endsWith(".m3u8") || query.contains("s=")) mime = "application/vnd.apple.mpegurl";
                 else mime = "text/html";
             }
-            String encoding = (mime.startsWith("video/") || "application/octet-stream".equals(mime)) ? null : "UTF-8";
+            boolean isTextMime = mime.startsWith("text/") || mime.contains("json") || mime.contains("xml")
+                    || mime.contains("javascript") || mime.contains("mpegurl");
+            String encoding = isTextMime ? "UTF-8" : null;
 
             Map<String, String> respHeaders = new HashMap<>();
             String ce = conn.getContentEncoding();
@@ -880,14 +1009,31 @@ public class MainActivity extends Activity {
             respHeaders.put("Access-Control-Expose-Headers", "Content-Length, Content-Range");
 
             InputStream body = "HEAD".equalsIgnoreCase(method)
-                    ? new ByteArrayInputStream(new byte[0])
+                    ? null
                     : ((code >= 400) ? conn.getErrorStream() : conn.getInputStream());
             if (body == null) {
-                body = new ByteArrayInputStream(new byte[0]);
-            } else if (!"HEAD".equalsIgnoreCase(method) && hasContentEncoding && ce.toLowerCase(Locale.US).contains("gzip")) {
-                body = new GZIPInputStream(body);
+                try { conn.disconnect(); } catch (Exception ignored) {}
+                conn = null;
+                return new WebResourceResponse(mime, encoding, code, reason, respHeaders, new ByteArrayInputStream(new byte[0]));
             }
-            return new WebResourceResponse(mime, encoding, code, reason, respHeaders, body);
+            if (hasContentEncoding) {
+                String ceLower = ce.toLowerCase(Locale.US);
+                if (ceLower.contains("gzip")) body = new GZIPInputStream(body);
+                else if (ceLower.contains("deflate")) body = new InflaterInputStream(body);
+            }
+            final HttpURLConnection finalConn = conn;
+            conn = null;
+            InputStream guardedBody = new FilterInputStream(body) {
+                @Override
+                public void close() throws IOException {
+                    try {
+                        super.close();
+                    } finally {
+                        try { finalConn.disconnect(); } catch (Exception ignored) {}
+                    }
+                }
+            };
+            return new WebResourceResponse(mime, encoding, code, reason, respHeaders, guardedBody);
         } catch (Exception e) {
             Log.w(TAG, "Error en proxy RepelisPlus: " + e);
             if (conn != null) {

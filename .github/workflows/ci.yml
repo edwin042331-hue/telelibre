@@ -22,6 +22,8 @@ jobs:
   web:
     name: Tests, web y paquetes Samsung/LG
     runs-on: ubuntu-latest
+    outputs:
+      version_code: ${{ steps.ver.outputs.code }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -30,9 +32,19 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - name: Calcular build efectivo
+        id: ver
+        run: |
+          CODE="${{ github.run_number }}"
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            PUB_JSON="$(curl -fsSL https://edwin042331-hue.github.io/telelibre/version.json || true)"
+            KEEP_CODE="$(node -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8')).version;try{const d=JSON.parse(process.argv[1]||'{}');if(d.version===pkg&&Number(d.build)>0)process.stdout.write(String(d.build));}catch{}" "$PUB_JSON")"
+            if [ -n "$KEEP_CODE" ]; then CODE="$KEEP_CODE"; fi
+          fi
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
       - name: Compilar web
         env:
-          VERSION_CODE: ${{ github.run_number }}
+          VERSION_CODE: ${{ steps.ver.outputs.code }}
         run: npm run build
       # Las TVs viejas (webOS 3 / Tizen 3) solo entienden ES5: si algo moderno se cuela, se frena aquí.
       - run: node scripts/check-es5.mjs
@@ -45,6 +57,8 @@ jobs:
 
       # La app avisa en la TV cuando hay una versión más nueva que la instalada.
       - name: version.json
+        env:
+          VERSION_CODE: ${{ steps.ver.outputs.code }}
         run: node scripts/write-version.mjs
 
       # Revisión nocturna: qué canales responden. En los demás builds se conserva la última publicada.
@@ -111,7 +125,7 @@ jobs:
       # Sin la llave (por ejemplo en pull requests de otros) se genera una APK de depuración.
       - name: Compilar APK
         env:
-          VERSION_CODE: ${{ github.run_number }}
+          VERSION_CODE: ${{ needs.web.outputs.version_code }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |

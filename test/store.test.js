@@ -17,7 +17,7 @@ globalThis.localStorage = {
   removeItem: k => { mem.delete(k); }
 };
 
-const { save, load, storageUsage } = await import('../src/store.js');
+const { save, load, storageUsage, useProfile, saveProgress, saveHeartbeat, clearProgress, advanceSeriesProgress, getProgress } = await import('../src/store.js');
 
 test('con la memoria llena, Mi lista y el progreso desplazan a las cachés (nunca al revés)', () => {
   assert.equal(save('cache:grande', 'x'.repeat(1200)), true);
@@ -31,4 +31,34 @@ test('con la memoria llena, Mi lista y el progreso desplazan a las cachés (nunc
   assert.equal(load('cache:chica', null).length, 500);
   assert.equal(load('favorites', [])[0].key, 'a');
   assert.ok(storageUsage().total > 0);
+});
+
+test('v1.17.7: saveProgress (>95%), clearProgress y advanceSeriesProgress limpian heartbeat beat', () => {
+  // Limpia cachés previas de la prueba anterior para respetar cuota sintética de 2000 chars
+  save('cache:chica', '');
+  save('favorites', []);
+  useProfile('p1');
+  const m = { type: 'movie', key: 'bm1', name: 'P1', poster: 'p.jpg' };
+  saveProgress(m, 100, 1000);
+  saveHeartbeat(m, 250, 1000);
+  assert.equal(load('u:p1:beat', null).k, 'bm1');
+
+  // Al superar >95%, beat debe desaparecer para que readUser() no resucite progreso ya terminado
+  saveProgress(m, 960, 1000);
+  assert.equal(load('u:p1:beat', null), null);
+
+  // Al limpiar manualmente un progreso, beat también se borra
+  saveProgress(m, 300, 1000);
+  saveHeartbeat(m, 340, 1000);
+  clearProgress('bm1');
+  assert.equal(load('u:p1:beat', null), null);
+  assert.equal(getProgress('bm1'), null);
+
+  // Al avanzar al siguiente episodio, beat del episodio previo se elimina
+  const ep1 = { type: 'episode', key: 'e1', seriesKey: 's1', seriesName: 'S', season: 1, number: 1, title: 'E1' };
+  const ep2 = { type: 'episode', key: 'e2', seriesKey: 's1', seriesName: 'S', season: 1, number: 2, title: 'E2' };
+  saveProgress(ep1, 200, 1000);
+  saveHeartbeat(ep1, 450, 1000);
+  advanceSeriesProgress(ep1, ep2);
+  assert.equal(load('u:p1:beat', null), null);
 });

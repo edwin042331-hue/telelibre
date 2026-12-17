@@ -8,7 +8,7 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const distDir = join(ROOT, 'dist');
 const assetsDir = join(distDir, 'assets');
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-const build = Number(process.env.GITHUB_RUN_NUMBER || process.env.VERSION_CODE || 0) || 0;
+const build = Number(process.env.VERSION_CODE || process.env.GITHUB_RUN_NUMBER || 0) || 0;
 
 const entryFile = readdirSync(assetsDir).find(f => /^index-legacy-[A-Za-z0-9_-]+\.js$/.test(f));
 if (!entryFile) {

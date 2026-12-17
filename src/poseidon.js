@@ -1,7 +1,7 @@
 // Catálogo y filas para la sección Poseidon (Estrenos de Cine HD y CAM)
 import { getText } from './net.js';
 import { state, continueWatching } from './store.js';
-import { findSlugLive, probePoseidonLanguages, fetchLiveServers, isVidHideHost, deriveQualityFromServers, isResolvableServer, inspectRepelisTitle, loadRepelisLiveFeed } from './resolvers.js';
+import { findSlugLive, probePoseidonHealth, fetchLiveServers, isVidHideHost, deriveQualityFromServers, isResolvableServer, inspectRepelisTitle, loadRepelisLiveFeed, isCamQualityTag, isHdQualityTag, hasPendingCamUpgrade, normalizePoseidonLang } from './resolvers.js';
 
 function smallImage(url, size) {
   if (typeof url !== 'string' || !/^https:\/\/image\.tmdb\.org\/t\/p\/(original|w[0-9]+)\/[A-Za-z0-9._-]+$/.test(url)) return '';
@@ -1683,6 +1683,18 @@ export function refreshPoseidonRemote(onUpdate) {
         if (nextHash === cachedCatalogHash) return null;
         cachedMovies = parsed.map(formatPoseidonMovie);
         cachedCatalogHash = nextHash;
+        if (liveFeedCache) {
+          const freshByKey = {};
+          cachedMovies.forEach(m => { if (m && m.key) freshByKey[m.key] = m; });
+          ['latestMovies', 'trendingMovies', 'premierMovies'].forEach(listName => {
+            const arr = liveFeedCache[listName];
+            if (!Array.isArray(arr)) return;
+            for (let i = 0; i < arr.length; i++) {
+              const srcItem = arr[i] && freshByKey[arr[i].key];
+              if (srcItem) propagateUpdatedFields(arr[i], srcItem);
+            }
+          });
+        }
         if (typeof onUpdate === 'function') onUpdate(cachedMovies);
         return cachedMovies;
       }
@@ -1936,9 +1948,10 @@ function serverSortPriority(s) {
   return 5;
 }
 
-function isHdQualityValue(q) {
-  const up = String(q || '').toUpperCase();
-  return !!up && up.indexOf('CAM') < 0 && /(?:HD|1080|720|4K)/.test(up);
+function serverSignature(s) {
+  if (!s) return '';
+  if (typeof s === 'string') return s;
+  return String(s.type || s.cyberlocker || '') + ':' + String(s.code || s.filecode || s.url || '');
 }
 
 function firstStreamTarget(servers) {
@@ -1968,21 +1981,22 @@ function propagateUpdatedFields(target, source) {
 export function syncPoseidonCatalogItem(updated) {
   if (!updated || !updated.key) return { upgradedToHd: false, changed: false };
   const prevQuality = String(updated.quality || '').toUpperCase();
+  const prevHadPendingCam = hasPendingCamUpgrade(updated);
   const prevLangsKey = (Array.isArray(updated.languages) ? updated.languages : []).join(',');
   const rawServers = updated.servers && typeof updated.servers === 'object' ? updated.servers : {};
   const cleanServers = {};
 
   Object.keys(rawServers).forEach(rawLang => {
-    const normLang = rawLang === 'spanish' ? 'castellano' : (rawLang === 'subtitulado' ? 'english' : String(rawLang || '').toLowerCase());
+    const normLang = normalizePoseidonLang(rawLang) || String(rawLang || '').toLowerCase();
     const list = Array.isArray(rawServers[rawLang]) ? rawServers[rawLang] : [];
     if (!list.length) return;
     const prevList = Array.isArray(cleanServers[normLang]) ? cleanServers[normLang] : [];
     const combined = prevList.concat(list);
-    const langHasHd = combined.some(s => isHdQualityValue(s && s.quality));
+    const langHasHd = combined.some(s => isResolvableServer(s) && isHdQualityTag(s && s.quality));
     const filtered = langHasHd
-      ? combined.filter(s => String((s && s.quality) || '').toUpperCase() !== 'CAM')
+      ? combined.filter(s => !isCamQualityTag(s && s.quality))
       : combined.slice();
-    filtered.sort((a, b) => serverSortPriority(a) - serverSortPriority(b));
+    filtered.sort((a, b) => (isCamQualityTag(a && a.quality) ? 1 : 0) - (isCamQualityTag(b && b.quality) ? 1 : 0) || serverSortPriority(a) - serverSortPriority(b));
     cleanServers[normLang] = filtered;
   });
 
@@ -2020,7 +2034,8 @@ export function syncPoseidonCatalogItem(updated) {
   }
 
   const nextQuality = String(updated.quality || '').toUpperCase();
-  const upgradedToHd = prevQuality === 'CAM' && nextQuality === 'HD';
+  const upgradedToHd = (isCamQualityTag(prevQuality) && nextQuality === 'HD') ||
+    (prevHadPendingCam && !hasPendingCamUpgrade(updated) && nextQuality === 'HD');
   const changed = upgradedToHd || (nextQuality !== prevQuality) || (langs.join(',') !== prevLangsKey) || Object.keys(cleanServers).length > 0;
   return { upgradedToHd, changed };
 }
@@ -2035,7 +2050,7 @@ export function autoUpgradeCamFromLiveFeed(liveFeed) {
   });
   const now = Date.now();
   const candidates = getPoseidonMoviesSync().filter(m =>
-    m && m.type === 'movie' && String(m.quality || '').toUpperCase() === 'CAM' &&
+    m && m.type === 'movie' && hasPendingCamUpgrade(m) &&
     liveByKey[m.key] && (!m._camAutoCheckedAt || now - m._camAutoCheckedAt > 30 * 60 * 1000)
   ).slice(0, 4);
   if (!candidates.length) return Promise.resolve(0);
@@ -2047,14 +2062,25 @@ export function autoUpgradeCamFromLiveFeed(liveFeed) {
       m._camAutoCheckedAt = Date.now();
       const slug = m.slug || (liveByKey[m.key] && liveByKey[m.key].slug) || '';
       if (!slug) return null;
-      return probePoseidonLanguages(slug, 4500).then(probe => {
-        if (!probe || !probe.hasHd) return null;
+      return probePoseidonHealth(slug, 4500).then(probe => {
+        if (!probe || !probe.hasResolvableHd) return null;
         return fetchLiveServers(slug, 5500).then(fresh => {
           if (!fresh || typeof fresh !== 'object') return null;
           const keys = Object.keys(fresh).filter(k => Array.isArray(fresh[k]) && fresh[k].length > 0);
           if (!keys.length) return null;
           const merged = Object.assign({}, m.servers || {});
-          keys.forEach(k => { merged[k] = fresh[k]; });
+          keys.forEach(k => {
+            const freshList = fresh[k].slice();
+            const prevList = Array.isArray(merged[k]) ? merged[k] : [];
+            const seen = {};
+            freshList.forEach(s => { const sig = serverSignature(s); if (sig) seen[sig] = true; });
+            prevList.forEach(s => {
+              if (!isResolvableServer(s)) return;
+              const sig = serverSignature(s);
+              if (sig && !seen[sig]) { seen[sig] = true; freshList.push(s); }
+            });
+            merged[k] = freshList;
+          });
           m.servers = merged;
           if (!m.slug) m.slug = slug;
           const syncRes = syncPoseidonCatalogItem(m);

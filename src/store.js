@@ -321,6 +321,7 @@ export function saveProgress(item, t, d) {
   // Vista casi completa: sale de "Continuar viendo" (y un episodio queda marcado como visto, limpiando episodios viejos de la serie).
   if (t > d * 0.95) {
     delete state.progress[item.key];
+    remove(userKey('beat'));
     if (item.type === 'episode') {
       markWatched(item.key);
       if (item.seriesKey) {
@@ -392,6 +393,7 @@ export function advanceSeriesProgress(watchedEp, nextEp) {
       at: stamp(state.progress[nextEp.key])
     };
   }
+  remove(userKey('beat'));
   const keys = Object.keys(state.progress).sort((a, b) => state.progress[b].at - state.progress[a].at);
   keys.slice(MAX_PROGRESS).forEach(k => { delete state.progress[k]; });
   save(userKey('progress'), state.progress);
@@ -403,6 +405,7 @@ export function getProgress(key) {
 
 export function clearProgress(key) {
   delete state.progress[key];
+  remove(userKey('beat'));
   save(userKey('progress'), state.progress);
 }
 

@@ -86,7 +86,9 @@ export function pack(list, read, kidsPin) {
     else {
       Object.keys(u.progress).forEach(k => {
         const e = u.progress[k];
-        if (e && !isPrivate(e.item)) map[id + 'p|' + k] = { i: slim(e.item), t: e.t, d: e.d, lang: e.lang || '', next: e.readyNext ? 1 : 0, at: e.at };
+        if (e && !isPrivate(e.item)) {
+          map[id + 'p|' + k] = { i: slim(e.item), t: e.t, d: e.d, lang: e.lang || '', el: e.explicitLang ? 1 : 0, next: e.readyNext ? 1 : 0, at: e.at };
+        }
       });
     }
     if (!u.recents) lost[id + 'r'] = true;
@@ -179,7 +181,7 @@ export function patchUser(u, list) {
     } else if (c.kind === 'p') {
       const old = u.progress && u.progress[c.key];
       u.progress = Object.assign({}, u.progress);
-      if (c.v) u.progress[c.key] = { item: keep(old && old.item, c.v.i), t: c.v.t, d: c.v.d, lang: c.v.lang || '', readyNext: !!c.v.next, at: c.v.at };
+      if (c.v) u.progress[c.key] = { item: keep(old && old.item, c.v.i), t: c.v.t, d: c.v.d, lang: c.v.lang || '', explicitLang: !!c.v.el, readyNext: !!c.v.next, at: c.v.at };
       else delete u.progress[c.key];
       touched.progress = true;
     } else if (c.kind === 'r') {

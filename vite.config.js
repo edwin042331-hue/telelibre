@@ -22,8 +22,9 @@ function createBootLegacyCode(entrySrc, version, build) {
     'function clearOta(){rm("telelibre:ota");rm("telelibre:ota:fails");rm("telelibre:ota:justUpdated");}',
     'function pv(v){var p=String(v||"").split(".");return[parseInt(p[0],10)||0,parseInt(p[1],10)||0,parseInt(p[2],10)||0];}',
     'function newer(rv,rb,lv,lb){var a=pv(rv),b=pv(lv),i;for(i=0;i<3;i++)if(a[i]!==b[i])return a[i]>b[i];return lb>0&&rb>lb;}',
+    'window.__telelibreBootCancelOta=false;',
     'window.__telelibreBootOk=function(){booted=true;if(wd){clearTimeout(wd);wd=null;}rm("telelibre:ota:fails");rm("telelibre:ota:justUpdated");};',
-    'function bootLocal(){if(booted||fellBack)return;fellBack=true;if(wd){clearTimeout(wd);wd=null;}window.__telelibreOta=null;try{var el=document.getElementById("app");if(el)el.innerHTML="";}catch(e){}System.import(LOCAL_ENTRY);}',
+    'function bootLocal(){if(booted||fellBack||window.__telelibreStarted)return;fellBack=true;window.__telelibreBootCancelOta=true;if(wd){clearTimeout(wd);wd=null;}window.__telelibreOta=null;try{var el=document.getElementById("app");if(el)el.innerHTML="";}catch(e){}System.import(LOCAL_ENTRY);}',
     'if(location.protocol==="http:"||location.protocol==="https:"){System.import(LOCAL_ENTRY);return;}',
     'var raw=null;try{raw=localStorage.getItem("telelibre:ota");}catch(e){}',
     'if(!raw){System.import(LOCAL_ENTRY);return;}',
@@ -61,7 +62,7 @@ function tvCompat() {
           /<script\b[^>]*id="vite-legacy-entry"[^>]*data-src="([^"]+)"[^>]*>[\s\S]*?<\/script>/,
           (_, entrySrc) => {
             if (existsSync(assets)) {
-              const buildNum = parseInt(process.env.GITHUB_RUN_NUMBER || process.env.VERSION_CODE || '0', 10) || 0;
+              const buildNum = parseInt(process.env.VERSION_CODE || process.env.GITHUB_RUN_NUMBER || '0', 10) || 0;
               writeFileSync(join(assets, 'boot-legacy.js'), createBootLegacyCode(entrySrc, pkg.version, buildNum));
             }
             return '<script id="vite-legacy-entry" src="./assets/boot-legacy.js"></script>';

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, hasDirectPoseidonServer, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, refreshPoseidonSeriesSeasons, parsePoseidonHomeMovies, syncPoseidonCatalogItem, matchesSearchQuery } from '../src/poseidon.js';
-import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, resolveRepelisPlus, resolveSingleDescriptor, searchRepelisLive, inspectRepelisTitle, loadRepelisLiveFeed, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers, resetResolverHealth, reportStreamStall, extractBalancedJsonObject, decodeNuploadPage, normalizeRepelisSlug } from '../src/resolvers.js';
+import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, resolveRepelisPlus, resolveSingleDescriptor, searchRepelisLive, inspectRepelisTitle, loadRepelisLiveFeed, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers, deriveQualityForLang, hasPendingCamUpgrade, isCamQualityTag, isHdQualityTag, resetResolverHealth, reportStreamStall, extractBalancedJsonObject, decodeNuploadPage, normalizeRepelisSlug } from '../src/resolvers.js';
 import { inspectMediaStatus, healPoseidonItem } from '../src/engine.js';
 import { itemTags } from '../src/ui/format.js';
 import { attemptsFor, PROVIDER_ATTEMPT_ORDER } from '../src/player-attempts.js';
@@ -266,6 +266,7 @@ test('Cartelera: un VidHide vencido se reemplaza por un HLS latino obtenido en v
     requested.push(String(url));
     if (String(url).indexOf('/v/dead') >= 0) return { ok: true, text: async () => 'File is no longer available' };
     if (String(url).indexOf('/v/fresh') >= 0) return { ok: true, text: async () => packed };
+    if (String(url) === freshUrl) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
     if (String(url) === playerUrl) return { ok: true, text: async () => 'var url = "https://vidhidepro.com/v/fresh";' };
     const pageProps = { thisMovie: { videos: { latino: [{ cyberlocker: 'vidhide', result: playerUrl, quality: 'HD' }] } } };
     return { ok: true, text: async () => '<script id="__NEXT_DATA__">' + JSON.stringify({ props: { pageProps } }) + '</script>' };
@@ -290,6 +291,7 @@ test('Cartelera: un fallo durante la reproducción renueva el HLS aunque el cód
       const packed = "eval(function(p,a,c,k,e,d){return p;}('\"0\":\"1\";',3,2,'hls2|" + stream + "'.split('|')))";
       return { ok: true, text: async () => packed };
     }
+    if (String(url) === stream) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
     if (String(url) === playerUrl) return { ok: true, text: async () => 'var url = "https://vidhidepro.com/v/' + code + '";' };
     const pageProps = { thisMovie: { videos: { latino: [{ cyberlocker: 'vidhide', result: playerUrl, quality: 'HD' }] } } };
     return { ok: true, text: async () => '<script id="__NEXT_DATA__">' + JSON.stringify({ props: { pageProps } }) + '</script>' };
@@ -377,6 +379,7 @@ test('Resolvers: espejos VidHide (filelions/dhtpre) tienen prioridad 0 y recuper
     if (u.endsWith('h=va1')) return { ok: true, text: async () => 'var url = "https://vidara.to/e/abcVA";' };
     if (u.endsWith('h=vh1')) return { ok: true, text: async () => 'var url = "https://filelions.to/v/fz9d2ysr8bma";' };
     if (u.includes('/v/fz9d2ysr8bma')) return { ok: true, text: async () => packed };
+    if (u === freshUrl) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
     throw new Error('Unexpected URL: ' + u);
   };
   try {
@@ -481,6 +484,7 @@ test('Resolvers: resolveStreamWish desempaqueta cdnwish/hlswish sin eval y recha
   globalThis.fetch = async url => {
     const u = String(url);
     if (u.includes('cdnwish.com/e/swok1')) return { ok: true, text: async () => packed };
+    if (u === hlsUrl) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
     if (u.includes('swdead1')) return { ok: true, text: async () => 'File is no longer available' };
     return { ok: true, text: async () => '<!doctype html><html><body>Loading</body></html>' };
   };
@@ -1019,6 +1023,7 @@ test('Fidelidad v1.11.0: corrige falsos HD a CAM cuando todos los servidores son
     }
     if (u.endsWith('h=latlive1')) return { ok: true, text: async () => 'var url = "https://vidhidepre.com/v/freshlat888";' };
     if (u.includes('/v/freshlat888')) return { ok: true, text: async () => packed };
+    if (u === freshLatUrl) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
     throw new Error('Unexpected fetch: ' + u);
   };
   try {
@@ -1159,7 +1164,7 @@ test('Resolvers: hedged fallback acelera arranque ante VidHide lento sin degrada
   globalThis.fetch = async url => {
     const u = String(url);
     if (u.includes('/v/vh_slow_a')) {
-      await delay(180);
+      await delay(750);
       return { ok: true, status: 200, text: async () => pack('hls2', vhSlowUrl) };
     }
     if (u.includes('cdnwish.com/e/sw_fast_a')) {
@@ -1173,6 +1178,9 @@ test('Resolvers: hedged fallback acelera arranque ante VidHide lento sin degrada
     if (u.includes('cdnwish.com/e/sw_cam_b')) {
       await delay(5);
       return { ok: true, status: 200, text: async () => pack('hls2', swCamUrl) };
+    }
+    if (u === swFastUrl || u === vhSlowUrl || u === vhHdUrl || u === swCamUrl) {
+      return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
     }
     if (u.includes('/v/vh_cool_1')) {
       return { ok: true, status: 200, text: async () => pack('hls2', deadHost1, 'hls4', hls4Cool1) };
@@ -1211,7 +1219,7 @@ test('Resolvers: hedged fallback acelera arranque ante VidHide lento sin degrada
     const elapsedA = Date.now() - t0;
     assert.equal(urlsA[0], swFastUrl);
     assert.equal(itemA._actualLang, 'latino');
-    assert.ok(elapsedA < 140, 'Debe resolver rápido sin esperar 180ms (tardó ' + elapsedA + 'ms)');
+    assert.ok(elapsedA < 520, 'Debe resolver rápido sin esperar 750ms (tardó ' + elapsedA + 'ms)');
 
     // Caso B: VidHide HD vs StreamWish CAM -> NO compite CAM contra HD
     const itemB = {
@@ -1273,6 +1281,7 @@ test('Resolvers: reportStreamStall enfría host y proveedor para saltar a otro s
     requested.push(u);
     if (u.includes('cdnwish.com/e/sw_fresh')) return { ok: true, status: 200, text: async () => pack(swUrl) };
     if (u.includes('/v/vh_stalled')) return { ok: true, status: 200, text: async () => pack(vhUrl) };
+    if (u === swUrl || u === vhUrl) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
     throw new Error('Unexpected fetch: ' + u);
   };
 
@@ -1495,6 +1504,7 @@ test('Resolvers: resolveStreamWish usa embedwish como espejo y resolvePoseidonUr
     const u = String(url);
     if (u.includes('cdnwish.com/e/sw_embed_fallback')) return { ok: true, status: 200, text: async () => '<html>Loading SPA</html>' };
     if (u.includes('embedwish.com/e/sw_embed_fallback')) return { ok: true, status: 200, text: async () => packedOk };
+    if (u === swUrl) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
 
     if (u.includes('/v/vh_gone_diag')) return { ok: true, status: 200, text: async () => 'File is no longer available' };
     if (u.includes('cdnwish.com/e/sw_dead_diag')) return { ok: true, status: 200, text: async () => packed502 };
@@ -1575,6 +1585,9 @@ test('Fallback Poseidon -> RepelisPlus: 9-1-1 T2:E5 caído, Poseidon sano no con
     if (u.includes('/v/vh_healthy')) {
       const pack = "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\"}',2,2,'hls2|https://cdn.example/healthy/master.m3u8'.split('|')))";
       return { ok: true, status: 200, text: async () => pack };
+    }
+    if (u === 'https://cdn.example/healthy/master.m3u8') {
+      return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
     }
 
     // RepelisPlus para 9-1-1
@@ -2144,12 +2157,12 @@ test('v1.17.4: proxy /stream/ con segmentos 404 se descarta hacia RepelisPlus si
   let backupDeadNow = false;
   globalThis.fetch = async url => {
     const u = String(url);
-    if (u.includes('cdnwish.com/e/sw_broken_proxy')) return { ok: true, status: 200, text: async () => pack('hls2', deadHls2, 'hls4', brokenProxy) };
+    if (u.includes('/e/sw_broken_proxy')) return { ok: true, status: 200, text: async () => pack('hls2', deadHls2, 'hls4', brokenProxy) };
     if (u.includes('cdnwish.com/e/sw_healthy_after')) return { ok: true, status: 200, text: async () => pack('hls2', healthyHls2) };
     if (u.includes('cdnwish.com/e/sw_cooled_cache')) { swCooledFetches++; return { ok: true, status: 200, text: async () => pack('hls2', backupHls2) }; }
     if (u === deadHls2) return { ok: false, status: 502, text: async () => 'Bad Gateway' };
-    if (u === 'https://cdnwish.com/stream/tok404/master.m3u8') return { ok: true, status: 200, text: async () => '#EXTM3U\nindex-f1-v1-a1.m3u8' };
-    if (u === 'https://cdnwish.com/stream/tok404/index-f1-v1-a1.m3u8') {
+    if (u.endsWith('/stream/tok404/master.m3u8')) return { ok: true, status: 200, text: async () => '#EXTM3U\nindex-f1-v1-a1.m3u8' };
+    if (u.endsWith('/stream/tok404/index-f1-v1-a1.m3u8')) {
       return { ok: true, status: 200, text: async () => '#EXTM3U\nhttps://p16-ad-site-sign-sg.tiktokcdn.com/seg0.image\nhttps://p16-ad-site-sign-sg.tiktokcdn.com/seg1.image' };
     }
     if (u.includes('tiktokcdn.com/seg')) return { ok: false, status: 404, text: async () => 'not found' };
@@ -2182,14 +2195,14 @@ test('v1.17.4: proxy /stream/ con segmentos 404 se descarta hacia RepelisPlus si
     const epOk = await resolveStreamWish('sw_healthy_after');
     assert.equal(epOk, healthyHls2);
 
-    // Un stream enfriado con reportStreamStall NO vuelve desde caché
+    // Un stream enfriado con reportStreamStall NO vuelve desde caché y si el hls2 único da 502 debe rechazarse
     const beforeCool = await resolveStreamWish('sw_cooled_cache');
     assert.equal(beforeCool, backupHls2);
     assert.equal(swCooledFetches, 1);
     reportStreamStall(backupHls2);
     backupDeadNow = true;
-    await resolveStreamWish('sw_cooled_cache');
-    assert.equal(swCooledFetches, 2, 'Debe ignorar caché enfriada y volver a consultar el locker');
+    await assert.rejects(resolveStreamWish('sw_cooled_cache'), /no se encontró stream HLS|no se pudo resolver/i);
+    assert.equal(swCooledFetches, 2, 'Debe ignorar caché enfriada, volver a consultar el locker y rechazar hls2 502');
   } finally {
     clearTrace();
     resetResolverHealth();
@@ -2266,6 +2279,195 @@ test('v1.17.6: latino nunca se reemplaza con castellano ni arrastra URL hls2 mue
     assert.equal(store.getProgress(fallbackEp.key).explicitLang, false);
     store.advanceSeriesProgress(fallbackEp, nextEp);
     assert.equal(store.getProgress(nextEp.key).lang, 'latino');
+  } finally {
+    clearTrace();
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('v1.17.7: CAM->HD por idioma (La Odisea), bloqueados voe/dood no borran CAM, y HDCAM/HDTS/TS/CAMRIP', () => {
+  // Caso La Odisea: Latino solo en CAM y Subtitulado ya en HD -> tarjeta general y Latino siguen en CAM; English ya es HD.
+  const odisea = {
+    key: 'poseidon:test_odisea_177',
+    type: 'movie',
+    src: 'poseidon',
+    name: 'La Odisea',
+    quality: 'HD',
+    languages: ['latino', 'english'],
+    servers: {
+      latino: [{ type: 'vidhide', code: 'od_lat_cam', quality: 'CAM' }],
+      english: [{ type: 'vidhide', code: 'od_eng_hd', quality: 'HD' }]
+    }
+  };
+  assert.equal(deriveQualityFromServers(odisea.servers), 'CAM');
+  assert.equal(deriveQualityForLang(odisea.servers, 'latino'), 'CAM');
+  assert.equal(deriveQualityForLang(odisea.servers, 'english'), 'HD');
+  assert.equal(hasPendingCamUpgrade(odisea), true);
+  const stLat = inspectMediaStatus(odisea, 'latino');
+  assert.match(stLat.headline, /CAM|cámara/i);
+  const stEng = inspectMediaStatus(odisea, 'english');
+  assert.doesNotMatch(stEng.headline, /CAM|cámara/i);
+
+  // Clasificación estricta de etiquetas CAM vs HD
+  ['CAM', 'HDCAM', 'HDTS', 'TS', 'TELESYNC', 'CAMRIP'].forEach(tag => {
+    assert.equal(isCamQualityTag(tag), true, tag + ' debe ser CAM');
+    assert.equal(isHdQualityTag(tag), false, tag + ' nunca debe clasificarse como HD');
+  });
+  ['HD', 'FHD', '1080p', '720p', 'WEBDL'].forEach(tag => {
+    assert.equal(isCamQualityTag(tag), false);
+    assert.equal(isHdQualityTag(tag), true);
+  });
+
+  // Servidores bloqueados (voe/dood) en HD NO pueden borrar CAM resoluble (vidhide)
+  const blockedOnlyHd = {
+    key: 'poseidon:test_voe_cam_177',
+    type: 'movie',
+    src: 'poseidon',
+    quality: 'HDTS',
+    servers: {
+      latino: [
+        { type: 'voe', url: 'https://voe.sx/e/abc', cyberlocker: 'voesx', quality: 'HD' },
+        { type: 'dood', url: 'https://dood.re/e/d123', cyberlocker: 'doodstream', quality: 'HD' },
+        { type: 'vidhide', code: 'vh_lat_hdts', quality: 'HDTS' }
+      ]
+    }
+  };
+  syncPoseidonCatalogItem(blockedOnlyHd);
+  assert.equal(blockedOnlyHd.quality, 'CAM');
+  assert.equal(blockedOnlyHd.servers.latino.some(s => s.code === 'vh_lat_hdts'), true, 'No debe borrar el CAM resoluble si HD solo está en voe/dood');
+
+  // Cuando sí llega HD resoluble en el mismo idioma, se purgan HDCAM/HDTS/TS/CAMRIP y sube a HD
+  const upgraded = {
+    key: 'poseidon:test_cam_upgrade_177',
+    type: 'movie',
+    src: 'poseidon',
+    quality: 'CAM',
+    servers: {
+      latino: [
+        { type: 'vidhide', code: 'vh_hdcam', quality: 'HDCAM' },
+        { type: 'streamwish', code: 'sw_camrip', quality: 'CAMRIP' },
+        { type: 'vidhide', code: 'vh_real_hd', quality: 'HD' }
+      ]
+    }
+  };
+  const syncRes = syncPoseidonCatalogItem(upgraded);
+  assert.equal(syncRes.upgradedToHd, true);
+  assert.equal(upgraded.quality, 'HD');
+  assert.equal(upgraded.servers.latino.length, 1);
+  assert.equal(upgraded.servers.latino[0].code, 'vh_real_hd');
+});
+
+test('v1.17.7: audio estricto sin degradar idioma, limpia _sourceProvider y sin colisión descriptorKey en repelisOnly', async () => {
+  resetResolverHealth();
+  clearTrace();
+  const oldFetch = globalThis.fetch;
+  const arr = 'https://sb3.ibra.lat/'.split('').map(c => '"' + Buffer.from('x' + (c.charCodeAt(0) + 6123456) + 'y').toString('base64') + '"').join(',');
+  const nuHtml = '<script>var L=[' + arr + ']; var a=""; L.forEach(function Oym(v){ a+=String.fromCharCode(parseInt(atob(v).replace(/\\D/g,""))-6123456); }); var sesz="SESZ_177_STRICT_12345678901234567890123456789";</script>';
+  const swCast = 'https://cdn.example/cast-only.m3u8';
+  const vhLat = 'https://cdn.example/lat-vh.m3u8';
+  const pack = url => "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\"}',2,2,'hls2|" + url + "'.split('|')))";
+
+  let repCalls = [];
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('cdnwish.com/e/sw_cast_only')) return { ok: true, status: 200, text: async () => pack(swCast) };
+    if (u.includes('vidhidepre.com/v/vh_lat_ok')) return { ok: true, status: 200, text: async () => pack(vhLat) };
+    if (u === swCast || u === vhLat) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
+    if (u === 'https://repelisplus.my/ver/solo-cast/' || u === 'https://repelisplus.my/ver/multi-repelis/') {
+      repCalls.push(u);
+      return { ok: true, status: 200, text: async () => '<script>var jaljz={"type":1,"pos":{"0":{"id":"Español","pos":{"0":{"key":"k_rp_cast","name":"nuuuppp"}}}}};</script>' };
+    }
+    if (u.startsWith('https://watchfun.top/bu/?key=k_rp_cast')) return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/tok_rp_cast"></iframe>' };
+    if (u.startsWith('https://nupload.my/watch/tok_rp_cast')) return { ok: true, status: 200, text: async () => nuHtml };
+    if (u.startsWith('https://sb3.ibra.lat/?s=')) return { ok: true, status: 200, text: async () => '#EXTM3U\nhttps://sb3.ibra.lat/files/0/a/video0.ts' };
+    throw new Error('Unexpected fetch: ' + u);
+  };
+
+  try {
+    // 1) strictLangOnly nunca degrada latino -> castellano
+    const soloCastItem = {
+      key: 'poseidon:strict_177',
+      name: 'Solo Cast',
+      slug: 'movies/999001/solo-cast',
+      servers: { castellano: [{ type: 'streamwish', code: 'sw_cast_only', quality: 'HD' }] }
+    };
+    await assert.rejects(() => resolvePoseidonUrls(soloCastItem, 'latino', { strictLangOnly: true, skipRepelis: true }));
+
+    // 2) resolveSingleDescriptor con repelisplus + lang='latino' activa strictLangOnly y rechaza si solo hay Español (castellano)
+    await assert.rejects(() => resolveSingleDescriptor({
+      type: 'repelisplus',
+      repelisSlug: 'solo-cast',
+      lang: 'latino',
+      name: 'Solo Cast'
+    }, 4000));
+
+    // 3) Si el mismo item había caído antes a repelisplus, al resolver Poseidon limpia _sourceProvider
+    const reusedItem = {
+      key: 'poseidon:reuse_177',
+      name: 'Reused',
+      _sourceProvider: 'repelisplus',
+      servers: { latino: [{ type: 'vidhide', code: 'vh_lat_ok', quality: 'HD' }] }
+    };
+    const reusedUrls = await resolvePoseidonUrls(reusedItem, 'latino', { strictLangOnly: true });
+    assert.equal(reusedUrls[0], vhLat);
+    assert.equal(reusedItem._sourceProvider, '');
+
+    // 4) repelisOnly con latino y castellano: al fallar latino en strict (sin latino en jaljz), descriptorKey NO colisiona con castellano
+    repCalls = [];
+    const repMulti = {
+      key: 'repelis:multi-repelis',
+      repelisOnly: true,
+      repelisSlug: 'multi-repelis',
+      servers: {
+        latino: [{ type: 'repelisplus', repelisSlug: 'multi-repelis', lang: 'latino' }],
+        castellano: [{ type: 'repelisplus', repelisSlug: 'multi-repelis', lang: 'castellano' }]
+      }
+    };
+    const multiUrls = await resolvePoseidonUrls(repMulti, 'latino');
+    assert.ok(multiUrls[0].startsWith('https://sb3.ibra.lat/?s=SESZ_177_STRICT'));
+    assert.equal(repMulti._actualLang, 'castellano');
+    assert.equal(repMulti._sourceProvider, 'repelisplus');
+  } finally {
+    clearTrace();
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('v1.17.7: descarta hls2 único en 502 o proxy /stream/ 404 y reintenta espejo 2 sano en StreamWish', async () => {
+  resetResolverHealth();
+  clearTrace();
+  const oldFetch = globalThis.fetch;
+  const pack = (k1, v1, k2, v2) => {
+    const o = k2 ? '{"0":"1","2":"3"}' : '{"0":"1"}';
+    const d = k2 ? [k1, v1, k2, v2] : [k1, v1];
+    return "eval(function(p,a,c,k,e,d){return p;}('" + o + "'," + d.length + "," + d.length + ",'" + d.join('|') + "'.split('|')))";
+  };
+  const deadSingle502 = 'https://dead-single.example/hls2/502/master.m3u8';
+  const deadHls2 = 'https://dead-mirror1.example/hls2/m1/master.m3u8';
+  const mirror2Ok = 'https://alive-mirror2.example/hls2/m2/master.m3u8';
+
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('/v/vh_single_502')) return { ok: true, status: 200, text: async () => pack('hls2', deadSingle502) };
+    if (u === deadSingle502 || u === deadHls2) return { ok: false, status: 502, text: async () => 'Bad Gateway' };
+    if (u.includes('/v/vh_single_proxy404')) return { ok: true, status: 200, text: async () => pack('hls2', '/stream/tok_bad_177/master.m3u8') };
+    if (u.endsWith('/stream/tok_bad_177/master.m3u8')) return { ok: true, status: 200, text: async () => '#EXTM3U\nhttps://p16.example/seg0.image' };
+    if (u.includes('p16.example/seg0.image')) return { ok: false, status: 404, text: async () => 'Not found' };
+    if (u === 'https://cdnwish.com/e/sw_mirror2_recovers') return { ok: true, status: 200, text: async () => pack('hls2', deadHls2, 'hls4', '/stream/badseg177/master.m3u8') };
+    if (u === 'https://cdnwish.com/stream/badseg177/master.m3u8') return { ok: true, status: 200, text: async () => '#EXTM3U\nhttps://cdn.badseg.example/seg0.image' };
+    if (u.includes('cdn.badseg.example/seg0.image')) return { ok: false, status: 404, text: async () => 'Not found' };
+    if (u === 'https://embedwish.com/e/sw_mirror2_recovers') return { ok: true, status: 200, text: async () => pack('hls2', mirror2Ok) };
+    if (u === mirror2Ok) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
+    throw new Error('Unexpected fetch: ' + u);
+  };
+
+  try {
+    await assert.rejects(() => resolveVidHide('vh_single_502'), err => !!(err && err._deadStream));
+    await assert.rejects(() => resolveVidHide('vh_single_proxy404'), err => !!(err && err._deadStream));
+    const swUrl = await resolveStreamWish('sw_mirror2_recovers');
+    assert.equal(swUrl, mirror2Ok);
   } finally {
     clearTrace();
     resetResolverHealth();

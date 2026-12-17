@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { VIDHIDE_HOSTS, isVidHideHost, extractVidHideCode, deriveQualityFromServers } from '../src/resolvers.js';
+import { VIDHIDE_HOSTS, isVidHideHost, extractVidHideCode, deriveQualityFromServers, isResolvableServer, isCamQualityTag, isHdQualityTag, hasPendingCamUpgrade } from '../src/resolvers.js';
 
 const BASE = 'https://www.poseidonhd2.co';
 const HEADERS = {
@@ -110,7 +110,7 @@ export function normalizeServerList(list) {
     seen.add(sig);
     out.push(copy);
   });
-  const isCam = s => String(s && s.quality || '').toUpperCase() === 'CAM' ? 1 : 0;
+  const isCam = s => isCamQualityTag(s && s.quality) ? 1 : 0;
   out.sort((a, b) => (isCam(a) - isCam(b)) || (serverPriority(a) - serverPriority(b)));
   return out;
 }
@@ -128,7 +128,7 @@ export function pickPrimaryStream(servers) {
   const primaryPool = (servers.latino && servers.latino.length) ? servers.latino
     : (langs.length ? servers[langs[0]] : []);
   if (!primaryPool || !primaryPool.length) return '';
-  const isCam = s => String(s && s.quality || '').toUpperCase() === 'CAM' ? 1 : 0;
+  const isCam = s => isCamQualityTag(s && s.quality) ? 1 : 0;
   const best = primaryPool.slice().sort((a, b) => (isCam(a) - isCam(b)) || (serverPriority(a) - serverPriority(b)))[0];
   if (!best) return '';
   if (best.type === 'vidhide' && best.code) return 'vidhide:' + best.code;
@@ -141,10 +141,10 @@ export function pickPrimaryStream(servers) {
 function cleanServersMap(serversObj) {
   const cleanServers = {};
   Object.keys(serversObj || {}).forEach(k => {
-    const normKey = k === 'spanish' ? 'castellano' : k;
+    const normKey = k === 'spanish' ? 'castellano' : (k === 'subtitulado' ? 'english' : k);
     let list = normalizeServerList(serversObj[k]);
-    if (list.some(s => String(s && s.quality || '').toUpperCase() === 'HD')) {
-      list = list.filter(s => String(s && s.quality || '').toUpperCase() !== 'CAM');
+    if (list.some(s => isResolvableServer(s) && isHdQualityTag(s && s.quality))) {
+      list = list.filter(s => !isCamQualityTag(s && s.quality));
     }
     if (list.length) cleanServers[normKey] = list;
   });
@@ -211,7 +211,7 @@ export function needsCatalogRefresh(entry, opts = {}) {
   if (!entry.slug) return true;
   const langs = Array.isArray(entry.languages) ? entry.languages : Object.keys(entry.servers || {});
   if (!langs.includes('latino')) return true;
-  if ((entry.quality || '').toUpperCase() === 'CAM') return true;
+  if (hasPendingCamUpgrade(entry)) return true;
   const allServers = Object.values(entry.servers || {}).flat();
   const hasPrimary = allServers.some(s => s && (s.type === 'vidhide' || s.type === 'vidara' || isVidHideHost(s.url)));
   if (!hasPrimary) return true;
@@ -248,8 +248,8 @@ export function mergeCatalogEntry(existing, incoming) {
     const inList = normalizeServerList((incoming.servers || {})[rawK] || (incoming.servers || {})[k]);
     let exList = normalizeServerList((existing.servers || {})[rawK] || (existing.servers || {})[k]);
     if (inList.length) {
-      if (inList.some(s => String(s && s.quality || '').toUpperCase() === 'HD')) {
-        exList = exList.filter(s => String(s && s.quality || '').toUpperCase() !== 'CAM');
+      if (inList.some(s => isResolvableServer(s) && isHdQualityTag(s && s.quality))) {
+        exList = exList.filter(s => !isCamQualityTag(s && s.quality));
       }
       // Conservar servidores existentes de ese idioma que no colisionen si ayudan como respaldo
       const combined = normalizeServerList([...inList, ...exList]).slice(0, 5);

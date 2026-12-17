@@ -290,3 +290,53 @@ test('v1.17.5: writeUser limpia beat atrasado y flushOnHide envía cambios sin d
     delete globalThis.window;
   }
 });
+
+test('v1.17.7: ackBeacon actualiza rev/base tras flushOnHide para no resucitar borrados y sincroniza explicitLang', async t => {
+  t.after(sync.stop);
+  await sync.signOut().catch(() => {});
+  const handle = createHandler(memoryStore(), { invite: '24681357' });
+  const call = async body => (await handle(new Request('https://x/api', { method: 'POST', body: JSON.stringify(body) }), '1.1.1.1')).json();
+
+  await sync.init({ post: call, playing: () => false, changed() {}, closed() {} });
+  const acct = await sync.open('signup', 'hogar177', '839201', '24681357');
+  await sync.start(acct, true);
+
+  store.useProfile('p1');
+  const m = movie('ackm1', { _preferredLang: 'castellano', _explicitLang: true });
+  store.saveProgress(m, 500, 4000);
+  assert.equal(store.getProgress(m.key).explicitLang, true);
+  const packed = pack(P, store.readUser);
+  assert.equal(packed.map['p1|p|' + m.key].el, 1);
+  const tv2 = blank();
+  patchUser(tv2, changes({}, packed.map).filter(c => c.id === 'p1'));
+  assert.equal(tv2.progress[m.key].explicitLang, true);
+  assert.equal(tv2.progress[m.key].lang, 'castellano');
+
+  const beacons = [];
+  globalThis.window = {
+    TeleLibreNative: {
+      syncBeacon(url, payload) {
+        beacons.push(JSON.parse(payload));
+        return true;
+      }
+    }
+  };
+  try {
+    assert.equal(sync.flushOnHide(), true);
+    assert.equal(beacons.length, 1);
+    const rev1Res = await call(beacons[0]);
+    assert.equal(typeof rev1Res.rev, 'number');
+    assert.equal(sync.ackBeacon(rev1Res.rev), true);
+
+    // Segunda TV borra la película de la nube mientras TV 1 estuvo oculta
+    const s2 = await call({ op: 'login', user: 'hogar177', pin: '839201' });
+    const delRes = await call({ op: 'sync', user: 'hogar177', token: s2.token, rev: rev1Res.rev, set: {}, del: ['p1|p|' + m.key] });
+    assert.equal(typeof delRes.rev, 'number');
+
+    // Al volver a sincronizar TV 1, como ackBeacon avanzó rev/base, NO resucita el progreso borrado
+    await sync.syncNow();
+    assert.equal(store.getProgress(m.key), null);
+  } finally {
+    delete globalThis.window;
+  }
+});

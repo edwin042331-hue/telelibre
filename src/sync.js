@@ -37,6 +37,20 @@ let failures = 0;
 let lastTry = 0;
 let applying = false;
 let lastBeaconAt = 0;
+let pendingBeacon = null;
+
+export function ackBeacon(newRev) {
+  if (!pendingBeacon || !link || link !== pendingBeacon.me) return false;
+  if (typeof newRev !== 'number' || !isFinite(newRev) || newRev < 0) return false;
+  Object.assign(base, pendingBeacon.setHashes);
+  pendingBeacon.del.forEach(k => { delete base[k]; });
+  link.rev = newRev;
+  link.at = Date.now();
+  pendingBeacon = null;
+  remember(link);
+  return true;
+}
+if (typeof window !== 'undefined') window.__telelibreBeaconAck = ackBeacon;
 
 export function available() {
   return !!SYNC_URL;
@@ -86,24 +100,26 @@ export function wake(quietMs) {
 
 // Envía al instante los cambios pendientes al apagar o pasar la app a segundo plano, sin esperar al timer ni perder la petición.
 export function flushOnHide() {
-  if (!link || !SYNC_URL) return false;
+  if (!link || !SYNC_URL || running) return false;
+  if (typeof window !== 'undefined' && !window.__telelibreBeaconAck) window.__telelibreBeaconAck = ackBeacon;
   const now = Date.now();
   if (now - lastBeaconAt < 3000) return true;
   const before = here();
   const d = diff(base, before.map, before.lost);
-  if (d.empty) return false;
+  if (d.empty || d.recover) return false;
   lastBeaconAt = now;
-  const payload = JSON.stringify({ op: 'sync', user: link.user, token: link.token, rev: d.recover ? -1 : link.rev, set: d.set, del: d.del });
+  const payload = JSON.stringify({ op: 'sync', user: link.user, token: link.token, rev: link.rev, set: d.set, del: d.del });
+  pendingBeacon = { me: link, setHashes: hashes(d.set), del: d.del.slice() };
   try {
     if (typeof window !== 'undefined' && window.TeleLibreNative && typeof window.TeleLibreNative.syncBeacon === 'function') {
-      window.TeleLibreNative.syncBeacon(SYNC_URL, payload);
-      return true;
+      const sent = window.TeleLibreNative.syncBeacon(SYNC_URL, payload);
+      if (sent !== false) return true;
     }
     if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-      navigator.sendBeacon(SYNC_URL, payload);
-      return true;
+      if (navigator.sendBeacon(SYNC_URL, payload)) return true;
     }
   } catch (e) { /* respaldo por fetch/xhr abajo */ }
+  pendingBeacon = null;
   syncNow();
   return true;
 }
@@ -158,6 +174,8 @@ function round(me, n) {
   const d = diff(base, before.map, before.lost);
   return ask('sync', { rev: d.recover ? -1 : me.rev, set: d.set, del: d.del }).then(r => {
     if (link !== me) return null;
+    if (!r || typeof r.rev !== 'number') throw new Error('Respuesta inválida');
+    pendingBeacon = null;
     if (!r.stale) {
       Object.assign(base, hashes(d.set));
       d.del.forEach(k => { delete base[k]; });
@@ -244,6 +262,8 @@ export function start(session, keepLocal) {
   apply(changes(now.map, keepLocal ? merge({}, now.map, doc, now.lost) : doc));
   base = hashes(doc);
   failures = 0;
+  pendingBeacon = null;
+  lastBeaconAt = 0;
   link = { user: session.user, token: session.token, rev: session.rev };
   remember(link);
   return syncNow();
@@ -253,6 +273,8 @@ function forget() {
   link = null;
   base = {};
   failures = 0;
+  pendingBeacon = null;
+  lastBeaconAt = 0;
   clearTimeout(timer);
   timer = null;
   remove('sync');

@@ -1,6 +1,6 @@
 {
   "name": "telelibre",
-  "version": "1.17.6",
+  "version": "1.17.7",
   "private": true,
   "description": "TeleLibre: TV gratis y legal estilo streaming para Samsung (Tizen) y LG (webOS)",
   "type": "module",

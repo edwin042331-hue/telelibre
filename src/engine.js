@@ -1,5 +1,5 @@
 // Motor inteligente auto-reparable y auto-explicativo para la Cartelera (películas y series).
-import { isResolvableServer, probePoseidonHealth, fetchLiveServers, findSlugLive, deriveQualityFromServers } from './resolvers.js';
+import { isResolvableServer, probePoseidonHealth, fetchLiveServers, findSlugLive, deriveQualityFromServers, deriveQualityForLang, isCamQualityTag, isHdQualityTag, hasPendingCamUpgrade } from './resolvers.js';
 import { syncPoseidonCatalogItem } from './poseidon.js';
 
 function collectServerStats(item) {
@@ -39,7 +39,7 @@ function collectServerStats(item) {
   return { totalCount, directCount, blockedLockers, langs };
 }
 
-export function inspectMediaStatus(item) {
+export function inspectMediaStatus(item, selectedLang) {
   if (!item) {
     return {
       tone: 'neutral',
@@ -57,32 +57,10 @@ export function inspectMediaStatus(item) {
   const hasLatino = langs.indexOf('latino') >= 0;
   const hasCastellano = langs.indexOf('castellano') >= 0 || langs.indexOf('spanish') >= 0;
   const hasEnglish = langs.indexOf('english') >= 0 || langs.indexOf('subtitulado') >= 0;
-  const q = String(item.quality || '').toUpperCase();
-  const isCam = q === 'CAM';
-  const isHd = q === 'HD';
+  const q = selectedLang ? deriveQualityForLang(item.servers, selectedLang, item.quality) : String(item.quality || '').toUpperCase();
+  const isCam = isCamQualityTag(q);
+  const isHd = isHdQualityTag(q);
   const checked = !!(item._liveCheckedAt || item._langsProbed);
-
-  if (item._upgradedToHd) {
-    return {
-      tone: 'ok',
-      headline: '✨ Actualizada a HD',
-      reason: 'El motor encontró una versión HD activa y reemplazó la copia en cámara (CAM).',
-      directCount: stats.directCount,
-      totalCount: stats.totalCount,
-      blockedLockers: stats.blockedLockers
-    };
-  }
-
-  if (item._upgradedToLatino) {
-    return {
-      tone: 'ok',
-      headline: '✨ Español Latino encontrado',
-      reason: 'Antes solo estaba subtitulada; el motor encontró audio Español Latino activo.',
-      directCount: stats.directCount,
-      totalCount: stats.totalCount,
-      blockedLockers: stats.blockedLockers
-    };
-  }
 
   if (stats.totalCount > 0 && stats.directCount === 0) {
     const lockersTxt = stats.blockedLockers.length ? stats.blockedLockers.join(', ') : 'protegidos';
@@ -101,6 +79,28 @@ export function inspectMediaStatus(item) {
       tone: 'warn',
       headline: '⚠ Servidor con fallo temporal',
       reason: String(item._lastError).replace(/\.$/, '') + '.',
+      directCount: stats.directCount,
+      totalCount: stats.totalCount,
+      blockedLockers: stats.blockedLockers
+    };
+  }
+
+  if (item._upgradedToHd && !isCam) {
+    return {
+      tone: 'ok',
+      headline: '✨ Actualizada a HD',
+      reason: 'El motor encontró una versión HD activa y reemplazó la copia en cámara (CAM).',
+      directCount: stats.directCount,
+      totalCount: stats.totalCount,
+      blockedLockers: stats.blockedLockers
+    };
+  }
+
+  if (item._upgradedToLatino) {
+    return {
+      tone: 'ok',
+      headline: '✨ Español Latino encontrado',
+      reason: 'Antes solo estaba subtitulada; el motor encontró audio Español Latino activo.',
       directCount: stats.directCount,
       totalCount: stats.totalCount,
       blockedLockers: stats.blockedLockers
@@ -176,7 +176,7 @@ function serverSignature(s) {
 
 function isCamServer(s) {
   const q = s && typeof s === 'object' ? String(s.quality || '').toUpperCase() : '';
-  return /\bCAM\b|\bTS\b|TELESYNC|CAMRIP/i.test(q);
+  return isCamQualityTag(q);
 }
 
 export function healPoseidonItem(item, opts) {
@@ -186,7 +186,8 @@ export function healPoseidonItem(item, opts) {
   const force = !!(opts && opts.force);
   const statsBefore = collectServerStats(item);
   const hadLatino = statsBefore.langs.indexOf('latino') >= 0;
-  const wasCam = String(item.quality || '').toUpperCase() === 'CAM';
+  const prevQ = String(item.quality || '').toUpperCase();
+  const wasCam = isCamQualityTag(prevQ) || hasPendingCamUpgrade(item);
   const prevLangsKey = statsBefore.langs.join(',');
   const needsHeal = force || wasCam || !hadLatino || statsBefore.directCount === 0 || !statsBefore.langs.length;
 
@@ -208,46 +209,45 @@ export function healPoseidonItem(item, opts) {
       probePoseidonHealth(slug, 4500).catch(() => null),
       fetchLiveServers(slug, 5500).catch(() => null)
     ]).then(([health, fresh]) => {
-      item._liveCheckedAt = Date.now();
+      const freshKeys = fresh && typeof fresh === 'object'
+        ? Object.keys(fresh).filter(k => Array.isArray(fresh[k]) && fresh[k].length > 0)
+        : [];
+      if (health || freshKeys.length > 0) item._liveCheckedAt = Date.now();
       let upgradedToHd = false;
       let upgradedToLatino = false;
       let changed = false;
 
-      if (fresh && typeof fresh === 'object') {
-        const freshKeys = Object.keys(fresh).filter(k => Array.isArray(fresh[k]) && fresh[k].length > 0);
-        if (freshKeys.length) {
-          const merged = Object.assign({}, item.servers || {});
-          freshKeys.forEach(k => {
-            const freshList = fresh[k].slice();
-            const prevList = Array.isArray(merged[k]) ? merged[k] : [];
-            const freshHasHd = freshList.some(s => isResolvableServer(s) && !isCamServer(s));
-            const seen = {};
-            freshList.forEach(s => { const sig = serverSignature(s); if (sig) seen[sig] = true; });
-            prevList.forEach(s => {
-              if (!isResolvableServer(s)) return;
-              if (freshHasHd && isCamServer(s)) return;
-              const sig = serverSignature(s);
-              if (sig && !seen[sig]) {
-                seen[sig] = true;
-                freshList.push(s);
-              }
-            });
-            merged[k] = freshList;
+      if (freshKeys.length) {
+        const merged = Object.assign({}, item.servers || {});
+        freshKeys.forEach(k => {
+          const freshList = fresh[k].slice();
+          const prevList = Array.isArray(merged[k]) ? merged[k] : [];
+          const freshHasHd = freshList.some(s => isResolvableServer(s) && isHdQualityTag(s && s.quality));
+          const seen = {};
+          freshList.forEach(s => { const sig = serverSignature(s); if (sig) seen[sig] = true; });
+          prevList.forEach(s => {
+            if (!isResolvableServer(s)) return;
+            if (freshHasHd && isCamServer(s)) return;
+            const sig = serverSignature(s);
+            if (sig && !seen[sig]) {
+              seen[sig] = true;
+              freshList.push(s);
+            }
           });
-          item.servers = merged;
-          const syncRes = syncPoseidonCatalogItem(item);
-          const latinoDirect = Array.isArray(item.servers.latino) && item.servers.latino.some(isResolvableServer);
-          upgradedToLatino = !hadLatino && latinoDirect;
-          changed = syncRes.changed || upgradedToLatino || (item.languages || []).join(',') !== prevLangsKey;
-        }
+          merged[k] = freshList;
+        });
+        item.servers = merged;
+        const syncRes = syncPoseidonCatalogItem(item);
+        const latinoDirect = Array.isArray(item.servers.latino) && item.servers.latino.some(isResolvableServer);
+        upgradedToLatino = !hadLatino && latinoDirect;
+        changed = syncRes.changed || upgradedToLatino || (item.languages || []).join(',') !== prevLangsKey;
       }
 
       if (health) {
         item._health = health;
-        const nextDerived = deriveQualityFromServers(item.servers, health.quality || item.quality);
-        if (health.hasHd) {
-          item.quality = 'HD';
-        } else if (nextDerived && nextDerived !== String(item.quality || '').toUpperCase()) {
+        const fallbackQ = health.hasResolvableHd ? 'HD' : (health.quality || item.quality);
+        const nextDerived = deriveQualityFromServers(item.servers, fallbackQ);
+        if (nextDerived && nextDerived !== String(item.quality || '').toUpperCase()) {
           item.quality = nextDerived;
         }
         if (Array.isArray(health.languages) && health.languages.length && (!item.languages || !item.languages.length)) {
@@ -255,7 +255,9 @@ export function healPoseidonItem(item, opts) {
         }
       }
 
-      upgradedToHd = wasCam && String(item.quality || '').toUpperCase() === 'HD';
+      const nextQ = String(item.quality || '').toUpperCase();
+      upgradedToHd = (isCamQualityTag(prevQ) && nextQ === 'HD') ||
+        (wasCam && !hasPendingCamUpgrade(item) && nextQ === 'HD');
       if (upgradedToHd) changed = true;
 
       const afterStats = collectServerStats(item);
@@ -281,15 +283,12 @@ export function healPoseidonItem(item, opts) {
 export function inspectEpisodeLive(ep) {
   if (!ep || !ep.slug) return Promise.resolve(inspectMediaStatus(ep));
   return probePoseidonHealth(ep.slug, 4500).then(health => {
-    ep._langsProbed = true;
     if (health) {
+      ep._langsProbed = true;
       ep._health = health;
       if (Array.isArray(health.languages) && health.languages.length) ep.languages = health.languages;
       if (health.quality) ep.quality = health.quality;
     }
     return inspectMediaStatus(ep);
-  }).catch(() => {
-    ep._langsProbed = true;
-    return inspectMediaStatus(ep);
-  });
+  }).catch(() => inspectMediaStatus(ep));
 }

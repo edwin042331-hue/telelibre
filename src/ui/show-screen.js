@@ -52,23 +52,21 @@ export function createShowScreen(app) {
     const list = allEpisodes();
     const seen = {};
     let hasMeta = false;
+    const addLang = l => {
+      const clean = String(l || '').toLowerCase();
+      const norm = clean === 'spanish' ? 'castellano' : (clean === 'english' ? 'subtitulado' : clean);
+      if (norm) { seen[norm] = true; hasMeta = true; }
+    };
+    if (series && Array.isArray(series.languages)) {
+      series.languages.forEach(addLang);
+    }
     for (let i = 0; i < list.length; i++) {
       const ep = list[i];
       if (!ep) continue;
-      if (Array.isArray(ep.languages)) {
-        ep.languages.forEach(l => {
-          const clean = String(l || '').toLowerCase();
-          const norm = clean === 'spanish' ? 'castellano' : (clean === 'english' ? 'subtitulado' : clean);
-          if (norm) { seen[norm] = true; hasMeta = true; }
-        });
-      }
+      if (Array.isArray(ep.languages)) ep.languages.forEach(addLang);
       if (ep.servers && typeof ep.servers === 'object') {
         Object.keys(ep.servers).forEach(k => {
-          if (Array.isArray(ep.servers[k]) && ep.servers[k].length > 0) {
-            const clean = String(k || '').toLowerCase();
-            const norm = clean === 'spanish' ? 'castellano' : (clean === 'english' ? 'subtitulado' : clean);
-            if (norm) { seen[norm] = true; hasMeta = true; }
-          }
+          if (Array.isArray(ep.servers[k]) && ep.servers[k].length > 0) addLang(k);
         });
       }
     }
@@ -261,13 +259,14 @@ export function createShowScreen(app) {
     }
     if (series && series.src === 'poseidon') {
       const availLangs = getSeriesLanguages();
-      if (availLangs.length && availLangs.indexOf(selectedLang) < 0) {
+      if (!userPickedLang && availLangs.length && availLangs.indexOf(selectedLang) < 0) {
         selectedLang = availLangs.indexOf('latino') >= 0 ? 'latino' : availLangs[0];
       }
       if (availLangs.length > 1) {
         actions.appendChild(button('globe', formatLangLabel(selectedLang), () => {
           userPickedLang = true;
-          const nextIdx = (availLangs.indexOf(selectedLang) + 1) % availLangs.length;
+          const idx = availLangs.indexOf(selectedLang);
+          const nextIdx = (idx >= 0 ? idx + 1 : 0) % availLangs.length;
           selectedLang = availLangs[nextIdx];
           app.toast(formatLangLabel(selectedLang));
           renderActionsPreservingFocus();
@@ -434,7 +433,7 @@ export function createShowScreen(app) {
     if (series._seasonsCheckedAt && Date.now() - series._seasonsCheckedAt < 30 * 60 * 1000) return;
     const selected = series;
     refreshPoseidonSeriesSeasons(selected).then(res => {
-      if (my !== token || series !== selected || !res || !res.addedCount) return;
+      if (my !== token || series !== selected || !el.classList.contains('active') || !res || !res.addedCount) return;
       seasons = res.seasons;
       const focused = getFocused();
       const actionIdx = focused && actions.contains(focused) ? toArray(actions.children).indexOf(focused) : -1;
@@ -495,6 +494,7 @@ export function createShowScreen(app) {
       renderSeasons();
       renderEpisodes();
       if (app.syncPlayerEpisodes) app.syncPlayerEpisodes(series, allEpisodes(), selectedLang);
+      if (!el.classList.contains('active')) return;
       focus(target && targetEpisodeEl() || actions.firstChild || seasonsEl.firstChild);
       if (hadPreloaded) syncSeriesUpdatesInBackground(my);
       // Abierto desde "Seguir viendo" de Google TV: arrancar ese episodio donde quedó.
@@ -546,6 +546,17 @@ export function createShowScreen(app) {
     // Al volver del reproductor: progreso, ✓ y "Continuar" al día, sin perder la temporada ni el foco del botón superior.
     refresh() {
       if (!seasons.length) return;
+      if (series && series.src === 'poseidon') {
+        const last = lastEpisodeOf(series.key);
+        if (last && last.lang) {
+          const l = String(last.lang).toLowerCase();
+          const mapped = l === 'spanish' ? 'castellano' : (l === 'english' ? 'subtitulado' : l);
+          if (last.explicitLang || mapped === 'latino') {
+            selectedLang = mapped;
+            if (last.explicitLang) userPickedLang = true;
+          }
+        }
+      }
       const focused = screen.lastFocus;
       const actionIdx = focused && actions.contains(focused) ? toArray(actions.children).indexOf(focused) : -1;
       const seasonIdx = focused && seasonsEl.contains(focused) ? focused._seasonIdx : -1;
@@ -566,6 +577,13 @@ export function createShowScreen(app) {
     },
     firstFocus() {
       return actions.firstChild || seasonsEl.firstChild || null;
+    },
+    onHide() {
+      token++;
+      epProbeToken++;
+      clearTimeout(seasonTimer);
+      clearTimeout(epProbeTimer);
+      clearTimeout(warmEpTimer);
     },
     candidates(cur, dir) {
       if (actions.contains(cur)) {

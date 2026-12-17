@@ -17,6 +17,7 @@ export function getText(url, timeoutMs) {
     };
     xhr.onerror = () => reject(new Error('sin conexión'));
     xhr.ontimeout = () => reject(new Error('tiempo agotado'));
+    xhr.onabort = () => reject(new Error('cancelado'));
     xhr.send();
   });
 }
@@ -36,8 +37,8 @@ export function isOnline(timeoutMs) {
       const xhr = new XMLHttpRequest();
       xhr.open('GET', url + '?t=' + Date.now(), true);
       xhr.timeout = timeoutMs || 6000;
-      xhr.onload = () => answer(true);
-      xhr.onerror = xhr.ontimeout = () => answer(false);
+      xhr.onload = () => answer(xhr.status >= 200 && xhr.status < 400);
+      xhr.onerror = xhr.ontimeout = xhr.onabort = () => answer(false);
       try { xhr.send(); } catch (e) { answer(false); }
     });
   });
@@ -50,10 +51,24 @@ export function postJson(url, body, timeoutMs) {
     xhr.open('POST', url, true);
     xhr.timeout = timeoutMs || 15000;
     xhr.onload = () => {
-      try { resolve(JSON.parse(xhr.responseText)); } catch (e) { reject(new Error('HTTP ' + xhr.status)); }
+      let data = null;
+      try { data = JSON.parse(xhr.responseText); } catch (e) {
+        reject(new Error('HTTP ' + xhr.status));
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data);
+        return;
+      }
+      if (data && typeof data === 'object' && typeof data.error === 'string') {
+        resolve(data);
+        return;
+      }
+      reject(new Error('HTTP ' + xhr.status));
     };
     xhr.onerror = () => reject(new Error('sin conexión'));
     xhr.ontimeout = () => reject(new Error('tiempo agotado'));
+    xhr.onabort = () => reject(new Error('cancelado'));
     xhr.send(JSON.stringify(body));
   });
 }

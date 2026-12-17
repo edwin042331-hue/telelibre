@@ -462,3 +462,79 @@ test('computeSkipPrompt muestra Omitir intro y Siguiente episodio en los tramos 
   assert.equal(computeSkipPrompt({ mode: 'movie', isEpisode: true, currentTime: 2630, duration: 2700, introDismissed: true, introShownSec: 0, hasNext: true, nextDismissed: true }), null);
   assert.equal(computeSkipPrompt({ mode: 'movie', isEpisode: true, currentTime: 2630, duration: 2700, introDismissed: true, introShownSec: 0, hasNext: false, nextDismissed: false }), null);
 });
+
+test('v1.17.7: sha256Fallback coincide con Node crypto y OTA sin crypto.subtle valida SHA-256 y desaloja cachés', async () => {
+  const { createHash } = await import('node:crypto');
+  const { sha256Fallback, downloadAndStageOta, clearOtaUpdate } = await import('../src/remote.js');
+
+  for (const sample of ['', 'abc', 'TeleLibre v1.17.7 · ñ á é í ó ú 🎬🔥', 'x'.repeat(2500)]) {
+    const expected = createHash('sha256').update(sample, 'utf8').digest('hex');
+    assert.equal(sha256Fallback(sample), expected);
+  }
+
+  const bigJs = 'System.register([],function(){return{execute:function(){}}});//' + 'y'.repeat(55000);
+  const sha = createHash('sha256').update(bigJs, 'utf8').digest('hex');
+
+  const oldFetch = globalThis.fetch;
+  const oldStorage = globalThis.localStorage;
+  const cryptoDesc = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  const otaMem = new Map();
+  const quotaMax = 1600;
+  const usedChars = () => [...otaMem].reduce((n, [k, v]) => n + k.length + v.length, 0);
+  globalThis.localStorage = {
+    get length() { return otaMem.size; },
+    key: i => [...otaMem.keys()][i],
+    getItem: k => (otaMem.has(k) ? otaMem.get(k) : null),
+    setItem(k, v) {
+      const s = String(v);
+      const prev = otaMem.has(k) ? k.length + otaMem.get(k).length : 0;
+      if (usedChars() - prev + k.length + s.length > quotaMax) {
+        const err = new Error('QuotaExceededError');
+        err.name = 'QuotaExceededError';
+        throw err;
+      }
+      otaMem.set(k, s);
+    },
+    removeItem: k => { otaMem.delete(k); }
+  };
+  globalThis.localStorage.setItem('telelibre:cache:big', 'c'.repeat(1500));
+  globalThis.window = { location: { protocol: 'file:', hostname: '' } };
+  if (cryptoDesc && cryptoDesc.configurable) {
+    Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true });
+  }
+
+  try {
+    globalThis.fetch = async u => {
+      if (String(u).includes('version.json')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ version: '1.17.8', build: 250, entry: 'assets/index-legacy-Ota177.js', entrySha256: sha }) };
+      }
+      if (String(u).includes('assets/index-legacy-Ota177.js')) {
+        return { ok: true, status: 200, text: async () => bigJs };
+      }
+      throw new Error('Unexpected fetch: ' + u);
+    };
+
+    const res = await downloadAndStageOta('1.17.7', 200);
+    assert.equal(res.version, '1.17.8');
+    assert.equal(otaMem.has('telelibre:cache:big'), false, 'Debe desalojar caché para hacer espacio a telelibre:ota');
+    assert.equal(JSON.parse(otaMem.get('telelibre:ota')).sha256, sha);
+
+    // Con payload alterado debe rechazar incluso sin crypto.subtle
+    clearOtaUpdate();
+    globalThis.fetch = async u => {
+      if (String(u).includes('version.json')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ version: '1.17.8', build: 250, entry: 'assets/index-legacy-Ota177.js', entrySha256: sha }) };
+      }
+      return { ok: true, status: 200, text: async () => bigJs + '/*tamper*/' };
+    };
+    await assert.rejects(() => downloadAndStageOta('1.17.7', 200), /integridad/i);
+  } finally {
+    clearOtaUpdate();
+    if (cryptoDesc && cryptoDesc.configurable) {
+      Object.defineProperty(globalThis, 'crypto', cryptoDesc);
+    }
+    globalThis.localStorage = oldStorage;
+    globalThis.fetch = oldFetch;
+    delete globalThis.window;
+  }
+});
