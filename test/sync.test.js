@@ -392,3 +392,167 @@ test('v1.17.8: hasLocalData ignora Edwin+Lumi vacíos, start(..., false) limpia 
   const tv2 = await call({ op: 'login', user: 'hogar178', pin: '839201' });
   assert.equal(tv2.doc['K|pin'], '9876');
 });
+
+test('v1.17.10: wake urgente tras fallo, flushOnHide nativo con sync en vuelo, deduplicación de serie/vistos en merge e inmunidad de reloj', async t => {
+  t.after(sync.stop);
+  await sync.signOut().catch(() => {});
+
+  const ep = (id, sea, num, tSec, atMs) => ({
+    i: slim({
+      type: 'episode',
+      key: id,
+      seriesKey: 'poseidon:serie:911',
+      seriesName: '9-1-1',
+      season: sea,
+      number: num,
+      title: 'Ep ' + num,
+      src: 'poseidon',
+      slug: 'serie/911/temporada/' + sea + '/episodio/' + num,
+      poster: 'https://x/911.jpg'
+    }),
+    t: tSec,
+    d: 2700,
+    lang: 'latino',
+    el: 0,
+    next: 0,
+    at: atMs
+  });
+
+  // 1a) merge() elimina episodio ya terminado en p1|w y conserva solo el más reciente por seriesKey
+  const merged = merge(
+    {},
+    {
+      'p1|p|ep_done': ep('ep_done', 1, 1, 400, 100),
+      'p1|p|ep_old': ep('ep_old', 1, 2, 900, 200)
+    },
+    {
+      'p1|w': { ep_done: 150 },
+      'p1|p|ep_new': ep('ep_new', 1, 3, 500, 500)
+    },
+    {}
+  );
+  assert.equal('p1|p|ep_done' in merged, false, 'No debe revivir episodio ya visto en otra TV');
+  assert.equal('p1|p|ep_old' in merged, false, 'Solo debe sobrevivir un episodio activo por serie');
+  assert.equal(merged['p1|p|ep_new'].t, 500);
+
+  // 1b) En empate de at dentro de la misma serie, gana mayor temporada y luego mayor número de episodio
+  const tied = merge(
+    {},
+    { 'p1|p|s1e9': ep('s1e9', 1, 9, 1200, 500) },
+    { 'p1|p|s2e1': ep('s2e1', 2, 1, 100, 500) },
+    {}
+  );
+  assert.equal('p1|p|s1e9' in tied, false);
+  assert.equal('p1|p|s2e1' in tied, true);
+
+  // 2) bumpClock: reloj adelantado (+1 h) en otro episodio recibido por writeUser no deja atrás al episodio nuevo local
+  store.useProfile('p1');
+  const futureAt = Date.now() + 3600000;
+  const uClk = store.readUser('p1');
+  uClk.progress = {
+    'poseidon:ep:clk3': {
+      item: {
+        type: 'episode',
+        key: 'poseidon:ep:clk3',
+        seriesKey: 'poseidon:serie:clk',
+        seriesName: 'Reloj Test',
+        season: 1,
+        number: 3,
+        title: 'E3',
+        src: 'poseidon',
+        poster: 'p.jpg'
+      },
+      t: 1200,
+      d: 2700,
+      lang: 'latino',
+      readyNext: false,
+      at: futureAt
+    }
+  };
+  store.writeUser('p1', uClk, ['progress']);
+  const ep4 = {
+    type: 'episode',
+    key: 'poseidon:ep:clk4',
+    seriesKey: 'poseidon:serie:clk',
+    seriesName: 'Reloj Test',
+    season: 1,
+    number: 4,
+    title: 'E4',
+    src: 'poseidon',
+    poster: 'p.jpg'
+  };
+  store.saveProgress(ep4, 300, 2700);
+  const p4 = store.getProgress('poseidon:ep:clk4');
+  assert.ok(p4 && p4.at > futureAt, 'El sello local debe quedar por delante del reloj adelantado de la otra TV');
+  assert.equal(store.continueWatching()[0].key, 'poseidon:ep:clk4');
+
+  // 3) wake(0) urgente tras fallo de red no espera 20 segundos
+  const handle = createHandler(memoryStore(), { invite: '24681357' });
+  let online = true;
+  let holdResolve = null;
+  let holdFirstSync = false;
+  let netCalls = 0;
+  const call = async body => {
+    netCalls++;
+    if (!online) throw new Error('sin internet');
+    if (holdFirstSync && body.op === 'sync') {
+      holdFirstSync = false;
+      await new Promise(r => { holdResolve = r; });
+    }
+    return (await handle(new Request('https://x/api', { method: 'POST', body: JSON.stringify(body) }), '1.1.1.1')).json();
+  };
+
+  await sync.init({ post: call, playing: () => false, changed() {}, closed() {} });
+  await sync.start(await sync.open('signup', 'hogar1710', '839201', '24681357'), true);
+
+  online = false;
+  store.toggleFavorite(movie('fail1'));
+  await sync.syncNow();
+  assert.match(sync.statusText(), /Sin conexión/);
+
+  online = true;
+  await new Promise(r => setTimeout(r, 8));
+  const beforeWakeCalls = netCalls;
+  sync.wake(0);
+  await new Promise(r => setTimeout(r, 35));
+  assert.ok(netCalls > beforeWakeCalls, 'wake(0) debe sincronizar de inmediato sin esperar 20 s');
+  assert.match(sync.statusText(), /Al día/);
+
+  // 4) flushOnHide con TeleLibreNative.syncBeacon envía incluso con syncNow() en vuelo y no bloquea avances distintos en 3 s
+  const beacons = [];
+  globalThis.window = {
+    TeleLibreNative: {
+      syncBeacon(url, payload) {
+        beacons.push({ url, payload: JSON.parse(payload) });
+        return true;
+      }
+    }
+  };
+  try {
+    const mLive = movie('beacon_inflight');
+    store.saveProgress(mLive, 120, 4000);
+    holdFirstSync = true;
+    const inFlight = sync.syncNow();
+    await new Promise(r => setTimeout(r, 5));
+
+    store.saveHeartbeat(mLive, 185, 4000);
+    assert.equal(sync.flushOnHide(), true, 'Debe enviar beacon nativo aunque syncNow esté en vuelo');
+    assert.equal(beacons.length, 1);
+    assert.equal(beacons[0].payload.set['p1|p|' + mLive.key].t, 185);
+
+    // Mismo payload dentro de 3 s se deduplica
+    assert.equal(sync.flushOnHide(), true);
+    assert.equal(beacons.length, 1);
+
+    // Si avanza el segundo dentro de esos 3 s, el nuevo payload SÍ se envía
+    store.saveHeartbeat(mLive, 260, 4000);
+    assert.equal(sync.flushOnHide(), true);
+    assert.equal(beacons.length, 2);
+    assert.equal(beacons[1].payload.set['p1|p|' + mLive.key].t, 260);
+
+    if (holdResolve) holdResolve();
+    await inFlight;
+  } finally {
+    delete globalThis.window;
+  }
+});

@@ -1426,11 +1426,14 @@ export function createPlayer(app) {
   // Guarda la posición para "Continuar viendo" (también se llama al pausar, salir o apagar la TV).
   // quick: durante la reproducción solo se anota el segundo; la ficha completa, una vez por minuto y al pausar o salir.
   function persist(quick) {
-    if (mode !== 'movie' || !item || !hasPlayed || !video.currentTime || el.classList.contains('error')) return;
+    if (mode !== 'movie' || !item || !hasPlayed) return;
+    if (quick === true && el.classList.contains('error')) return;
+    const pos = video.currentTime > 0 ? video.currentTime : (quick ? 0 : (resumeTarget || 0));
+    if (!(pos > 0)) return;
     lastSave = Date.now();
-    if (quick === true && lastSave - lastFullSave < 60000) { saveHeartbeat(item, video.currentTime, duration()); return; }
+    if (quick === true && lastSave - lastFullSave < 60000) { saveHeartbeat(item, pos, duration()); return; }
     lastFullSave = lastSave;
-    saveProgress(item, video.currentTime, duration());
+    saveProgress(item, pos, duration());
   }
 
   function formatSeekDelta(sec) {

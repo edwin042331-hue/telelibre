@@ -4,12 +4,13 @@ import { load, save, remove, state, saveSettings, profiles, readUser, writeUser,
 import { postJson } from './net.js';
 import { reloadTaste } from './smart.js';
 import { pack, hashes, diff, merge, changes, patchUser, twinProfiles } from './sync-data.js';
+import { recordTrace } from './diag.js';
 
 // Dirección del servidor (carpeta cuentas/, publicado en Netlify). Vacía: la app no muestra nada de usuarios.
 export const SYNC_URL = 'https://telelibre-cuentas.netlify.app/api';
 
 const AFTER_CHANGE = 4000;
-const WHILE_PLAYING = 2 * 60 * 1000;
+const WHILE_PLAYING = 60 * 1000;
 const POLL = 10 * 60 * 1000;
 
 const ERRORS = {
@@ -37,6 +38,7 @@ let failures = 0;
 let lastTry = 0;
 let applying = false;
 let lastBeaconAt = 0;
+let lastBeaconPayload = '';
 let pendingBeacon = null;
 
 export function ackBeacon(newRev) {
@@ -83,9 +85,9 @@ export function stop() {
 }
 
 // Sincroniza dentro de ms (si ya hay una cita antes, se queda esa).
-export function soon(ms) {
+export function soon(ms, urgent) {
   if (!link) return;
-  if (failures) ms = Math.max(ms, 20000);
+  if (failures && !urgent) ms = Math.max(ms, 20000);
   const at = Date.now() + ms;
   if (timer && timerAt <= at) return;
   clearTimeout(timer);
@@ -95,32 +97,38 @@ export function soon(ms) {
 
 // El usuario volvió a la TV: ver si hay novedades, si hace rato que no se pregunta.
 export function wake(quietMs) {
-  if (link && Date.now() - lastTry > quietMs) soon(0);
+  if (link && Date.now() - lastTry > quietMs) soon(0, true);
 }
 
 // Envía al instante los cambios pendientes al apagar o pasar la app a segundo plano, sin esperar al timer ni perder la petición.
 export function flushOnHide() {
-  if (!link || !SYNC_URL || running) return false;
+  const hasNativeBeacon = typeof window !== 'undefined' && window.TeleLibreNative && typeof window.TeleLibreNative.syncBeacon === 'function';
+  if (!link || !SYNC_URL || (running && !hasNativeBeacon)) return false;
   if (typeof window !== 'undefined' && !window.__telelibreBeaconAck) window.__telelibreBeaconAck = ackBeacon;
   const now = Date.now();
-  if (now - lastBeaconAt < 3000) return true;
   const before = here();
   const d = diff(base, before.map, before.lost);
   if (d.empty || d.recover) return false;
-  lastBeaconAt = now;
   const payload = JSON.stringify({ op: 'sync', user: link.user, token: link.token, rev: link.rev, set: d.set, del: d.del });
-  pendingBeacon = { me: link, setHashes: hashes(d.set), del: d.del.slice() };
+  if (now - lastBeaconAt < 3000 && payload === lastBeaconPayload) return true;
+  lastBeaconAt = now;
+  lastBeaconPayload = payload;
+  pendingBeacon = running ? null : { me: link, setHashes: hashes(d.set), del: d.del.slice() };
   try {
-    if (typeof window !== 'undefined' && window.TeleLibreNative && typeof window.TeleLibreNative.syncBeacon === 'function') {
+    if (hasNativeBeacon) {
       const sent = window.TeleLibreNative.syncBeacon(SYNC_URL, payload);
-      if (sent !== false) return true;
+      if (sent !== false) {
+        recordTrace('↑ Progreso enviado al salir (beacon)', 'sync');
+        return true;
+      }
     }
     if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
       if (navigator.sendBeacon(SYNC_URL, payload)) return true;
     }
   } catch (e) { /* respaldo por fetch/xhr abajo */ }
   pendingBeacon = null;
-  syncNow();
+  lastBeaconPayload = '';
+  if (!running) syncNow();
   return true;
 }
 
@@ -142,6 +150,7 @@ export function syncNow() {
     if (link !== me) return;
     if (err.code === 'off') { forget(); hooks.closed(); return; }
     failures++;
+    if (failures <= 2) recordTrace('✗ Sync sin conexión: ' + ((err && err.message) || 'error'), 'sync');
     soon(Math.min(30000 * Math.pow(2, failures - 1), 15 * 60 * 1000));
   });
   return running;
@@ -190,7 +199,10 @@ function round(me, n) {
     base = hashes(r.doc);
     me.rev = r.rev;
     remember(me);
-    if (done.changed) hooks.changed(done);
+    if (done.changed) {
+      recordTrace('↓ Novedades sincronizadas (rev ' + r.rev + ')', 'sync');
+      hooks.changed(done);
+    }
     const left = here();
     return n < 3 && !diff(base, left.map, left.lost).empty ? round(me, n + 1) : null;
   });
@@ -272,6 +284,7 @@ export function start(session, keepLocal) {
   failures = 0;
   pendingBeacon = null;
   lastBeaconAt = 0;
+  lastBeaconPayload = '';
   link = { user: session.user, token: session.token, rev: session.rev };
   remember(link);
   return syncNow();
@@ -283,6 +296,7 @@ function forget() {
   failures = 0;
   pendingBeacon = null;
   lastBeaconAt = 0;
+  lastBeaconPayload = '';
   clearTimeout(timer);
   timer = null;
   remove('sync');

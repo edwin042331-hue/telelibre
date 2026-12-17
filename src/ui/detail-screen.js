@@ -309,6 +309,7 @@ export function createDetailScreen(app) {
       renderTags();
       renderActions();
       renderEngineNote();
+      if (app.wakeSync) app.wakeSync(8000);
       // Poseidon: catálogo de estrenos HD con sinopsis precargada.
       if (movie.src === 'tmdb') {
         desc.textContent = movie.overview || 'Ficha informativa de TMDB. Comprobando disponibilidad en la Cartelera…';

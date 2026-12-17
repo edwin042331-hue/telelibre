@@ -565,6 +565,20 @@ export function createShowScreen(app) {
       const actionIdx = focused && actions.contains(focused) ? toArray(actions.children).indexOf(focused) : -1;
       const seasonIdx = focused && seasonsEl.contains(focused) ? focused._seasonIdx : -1;
       const epKey = focused && focused._item ? focused._item.key : null;
+      const browsingSeasonOrEp = !!(focused && (seasonsEl.contains(focused) || episodesEl.contains(focused)));
+      if (!browsingSeasonOrEp) {
+        const res = resolveResumeTarget();
+        if (res && res.ep) {
+          let foundSeasonIdx = -1;
+          seasons.forEach((s, i) => {
+            if (foundSeasonIdx < 0 && s.episodes.some(e => e.key === res.ep.key)) foundSeasonIdx = i;
+          });
+          if (foundSeasonIdx >= 0) {
+            current = foundSeasonIdx;
+            seasonLastEp[current] = res.ep.key;
+          }
+        }
+      }
       renderHeaderTags();
       renderActions();
       renderSeasons();

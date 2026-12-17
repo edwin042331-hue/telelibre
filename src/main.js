@@ -330,6 +330,7 @@ app.pop = function () {
 
 function navigate(id) {
   playReqToken++;
+  if (id === 'home' || id === 'series' || id === 'poseidon' || id === 'mylist') sync.wake(15000);
   if (id === 'surprise') { app.surprise(); return; }
   if (id === 'series') { app.loadSeries(); syncPoseidonLiveFeed(false); }
   if (id === 'poseidon') syncPoseidonLiveFeed(false);
@@ -824,7 +825,7 @@ app.onPlayerClosed = function (closedItem) {
   app.markDirty();
   refreshCurrent();
   publishWatchNext();
-  sync.soon(1500);
+  sync.soon(300);
   // Lo que quedó esperando a que terminara el video.
   if (pending) armRebuild(1500);
   setTimeout(nextErrand, 3000);
@@ -832,7 +833,7 @@ app.onPlayerClosed = function (closedItem) {
 
 // En pausa: se sube enseguida por dónde va, por si sigue viéndola en otra TV.
 app.onPlayerPaused = function () {
-  sync.soon(3000);
+  sync.soon(1500);
 };
 
 // Con el video andando lo de atrás no se ve: se deja de pintar y esa memoria queda para el video.
@@ -1862,7 +1863,7 @@ window.__telelibreKey = runAction;
 window.__telelibreOk = (down, repeat) => { if (down) okDown(!!repeat); else okUp(); };
 window.__telelibreHidden = () => { player.onHidden(); sync.flushOnHide(); };
 window.__telelibreResume = skipVideo => {
-  sync.wake(5000);
+  sync.wake(2000);
   if (!skipVideo && player.isOpen()) player.onShown();
   if (!started || player.isOpen()) return;
   if (Date.now() - lastLiveSyncAt > 15 * 60 * 1000) {
@@ -1915,7 +1916,7 @@ document.addEventListener('visibilitychange', () => {
     sync.flushOnHide();
     return;
   }
-  sync.wake(5000);
+  sync.wake(2000);
   if (player.isOpen()) player.onShown();
   if (!started || player.isOpen()) return;
   if (Date.now() - lastLiveSyncAt > 15 * 60 * 1000) {
@@ -1950,7 +1951,7 @@ function switchProfile(id) {
   publishWatchNext();
   lastShowcase = '';
   publishShowcaseChannel();
-  sync.wake(5000);
+  sync.wake(0);
   if (firstPick) setTimeout(inviteToSignIn, 2500);
 }
 

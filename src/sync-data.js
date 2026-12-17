@@ -136,6 +136,54 @@ function settle(k, mine, theirs) {
   return theirs;
 }
 
+function cleanMergedProgress(out) {
+  const keys = Object.keys(out);
+  keys.forEach(k => {
+    const s = splitKey(k);
+    if (s.profile || s.kind !== 'p') return;
+    const entry = out[k];
+    const w = out[s.id + '|w'];
+    const watchedAt = w && w[s.key];
+    if (typeof watchedAt === 'number' && (entry ? (entry.at || 0) : 0) <= watchedAt) {
+      delete out[k];
+    }
+  });
+  const bestBySeries = {};
+  Object.keys(out).forEach(k => {
+    const s = splitKey(k);
+    if (s.profile || s.kind !== 'p') return;
+    const entry = out[k];
+    const item = entry && entry.i;
+    if (!item || item.type !== 'episode' || !item.seriesKey) return;
+    const gk = s.id + '|' + item.seriesKey;
+    const prev = bestBySeries[gk];
+    if (!prev) {
+      bestBySeries[gk] = { k, entry };
+      return;
+    }
+    const a = entry;
+    const b = prev.entry;
+    const aAt = a.at || 0;
+    const bAt = b.at || 0;
+    const aSea = Number(item.season) || 0;
+    const bSea = Number(b.i.season) || 0;
+    const aNum = Number(item.number) || 0;
+    const bNum = Number(b.i.number) || 0;
+    const aT = a.t || 0;
+    const bT = b.t || 0;
+    const aWins = aAt !== bAt ? aAt > bAt
+      : aSea !== bSea ? aSea > bSea
+      : aNum !== bNum ? aNum > bNum
+      : aT > bT;
+    if (aWins) {
+      delete out[prev.k];
+      bestBySeries[gk] = { k, entry };
+    } else {
+      delete out[k];
+    }
+  });
+}
+
 // Junta lo de esta TV con lo de la nube. Entre "lo cambiaron aquí" y "lo quitaron allá" gana el cambio: nada se pierde.
 export function merge(base, mine, theirs, lost) {
   const out = {};
@@ -152,6 +200,7 @@ export function merge(base, mine, theirs, lost) {
     else v = l === undefined ? r : r === undefined ? l : settle(k, l, r);
     if (v !== undefined) out[k] = v;
   });
+  cleanMergedProgress(out);
   return out;
 }
 

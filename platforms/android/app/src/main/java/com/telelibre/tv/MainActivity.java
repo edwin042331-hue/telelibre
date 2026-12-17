@@ -56,6 +56,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -799,45 +801,234 @@ public class MainActivity extends Activity {
             if (url == null || !url.startsWith("https://telelibre-cuentas.netlify.app/")) return false;
             if (jsonBody == null || jsonBody.isEmpty() || jsonBody.length() > 200000) return false;
             new Thread(() -> {
-                HttpURLConnection conn = null;
                 try {
-                    byte[] payload = jsonBody.getBytes(StandardCharsets.UTF_8);
-                    conn = (HttpURLConnection) new URL(url).openConnection();
-                    conn.setConnectTimeout(6000);
-                    conn.setReadTimeout(8000);
-                    conn.setRequestMethod("POST");
-                    conn.setDoOutput(true);
-                    conn.setRequestProperty("Content-Type", "text/plain; charset=UTF-8");
-                    conn.setFixedLengthStreamingMode(payload.length);
-                    try (OutputStream out = conn.getOutputStream()) {
-                        out.write(payload);
-                    }
-                    int code = conn.getResponseCode();
-                    if (code >= 200 && code < 300) {
-                        ByteArrayOutputStream buf = new ByteArrayOutputStream();
-                        try (InputStream in = conn.getInputStream()) {
-                            byte[] chunk = new byte[4096];
-                            int n;
-                            while (in != null && (n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
-                        }
-                        String respText = new String(buf.toByteArray(), StandardCharsets.UTF_8).trim();
-                        if (!respText.isEmpty() && respText.startsWith("{")) {
-                            JSONObject obj = new JSONObject(respText);
-                            long newRev = obj.optLong("rev", -1L);
-                            if (!obj.optBoolean("stale", false) && newRev >= 0) {
-                                js("window.__telelibreBeaconAck && window.__telelibreBeaconAck(" + newRev + ")");
+                    String respText = postJsonResponse(url, jsonBody);
+                    if (respText != null && respText.startsWith("{")) {
+                        JSONObject obj = new JSONObject(respText);
+                        long newRev = obj.optLong("rev", -1L);
+                        if (!obj.optBoolean("stale", false) && newRev >= 0) {
+                            js("window.__telelibreBeaconAck && window.__telelibreBeaconAck(" + newRev + ")");
+                        } else if (obj.optBoolean("stale", false) && newRev >= 0) {
+                            String retryBody = mergeStaleBeacon(new JSONObject(jsonBody), obj.optJSONObject("doc"), newRev);
+                            if (retryBody != null) {
+                                // Reintenta con la última revisión sin ackBeacon para descargar cambios remotos al volver.
+                                postJsonResponse(url, retryBody);
                             }
                         }
                     }
                 } catch (Exception e) {
                     Log.w(TAG, "syncBeacon falló: " + e);
-                } finally {
-                    if (conn != null) {
-                        try { conn.disconnect(); } catch (Exception ignored) {}
-                    }
                 }
             }).start();
             return true;
+        }
+    }
+
+    private static String postJsonResponse(String url, String jsonBody) throws IOException {
+        HttpURLConnection conn = null;
+        try {
+            byte[] payload = jsonBody.getBytes(StandardCharsets.UTF_8);
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(8000);
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "text/plain; charset=UTF-8");
+            conn.setFixedLengthStreamingMode(payload.length);
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(payload);
+            }
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            try (InputStream in = conn.getInputStream()) {
+                byte[] chunk = new byte[4096];
+                int n;
+                while (in != null && (n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+            }
+            return new String(buf.toByteArray(), StandardCharsets.UTF_8).trim();
+        } finally {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private static void mergeTasteBucket(JSONObject outT, JSONObject srvT, JSONObject mineT, String kind) throws Exception {
+        JSONObject merged = new JSONObject();
+        JSONObject srvBucket = srvT != null ? srvT.optJSONObject(kind) : null;
+        JSONObject mineBucket = mineT != null ? mineT.optJSONObject(kind) : null;
+        if (srvBucket != null) {
+            Iterator<String> it = srvBucket.keys();
+            while (it.hasNext()) {
+                String x = it.next();
+                merged.put(x, srvBucket.opt(x));
+            }
+        }
+        if (mineBucket != null) {
+            Iterator<String> it = mineBucket.keys();
+            while (it.hasNext()) {
+                String x = it.next();
+                double cur = srvBucket != null ? srvBucket.optDouble(x, 0.0) : 0.0;
+                double val = mineBucket.optDouble(x, 0.0);
+                double best = Math.max(cur, val);
+                if (best == Math.floor(best) && best <= Long.MAX_VALUE && best >= Long.MIN_VALUE) {
+                    merged.put(x, (long) best);
+                } else {
+                    merged.put(x, best);
+                }
+            }
+        }
+        outT.put(kind, merged);
+    }
+
+    private static String mergeStaleBeacon(JSONObject origReq, JSONObject serverDoc, long serverRev) {
+        try {
+            JSONObject mergedSet = new JSONObject();
+            JSONArray mergedDel = new JSONArray();
+            Map<String, Long> newSeriesAt = new HashMap<>();
+            Map<String, Set<String>> mergedWatched = new HashMap<>();
+
+            JSONObject origSet = origReq.optJSONObject("set");
+            if (origSet != null) {
+                Iterator<String> keys = origSet.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    int a = k.indexOf('|');
+                    if (a < 0) continue;
+                    String prof = k.substring(0, a);
+                    int b = k.indexOf('|', a + 1);
+                    String kind = b < 0 ? k.substring(a + 1) : k.substring(a + 1, b);
+                    boolean isUserKey = !"P".equals(prof) && !"K".equals(prof);
+
+                    if (isUserKey && "p".equals(kind)) {
+                        JSONObject mine = origSet.optJSONObject(k);
+                        if (mine == null) continue;
+                        JSONObject srv = serverDoc != null ? serverDoc.optJSONObject(k) : null;
+                        if (srv == null || mine.optLong("at", 0L) >= srv.optLong("at", -1L)) {
+                            mergedSet.put(k, mine);
+                            JSONObject info = mine.optJSONObject("i");
+                            if (info != null && "episode".equals(info.optString("type"))) {
+                                String sk = info.optString("seriesKey", "");
+                                if (!sk.isEmpty()) {
+                                    String mapKey = prof + "|" + sk;
+                                    Long prev = newSeriesAt.get(mapKey);
+                                    long curAt = mine.optLong("at", 0L);
+                                    if (prev == null || curAt > prev) newSeriesAt.put(mapKey, curAt);
+                                }
+                            }
+                        }
+                    } else if (isUserKey && "w".equals(kind)) {
+                        JSONObject mineW = origSet.optJSONObject(k);
+                        JSONObject srvW = serverDoc != null ? serverDoc.optJSONObject(k) : null;
+                        JSONObject outW = new JSONObject();
+                        if (srvW != null) {
+                            Iterator<String> it = srvW.keys();
+                            while (it.hasNext()) {
+                                String wk = it.next();
+                                outW.put(wk, srvW.optLong(wk, 0L));
+                            }
+                        }
+                        if (mineW != null) {
+                            Iterator<String> it = mineW.keys();
+                            while (it.hasNext()) {
+                                String wk = it.next();
+                                long bestAt = Math.max(outW.optLong(wk, 0L), mineW.optLong(wk, 0L));
+                                outW.put(wk, bestAt);
+                            }
+                        }
+                        mergedSet.put(k, outW);
+                        Set<String> wSet = new HashSet<>();
+                        Iterator<String> wIt = outW.keys();
+                        while (wIt.hasNext()) wSet.add(wIt.next());
+                        mergedWatched.put(prof, wSet);
+                    } else if (isUserKey && "r".equals(kind)) {
+                        JSONArray mineR = origSet.optJSONArray(k);
+                        JSONArray srvR = serverDoc != null ? serverDoc.optJSONArray(k) : null;
+                        JSONArray outR = new JSONArray();
+                        Set<String> seenKeys = new HashSet<>();
+                        if (mineR != null) {
+                            for (int i = 0; i < mineR.length() && outR.length() < 20; i++) {
+                                JSONObject item = mineR.optJSONObject(i);
+                                if (item == null) continue;
+                                String rk = item.optString("key", "");
+                                if (!rk.isEmpty()) seenKeys.add(rk);
+                                outR.put(item);
+                            }
+                        }
+                        if (srvR != null) {
+                            for (int i = 0; i < srvR.length() && outR.length() < 20; i++) {
+                                JSONObject item = srvR.optJSONObject(i);
+                                if (item == null) continue;
+                                String rk = item.optString("key", "");
+                                if (rk.isEmpty() || !seenKeys.contains(rk)) {
+                                    if (!rk.isEmpty()) seenKeys.add(rk);
+                                    outR.put(item);
+                                }
+                            }
+                        }
+                        mergedSet.put(k, outR);
+                    } else if (isUserKey && "t".equals(kind)) {
+                        JSONObject mineT = origSet.optJSONObject(k);
+                        JSONObject srvT = serverDoc != null ? serverDoc.optJSONObject(k) : null;
+                        JSONObject outT = new JSONObject();
+                        mergeTasteBucket(outT, srvT, mineT, "cats");
+                        mergeTasteBucket(outT, srvT, mineT, "genres");
+                        long mTime = mineT != null ? mineT.optLong("t", 0L) : 0L;
+                        long sTime = srvT != null ? srvT.optLong("t", 0L) : 0L;
+                        outT.put("t", Math.max(mTime, sTime));
+                        mergedSet.put(k, outT);
+                    } else {
+                        mergedSet.put(k, origSet.get(k));
+                    }
+                }
+            }
+
+            JSONArray origDel = origReq.optJSONArray("del");
+            if (origDel != null && serverDoc != null) {
+                for (int i = 0; i < origDel.length(); i++) {
+                    String dk = origDel.optString(i, "");
+                    if (dk.isEmpty() || !serverDoc.has(dk)) continue;
+                    int a = dk.indexOf('|');
+                    int b = a >= 0 ? dk.indexOf('|', a + 1) : -1;
+                    if (a <= 0 || b <= a + 1) continue;
+                    String prof = dk.substring(0, a);
+                    if ("P".equals(prof) || "K".equals(prof)) continue;
+                    String kind = dk.substring(a + 1, b);
+                    if (!"p".equals(kind)) continue;
+                    String itemKey = dk.substring(b + 1);
+
+                    Set<String> wSet = mergedWatched.get(prof);
+                    if (wSet != null && wSet.contains(itemKey)) {
+                        mergedDel.put(dk);
+                        continue;
+                    }
+                    JSONObject srvEntry = serverDoc.optJSONObject(dk);
+                    JSONObject srvInfo = srvEntry != null ? srvEntry.optJSONObject("i") : null;
+                    if (srvInfo != null && "episode".equals(srvInfo.optString("type"))) {
+                        String sk = srvInfo.optString("seriesKey", "");
+                        if (!sk.isEmpty()) {
+                            Long repAt = newSeriesAt.get(prof + "|" + sk);
+                            if (repAt != null && repAt >= srvEntry.optLong("at", 0L)) {
+                                mergedDel.put(dk);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (mergedSet.length() == 0 && mergedDel.length() == 0) return null;
+            JSONObject retry = new JSONObject();
+            retry.put("op", "sync");
+            retry.put("user", origReq.optString("user", ""));
+            retry.put("token", origReq.optString("token", ""));
+            retry.put("rev", serverRev);
+            retry.put("set", mergedSet);
+            retry.put("del", mergedDel);
+            return retry.toString();
+        } catch (Exception e) {
+            Log.w(TAG, "mergeStaleBeacon falló: " + e);
+            return null;
         }
     }
 

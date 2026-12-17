@@ -210,6 +210,16 @@ export const state = {
 if (!Array.isArray(state.settings.custom)) state.settings.custom = [];
 if (!Array.isArray(state.settings.customVod)) state.settings.customVod = [];
 
+let lastAt = 0;
+
+function bumpClock(progress) {
+  if (!progress || typeof progress !== 'object') return;
+  Object.keys(progress).forEach(k => {
+    const p = progress[k];
+    if (p && typeof p.at === 'number' && isFinite(p.at) && p.at > lastAt) lastAt = p.at;
+  });
+}
+
 // El último segundo anotado mientras se veía (ver saveHeartbeat): vale si la TV se apagó antes del guardado completo.
 function withBeat(id, progress) {
   const beat = load('u:' + id + ':beat', null);
@@ -228,6 +238,7 @@ function loadUserState() {
   state.favorites = withOrder(load(userKey('favorites'), []));
   state.recents = load(userKey('recents'), []);
   state.progress = withBeat(profiles.active, load(userKey('progress'), {}));
+  bumpClock(state.progress);
   state.watched = load(userKey('watched'), {});
 }
 loadUserState();
@@ -248,7 +259,10 @@ export function readUser(id) {
 // names: cuáles cambiaron.
 export function writeUser(id, u, names) {
   names.forEach(name => save('u:' + id + ':' + name, u[name]));
-  if (names.indexOf('progress') >= 0) remove('u:' + id + ':beat');
+  if (names.indexOf('progress') >= 0) {
+    remove('u:' + id + ':beat');
+    bumpClock(u.progress);
+  }
   if (id === profiles.active) loadUserState();
 }
 
@@ -298,8 +312,6 @@ function markWatched(key) {
   if (keys.length > 3000) keys.sort((a, b) => state.watched[a] - state.watched[b]).slice(0, keys.length - 3000).forEach(k => { delete state.watched[k]; });
   save(userKey('watched'), state.watched);
 }
-
-let lastAt = 0;
 
 // Hora de un guardado, siempre creciente: dos en el mismo milisegundo no deben empatar al ordenar, y lo que se ve aquí
 // tiene que quedar por delante de lo que trajo otra TV aunque aquella tenga el reloj adelantado.
