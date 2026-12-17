@@ -40,16 +40,19 @@ export function createSearchScreen(app) {
   };
   function onNativeQueryChange() {
     const v = query.value;
+    if (v === kb.getValue()) return;
     kb.setValue(v);
     clearTimeout(timer);
     timer = setTimeout(() => run(v), 220);
   }
   query.addEventListener('input', onNativeQueryChange);
-  query.addEventListener('change', onNativeQueryChange);
   query.addEventListener('compositionend', onNativeQueryChange);
   query.addEventListener('keydown', e => {
-    if (e.keyCode === 13) {
+    if (e.keyCode === 13 && getFocused() === query) {
+      e.preventDefault();
+      e.stopPropagation();
       if (app.hideKeyboard) app.hideKeyboard();
+      query.blur();
       if (results.firstChild) focus(results.firstChild);
     }
   });
@@ -108,7 +111,7 @@ export function createSearchScreen(app) {
         canUseRepelisPlus() ? searchRepelisLive(q, local).catch(() => []) : Promise.resolve([]),
         searchArchive(q).catch(() => [])
       ]).then(([poseidonFound, repelisFound, archiveFound]) => {
-        if (my !== token) return;
+        if (my !== token || !el.classList.contains('active')) return;
         const seen = {};
         const seenNames = {};
         local.forEach(i => {
@@ -185,6 +188,7 @@ export function createSearchScreen(app) {
       return kb.el.querySelector('.focusable') || query;
     },
     onRawKey(e) {
+      if (document.activeElement === query) return false;
       return handlePhysicalKey(e, kb);
     },
     candidates(current, dir) {
@@ -227,9 +231,17 @@ export function createSearchScreen(app) {
       return false;
     },
     onFocus(card) {
+      if (document.activeElement === query && card !== query) query.blur();
       if (card._index >= results.childNodes.length - 8 && results.childNodes.length < found.length) showMore();
       clearTimeout(imgTimer);
       imgTimer = setTimeout(() => { if (el.classList.contains('active')) loadVisibleImages(el); }, 100);
+    },
+    onHide() {
+      token++;
+      clearTimeout(timer);
+      clearTimeout(remoteTimer);
+      clearTimeout(imgTimer);
+      if (document.activeElement === query) query.blur();
     }
   };
   return screen;

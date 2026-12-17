@@ -169,7 +169,11 @@ export function createShowScreen(app) {
             app.playEpisode(ep, list, list.indexOf(ep), resumeAt, selectedLang, failOpt);
           } else {
             const curIdx = list.indexOf(ep);
-            const nextAvail = list.filter((e, idx) => idx > curIdx && inspectMediaStatus(e).directCount > 0)[0];
+            const nextAvail = list.filter((e, idx) => {
+              if (idx <= curIdx) return false;
+              const stNext = inspectMediaStatus(e);
+              return stNext.totalCount === 0 || stNext.directCount > 0;
+            })[0];
             if (nextAvail) {
               app.menu.open({
                 title: 'T' + ep.season + ':E' + ep.number + ' sin enlace directo',
@@ -329,9 +333,9 @@ export function createShowScreen(app) {
     epProbeTimer = setTimeout(() => {
       if (myProbe !== epProbeToken || myLoad !== token || !el.classList.contains('active')) return;
       inspectEpisodeLive(ep).then(() => {
-        if (myProbe !== epProbeToken || myLoad !== token || !el.classList.contains('active')) return;
+        if (myLoad !== token || !el.classList.contains('active')) return;
         if (row._metaEl) row._metaEl.textContent = buildEpMeta(ep, getProgress(ep.key), isWatched(ep.key));
-        if (getFocused() === row) updateEpEngineNote(ep);
+        if (myProbe === epProbeToken && getFocused() === row) updateEpEngineNote(ep);
         if (getSeriesLanguages().join(',') !== prevLangs) {
           renderActionsPreservingFocus();
         }
@@ -598,6 +602,10 @@ export function createShowScreen(app) {
         if (dir === 'left' || dir === 'right') return toArray(seasonsEl.querySelectorAll('.season.focusable'));
         if (dir === 'up') return actions.firstChild ? [actions.firstChild] : [];
         if (dir === 'down') {
+          if (typeof cur._seasonIdx === 'number' && cur._seasonIdx !== current) {
+            clearTimeout(seasonTimer);
+            selectSeason(cur._seasonIdx, false);
+          }
           const ep = targetEpisodeEl();
           return ep ? [ep] : [];
         }
@@ -611,9 +619,9 @@ export function createShowScreen(app) {
     },
     onFocus(elFocused) {
       if (seasonsEl.contains(elFocused)) {
+        clearTimeout(seasonTimer);
         const idx = elFocused._seasonIdx;
         if (typeof idx === 'number' && idx !== current) {
-          clearTimeout(seasonTimer);
           seasonTimer = setTimeout(() => {
             if (current !== idx && el.classList.contains('active')) selectSeason(idx, false);
           }, 130);

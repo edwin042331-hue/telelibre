@@ -941,6 +941,7 @@ body.theme-light { background: #e4e8ef; color: #15161d; }
   border-right: 1px solid rgba(255, 255, 255, 0.1);
 }
 .cartelera-search-right {
+  position: relative;
   -webkit-flex: 1;
   flex: 1;
   height: 100%;

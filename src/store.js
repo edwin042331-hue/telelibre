@@ -15,7 +15,7 @@ export function load(name, fallback) {
 }
 
 // Cachés que se pueden volver a descargar. Los datos del usuario (Mi lista, progreso, ajustes, gustos) no.
-const CACHE_RE = /^telelibre:(cache:|vod:|pluto:series|epg:|verified)/;
+const CACHE_RE = /^telelibre:(cache:|vod:|pluto:series|epg:|verified|diag|trace|net)/;
 
 function cacheKeysBySize() {
   const keys = [];
@@ -43,7 +43,7 @@ export function save(name, value) {
   let text;
   try { text = JSON.stringify(value); } catch (e) { return false; }
   const isCache = CACHE_RE.test(key);
-  for (let attempt = 0; attempt < 12; attempt++) {
+  for (let attempt = 0; attempt < 64; attempt++) {
     try {
       localStorage.setItem(key, text);
       if (watcher && USER_RE.test(name)) watcher(name);
@@ -101,6 +101,7 @@ function initialProfiles() {
     save('profiles', migrated);
     return migrated;
   }
+  const hasCloudSession = !!load('sync', null);
   const list = saved.map(p => Object.assign({}, p));
   if (PROFILES_FROZEN) {
     let changed = false;
@@ -114,7 +115,7 @@ function initialProfiles() {
       });
     }
     const hasLumi = list.some(p => String(p.name || '').trim().toLowerCase() === 'lumi');
-    if (!hasLumi && list.length < 6) {
+    if (!hasLumi && !hasCloudSession && list.length < 6) {
       let id = 'p2';
       let n = 2;
       while (list.some(p => p.id === id)) { n++; id = 'p' + n; }
@@ -258,8 +259,9 @@ export function useProfile(id) {
   loadUserState();
 }
 
-export function saveSettings() {
+export function saveSettings(syncChanged) {
   save('settings', state.settings);
+  if (syncChanged && watcher) watcher('settings');
 }
 
 export function isFavorite(key) {

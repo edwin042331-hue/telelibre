@@ -1,5 +1,5 @@
 // Ajustes: fuentes activas, filtros, listas propias y mantenimiento.
-import { h, clear } from './dom.js';
+import { h, clear, toArray } from './dom.js';
 import { focus } from './focus.js';
 import { createKeyboard, handlePhysicalKey } from './keyboard.js';
 import { state, saveSettings, clearRecents } from '../store.js';
@@ -97,6 +97,7 @@ export function createSettingsScreen(app) {
       list.appendChild(item(src.name, onOff(on) + (on && n != null ? ' · ' + n + ' canales' : ''), () => {
         s.sources[src.id] = !on;
         saveSettings();
+        screen.refresh();
         app.reload(false);
       }));
     });
@@ -105,6 +106,7 @@ export function createSettingsScreen(app) {
       list.appendChild(item('Mi lista · ' + c.name, onOff(c.enabled) + (c.enabled && n != null ? ' · ' + n + ' canales' : '') + ' (OK: activar · Rojo: quitar)', () => {
         c.enabled = !c.enabled;
         saveSettings();
+        screen.refresh();
         app.reload(false);
       }, 'custom-source')).__custom = c;
     });
@@ -123,6 +125,7 @@ export function createSettingsScreen(app) {
       list.appendChild(item(src.name, onOff(on) + (on && n != null ? ' · ' + n + ' películas' : ''), () => {
         s.sources[src.id] = !on;
         saveSettings();
+        screen.refresh();
         app.reload(false);
       }));
     });
@@ -131,6 +134,7 @@ export function createSettingsScreen(app) {
       list.appendChild(item('Mi VOD · ' + c.name, onOff(c.enabled) + (c.enabled && n != null ? ' · ' + n + ' películas' : '') + ' (OK: activar · Rojo: quitar)', () => {
         c.enabled = !c.enabled;
         saveSettings();
+        screen.refresh();
         app.reload(false);
       }, 'custom-source')).__customVod = c;
     });
@@ -171,6 +175,7 @@ export function createSettingsScreen(app) {
     list.appendChild(item('Contenido en inglés (Pluto USA, Samsung TV Plus, Roku, películas)', onOff(s.english !== false), () => {
       s.english = s.english === false;
       saveSettings();
+      screen.refresh();
       app.reload(false);
     }));
 
@@ -230,7 +235,11 @@ export function createSettingsScreen(app) {
     }));
 
     const focusables = list.querySelectorAll('.focusable');
-    if (focusIndex != null && focusables.length) focus(focusables[Math.min(focusIndex, focusables.length - 1)]);
+    if (focusIndex != null && focusables.length) {
+      const target = focusables[Math.min(focusIndex, focusables.length - 1)];
+      screen.lastFocus = target;
+      if (el.classList.contains('active')) focus(target);
+    }
   }
 
   const screen = {
@@ -242,6 +251,10 @@ export function createSettingsScreen(app) {
       const all = list.querySelectorAll('.focusable');
       let idx = null;
       for (let i = 0; i < all.length; i++) if (all[i].classList.contains('focused')) idx = i;
+      if (idx == null && screen.lastFocus) {
+        const lastIdx = toArray(all).indexOf(screen.lastFocus);
+        if (lastIdx >= 0) idx = lastIdx;
+      }
       render(idx);
     },
     firstFocus() { return list.querySelector('.focusable'); },
@@ -250,6 +263,7 @@ export function createSettingsScreen(app) {
         state.settings.custom = state.settings.custom.filter(c => c !== current.__custom);
         saveSettings();
         app.toast('Lista eliminada');
+        screen.refresh();
         app.reload(false);
         return true;
       }
@@ -257,6 +271,7 @@ export function createSettingsScreen(app) {
         state.settings.customVod = (state.settings.customVod || []).filter(c => c !== current.__customVod);
         saveSettings();
         app.toast('Lista VOD eliminada');
+        screen.refresh();
         app.reload(false);
         return true;
       }

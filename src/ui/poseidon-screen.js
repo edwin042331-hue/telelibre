@@ -136,7 +136,7 @@ export function createPoseidonScreen(app) {
     return String(value || '').trim().toLowerCase()
       .replace(/[áàäâ]/g, 'a').replace(/[éèëê]/g, 'e')
       .replace(/[íìïî]/g, 'i').replace(/[óòöô]/g, 'o')
-      .replace(/[úùüû]/g, 'u');
+      .replace(/[úùüû]/g, 'u').replace(/ñ/g, 'n');
   }
 
   function getLocalSearchMatches(query) {
@@ -160,6 +160,9 @@ export function createPoseidonScreen(app) {
   }
 
   function renderLiveModalResults() {
+    const prevFocus = getFocused();
+    const wasInLiveGrid = !!(prevFocus && liveGrid.contains(prevFocus));
+    const prevCardKey = (wasInLiveGrid && prevFocus._item && prevFocus._item.key) || '';
     clear(liveGrid);
     liveRight.scrollTop = 0;
     const q = searchQuery ? searchQuery.trim() : '';
@@ -176,6 +179,7 @@ export function createPoseidonScreen(app) {
       });
       pool = pool.slice(0, 12);
     }
+    let matchedCard = null;
     pool.forEach((item, i) => {
       const card = itemCard(item);
       card._onEnter = () => {
@@ -183,7 +187,12 @@ export function createPoseidonScreen(app) {
         app.open(item, pool, i);
       };
       liveGrid.appendChild(card);
+      if (prevCardKey && item.key === prevCardKey) matchedCard = card;
     });
+    if (wasInLiveGrid && searchModal.classList.contains('open')) {
+      const nextTarget = matchedCard || liveGrid.firstChild || searchInputVal;
+      if (nextTarget) focus(nextTarget);
+    }
     loadVisibleImages(liveRight);
   }
 
@@ -197,6 +206,7 @@ export function createPoseidonScreen(app) {
         searchPoseidonLive(q).catch(() => []),
         canUseRepelisPlus() ? searchRepelisLive(q, localHits).catch(() => []) : Promise.resolve([])
       ]).then(([results, repelisExtra]) => {
+        if (!el.classList.contains('active')) return;
         if (!searchQuery || searchQuery.trim().toLowerCase() !== q.trim().toLowerCase()) return;
         const localKeys = {};
         const seenNames = {};
@@ -376,22 +386,27 @@ export function createPoseidonScreen(app) {
   }
 
   function onNativeInputChange() {
+    if (searchInputVal.value === searchQuery) return;
     if (searchKeyboard) searchKeyboard.setValue(searchInputVal.value);
     updateTypingSearch(searchInputVal.value);
   }
 
   searchInputVal.addEventListener('input', onNativeInputChange);
-  searchInputVal.addEventListener('change', onNativeInputChange);
   searchInputVal.addEventListener('compositionend', onNativeInputChange);
 
   searchInputVal.addEventListener('keydown', e => {
-    if (e.keyCode === 13) applySearchAndFocus();
+    if (e.keyCode === 13 && getFocused() === searchInputVal) {
+      e.preventDefault();
+      e.stopPropagation();
+      applySearchAndFocus();
+    }
   });
 
   const confirmBtn = searchActions.firstChild;
   if (confirmBtn) confirmBtn._onEnter = applySearchAndFocus;
 
   function openSearchModal() {
+    clearTimeout(heroTimer);
     searchModal.classList.add('open');
     searchInputVal.value = searchQuery || '';
     if (!searchKeyboard) {
@@ -410,6 +425,7 @@ export function createPoseidonScreen(app) {
 
   function closeSearchModal() {
     if (app.hideKeyboard) app.hideKeyboard();
+    if (document.activeElement === searchInputVal) searchInputVal.blur();
     searchModal.classList.remove('open');
   }
 
@@ -467,6 +483,7 @@ export function createPoseidonScreen(app) {
   }
 
   function renderRowsOnly(restoreRowFocus) {
+    clearTimeout(heroTimer);
     const prev = restoreRowFocus ? screen.lastFocus : null;
     const prevRow = prev && !genreBar.contains(prev) && prev._row ? prev._row.id : null;
     const prevKey = prev && !genreBar.contains(prev) && prev._item ? prev._item.key : null;
@@ -484,6 +501,11 @@ export function createPoseidonScreen(app) {
     rowsEl.scrollTop = 0;
     rows.forEach(r => rowsEl.appendChild(renderRow(r)));
     el.classList.toggle('is-empty', !rows.length);
+    if (!rows.length) {
+      empty.textContent = searchQuery && searchQuery.trim()
+        ? 'No se encontraron títulos para "' + searchQuery.trim() + '"'
+        : 'No se encontraron títulos en esta categoría';
+    }
     fillAround(rowsEl.firstChild);
 
     let keptCard = null;
@@ -669,15 +691,16 @@ export function createPoseidonScreen(app) {
       return false;
     },
     onFocus(elFocused) {
+      if (document.activeElement === searchInputVal && elFocused !== searchInputVal) searchInputVal.blur();
       if (searchModal.classList.contains('open')) {
         if (liveGrid.contains(elFocused)) loadVisibleImages(liveRight);
         return;
       }
       if (genreBar.contains(elFocused)) {
+        clearTimeout(genrePreviewTimer);
         centerPill(elFocused);
         const gId = elFocused.getAttribute('data-genre');
         if (gId && (gId !== activeGenre || searchQuery)) {
-          clearTimeout(genrePreviewTimer);
           genrePreviewTimer = setTimeout(() => {
             if (!el.classList.contains('active')) return;
             searchQuery = '';
@@ -771,6 +794,13 @@ export function createPoseidonScreen(app) {
     },
     afterShow() {
       loadVisibleImages(el);
+    },
+    onHide() {
+      clearTimeout(liveSearchTimer);
+      clearTimeout(genrePreviewTimer);
+      clearTimeout(heroTimer);
+      clearTimeout(imgTimer);
+      if (document.activeElement === searchInputVal) searchInputVal.blur();
     },
     focusKey(key) {
       toArray(rowsEl.childNodes).forEach(fillRow);

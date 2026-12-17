@@ -340,3 +340,55 @@ test('v1.17.7: ackBeacon actualiza rev/base tras flushOnHide para no resucitar b
     delete globalThis.window;
   }
 });
+
+test('v1.17.8: hasLocalData ignora Edwin+Lumi vacíos, start(..., false) limpia PIN infantil y saveSettings(true) sincroniza PIN', async t => {
+  t.after(sync.stop);
+  await sync.signOut().catch(() => {});
+
+  // Vaciar datos locales de p1 y p2 para probar TV limpia con Edwin + Lumi de fábrica
+  store.profiles.list.forEach(p => {
+    store.useProfile(p.id);
+    const u = store.readUser(p.id);
+    u.favorites = [];
+    u.progress = {};
+    store.writeUser(p.id, u, ['favorites', 'progress']);
+  });
+  store.useProfile('p1');
+  assert.equal(sync.hasLocalData(), false, 'Edwin + Lumi vacíos no deben marcar conflicto de datos locales');
+
+  // Si existe un perfil extra p3 (aunque vacío), sí hay datos locales que preservar
+  store.setProfile('p3', { name: 'Invitado', color: 2, kids: false });
+  assert.equal(sync.hasLocalData(), true);
+  store.removeProfile('p3');
+  assert.equal(sync.hasLocalData(), false);
+
+  // start(sessionSinPin, false) debe limpiar el PIN infantil local
+  const handle = createHandler(memoryStore(), { invite: '24681357' });
+  const call = async body => (await handle(new Request('https://x/api', { method: 'POST', body: JSON.stringify(body) }), '1.1.1.1')).json();
+  const tvSeed = await call({ op: 'signup', user: 'hogar178', pin: '839201', invite: '24681357' });
+  await call({
+    op: 'sync',
+    user: 'hogar178',
+    token: tvSeed.token,
+    rev: tvSeed.rev,
+    set: {
+      'P|p1': { name: 'Edwin', color: 0, kids: false },
+      'p1|f|a': { i: slim(movie('a')), n: 1 }
+    },
+    del: []
+  });
+
+  await sync.init({ post: call, playing: () => false, changed() {}, closed() {} });
+  store.state.settings.kids = { on: true, pin: '4321' };
+  store.saveSettings();
+  await sync.start(await sync.open('login', 'hogar178', '839201'), false);
+  assert.equal(store.state.settings.kids.pin, '');
+  assert.equal(store.state.settings.kids.on, false);
+
+  // Cambiar PIN infantil con saveSettings(true) debe subir K|pin a la nube
+  store.state.settings.kids = { on: true, pin: '9876' };
+  store.saveSettings(true);
+  await sync.syncNow();
+  const tv2 = await call({ op: 'login', user: 'hogar178', pin: '839201' });
+  assert.equal(tv2.doc['K|pin'], '9876');
+});

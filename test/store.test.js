@@ -17,7 +17,7 @@ globalThis.localStorage = {
   removeItem: k => { mem.delete(k); }
 };
 
-const { save, load, storageUsage, useProfile, saveProgress, saveHeartbeat, clearProgress, advanceSeriesProgress, getProgress } = await import('../src/store.js');
+const { save, load, storageUsage, useProfile, saveProgress, saveHeartbeat, clearProgress, advanceSeriesProgress, getProgress, saveSettings, watchUserData } = await import('../src/store.js');
 
 test('con la memoria llena, Mi lista y el progreso desplazan a las cachés (nunca al revés)', () => {
   assert.equal(save('cache:grande', 'x'.repeat(1200)), true);
@@ -61,4 +61,38 @@ test('v1.17.7: saveProgress (>95%), clearProgress y advanceSeriesProgress limpia
   saveHeartbeat(ep1, 450, 1000);
   advanceSeriesProgress(ep1, ep2);
   assert.equal(load('u:p1:beat', null), null);
+});
+
+test('v1.17.8: diag/trace en CACHE_RE, evicción >12 claves, watcher de settings y diag corrupto', async () => {
+  // Simula telelibre:diag corrupto (no-array) antes de importar diag.js
+  globalThis.localStorage.setItem('telelibre:diag', '{"corrupto":true}');
+  const { recordError, recentErrors } = await import('../src/diag.js');
+  assert.deepEqual(recentErrors(), []);
+  recordError('fallo controlado', 'test');
+  assert.equal(recentErrors()[0].m, 'fallo controlado');
+
+  //diag/trace no deben expulsar cache:* cuando no caben, y sí se desalojan al guardar datos del usuario
+  save('favorites', []);
+  save('u:p1:progress', {});
+  save('cache:ch', 'x'.repeat(1300));
+  assert.equal(save('trace', [{ m: 'y'.repeat(800) }]), false, 'Log trace no debe borrar cache:ch cuando no hay espacio');
+  assert.equal(load('cache:ch', null).length, 1300);
+
+  // Más de 12 cachés chicas (~15 claves) deben ser desalojadas hasta que quepa el favorito del usuario
+  save('cache:ch', '');
+  save('diag', []);
+  for (let i = 0; i < 15; i++) {
+    assert.equal(save('cache:m' + (i < 10 ? '0' + i : i), 'a'.repeat(88)), true);
+  }
+  assert.equal(save('favorites', [{ key: 'fav1', name: 'F'.repeat(1350) }]), true, 'Debe iterar más de 12 desalojos');
+  assert.equal(load('favorites', [])[0].key, 'fav1');
+
+  // saveSettings(true) notifica a sync watcher
+  let watchedName = '';
+  watchUserData(name => { watchedName = name; });
+  saveSettings();
+  assert.equal(watchedName, '');
+  saveSettings(true);
+  assert.equal(watchedName, 'settings');
+  watchUserData(null);
 });

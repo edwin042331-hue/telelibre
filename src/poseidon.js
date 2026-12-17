@@ -2270,7 +2270,7 @@ function searchText(value) {
   return String(value || '').toLowerCase()
     .replace(/[áàäâ]/g, 'a').replace(/[éèëê]/g, 'e')
     .replace(/[íìïî]/g, 'i').replace(/[óòöô]/g, 'o')
-    .replace(/[úùüû]/g, 'u');
+    .replace(/[úùüû]/g, 'u').replace(/ñ/g, 'n');
 }
 
 function compactSearchText(value) {
@@ -2343,7 +2343,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
       if (dirA !== dirB) return dirA - dirB;
       return searchScore(a) - searchScore(b);
     });
-    if (ordered.length > 0 || !liveArr.length) {
+    if (ordered.length > 0) {
       rows.push({
         id: 'ps:search',
         title: '🔍 Resultados para "' + qRaw + '" (' + ordered.length + ')',

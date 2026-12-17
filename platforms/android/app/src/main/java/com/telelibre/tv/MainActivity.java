@@ -166,9 +166,8 @@ public class MainActivity extends Activity {
         }
         setIntent(intent);
         if (takeSearchIntent(intent)) {
-            String q = pendingVoiceQuery;
-            pendingVoiceQuery = null;
-            voiceResult(q);
+            pendingVoiceDelivery = true;
+            js("window.__telelibreCheckOpen && window.__telelibreCheckOpen()");
             return;
         }
         if (takeDeepLink(intent)) js("window.__telelibreCheckOpen && window.__telelibreCheckOpen()");
@@ -372,7 +371,7 @@ public class MainActivity extends Activity {
                 }
                 Log.w(TAG, "Sin reconocimiento de voz: " + e);
                 js("window.__telelibreVoiceListening && window.__telelibreVoiceListening(false)");
-                voiceResult(null);
+                js("window.__telelibreVoice && window.__telelibreVoice(null)");
             }
         });
     }
@@ -449,6 +448,9 @@ public class MainActivity extends Activity {
             ArrayList<String> results = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
             if (results != null && !results.isEmpty()) text = results.get(0);
         }
+        if (resultCode != RESULT_CANCELED && (text == null || text.trim().isEmpty())) {
+            text = "__empty__";
+        }
         pendingVoiceQuery = text;
         pendingVoiceDelivery = true;
         if (activityResumed) {
@@ -458,15 +460,8 @@ public class MainActivity extends Activity {
 
     private void deliverPendingVoice() {
         if (!pendingVoiceDelivery) return;
-        String q = pendingVoiceQuery;
-        pendingVoiceQuery = null;
-        pendingVoiceDelivery = false;
         js("window.__telelibreVoiceListening && window.__telelibreVoiceListening(false)");
-        voiceResult(q);
-    }
-
-    private void voiceResult(String text) {
-        js("window.__telelibreVoice && window.__telelibreVoice(" + (text == null ? "null" : JSONObject.quote(text)) + ")");
+        js("window.__telelibreCheckOpen && window.__telelibreCheckOpen()");
     }
 
     @Override
@@ -512,7 +507,9 @@ public class MainActivity extends Activity {
         }
         web.onResume();
         web.requestFocus();
-        js("window.__telelibreResume && window.__telelibreResume()");
+        boolean skipResumeVideo = pendingVoiceDelivery && pendingVoiceQuery != null
+                && !"__cancelled__".equals(pendingVoiceQuery) && !"__empty__".equals(pendingVoiceQuery);
+        js("window.__telelibreResume && window.__telelibreResume(" + (skipResumeVideo ? "true" : "false") + ")");
         if (pendingVoiceDelivery) {
             pendingVoiceTask = () -> {
                 pendingVoiceTask = null;
@@ -768,7 +765,7 @@ public class MainActivity extends Activity {
                 InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
                 if (imm != null && web != null) {
                     web.requestFocus();
-                    imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0);
+                    imm.showSoftInput(web, InputMethodManager.SHOW_IMPLICIT);
                 }
             });
         }

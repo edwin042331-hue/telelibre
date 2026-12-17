@@ -76,6 +76,28 @@ export function move(dir, scope, candidates) {
   return next ? focus(next) : false;
 }
 
+function offsetWithin(target, container, axis) {
+  const prop = axis === 'x' ? 'offsetLeft' : 'offsetTop';
+  let pos = 0;
+  let el = target;
+  let commonOp = null;
+  while (el && el !== container && el.nodeType === 1) {
+    pos += el[prop] || 0;
+    const op = el.offsetParent;
+    if (!op || op === container) return pos;
+    if (!container.contains(op)) { commonOp = op; break; }
+    el = op;
+  }
+  if (!commonOp) return pos;
+  let base = 0;
+  let c = container;
+  while (c && c !== commonOp && c.nodeType === 1) {
+    base += c[prop] || 0;
+    c = c.offsetParent;
+  }
+  return pos - base;
+}
+
 // data-scroll="x": fila horizontal (el elemento queda al inicio, estilo Netflix).
 // data-scroll="y": columna vertical; si hay un ancestro [data-anchor] (una fila), se alinea esa fila.
 export function ensureVisible(el) {
@@ -84,12 +106,12 @@ export function ensureVisible(el) {
     const mode = node.getAttribute('data-scroll');
     if (mode === 'x') {
       const pad = parseInt(node.getAttribute('data-scroll-pad') || '0', 10);
-      node.scrollLeft = Math.max(0, el.offsetLeft - pad);
+      node.scrollLeft = Math.max(0, offsetWithin(el, node, 'x') - pad);
     } else if (mode === 'y') {
       const pad = parseInt(node.getAttribute('data-scroll-pad') || '0', 10);
       const anchor = closest(el, '[data-anchor]');
       const target = anchor && node.contains(anchor) && anchor !== node ? anchor : el;
-      node.scrollTop = Math.max(0, target.offsetTop - pad);
+      node.scrollTop = Math.max(0, offsetWithin(target, node, 'y') - pad);
     }
     node = node.parentNode;
   }

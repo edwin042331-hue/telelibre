@@ -36,6 +36,7 @@ export function createKeyboard(layoutName, onInput) {
 
   return {
     el,
+    preserveCase: layoutName === 'url',
     getValue: () => value,
     setValue: v => { value = v; },
     type: ch => set(value + ch),
@@ -44,8 +45,12 @@ export function createKeyboard(layoutName, onInput) {
 }
 
 // Teclado físico (PC, o teclado USB/Bluetooth en la TV). Devuelve true si la tecla se usó.
-export function handlePhysicalKey(e, kb) {
+export function handlePhysicalKey(e, kb, opts) {
   if (e.keyCode === 8) { kb.backspace(); return true; }
-  if (e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { kb.type(e.key.toLowerCase()); return true; }
+  if (e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const keepCase = !!(opts && opts.preserveCase) || !!(kb && kb.preserveCase);
+    kb.type(keepCase ? e.key : e.key.toLowerCase());
+    return true;
+  }
   return false;
 }

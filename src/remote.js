@@ -47,13 +47,16 @@ export function isUpdateAvailable(remote, currentVersion, currentBuild) {
 }
 
 // Devuelve la versión nueva o null.
-export function checkUpdate(current, currentBuild) {
+export function checkUpdate(current, currentBuild, opts) {
   return getText(base() + 'version.json?t=' + Date.now(), 15000).then(text => {
     const data = JSON.parse(text);
     if (!isUpdateAvailable(data, current, currentBuild)) return null;
     const v = data.version || current;
     return isNewer(v, current) ? v : (v + ' (build ' + data.build + ')');
-  }).catch(() => null);
+  }).catch(err => {
+    if (opts && opts.throwOnError) throw err;
+    return null;
+  });
 }
 
 const OTA_KEY = 'telelibre:ota';
@@ -167,7 +170,7 @@ function sha256Hex(text) {
   }
 }
 
-const OTA_CACHE_RE = /^telelibre:(cache:|vod:|pluto:series|epg:|verified)/;
+const OTA_CACHE_RE = /^telelibre:(cache:|vod:|pluto:series|epg:|verified|diag|trace|net)/;
 function setOtaStorageSafe(key, value) {
   for (let attempt = 0; attempt < 12; attempt++) {
     try {

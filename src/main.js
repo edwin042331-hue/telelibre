@@ -1066,7 +1066,7 @@ function checkAndPromptUpdate(force) {
 
 app.checkForUpdateNow = function () {
   app.toast('Buscando actualizaciones…');
-  checkUpdate(__APP_VERSION__, typeof __APP_BUILD__ !== 'undefined' ? __APP_BUILD__ : 0).then(v => {
+  checkUpdate(__APP_VERSION__, typeof __APP_BUILD__ !== 'undefined' ? __APP_BUILD__ : 0, { throwOnError: true }).then(v => {
     if (!v) {
       app.toast('Ya tienes la última versión (' + __APP_VERSION__ + ')');
       return;
@@ -1086,6 +1086,8 @@ app.checkForUpdateNow = function () {
     } else {
       app.toast('Hay una versión nueva (' + v + ')', 6000);
     }
+  }).catch(() => {
+    app.toast('Sin conexión: no se pudo comprobar si hay actualizaciones', 5000);
   });
 };
 
@@ -1117,9 +1119,10 @@ window.__telelibreVoiceListening = function (on) {
 };
 
 window.__telelibreVoice = function (text) {
-  if (text === '__cancelled__') {
+  if (text === '__cancelled__' || text === '__empty__') {
     if (screens.poseidon && screens.poseidon.setVoiceStatus) screens.poseidon.setVoiceStatus(false, '');
     if (screens.search && screens.search.setVoiceStatus) screens.search.setVoiceStatus(false, '');
+    if (text === '__empty__') app.toast('No te escuché bien, intenta de nuevo');
     return;
   }
   const cmd = parseVoiceCommand(text);
@@ -1206,6 +1209,7 @@ function doSleep() {
   sleepAt = 0;
   menu.close();
   if (player.isOpen()) player.onAction('stop');
+  sync.flushOnHide();
   tick();
   if (!exitApp()) app.toast('Temporizador: se detuvo la reproducción');
 }
@@ -1635,6 +1639,8 @@ setInterval(() => { if (current() === screens.anime) refreshAnimeTrending(); }, 
 let lastBack = 0;
 function tryExit() {
   if (Date.now() - lastBack < 2500) {
+    player.persist();
+    sync.flushOnHide();
     if (!exitApp()) app.toast('En el navegador, cierra la pestaña para salir');
     return;
   }
@@ -1788,6 +1794,11 @@ function onOkUp(e) {
 function onKey(e) {
   lastKeyAt = Date.now();
   if (e.keyCode === 13) { e.preventDefault(); okDown(!!e.repeat); return; }
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  const inNativeInput = !!(activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA'));
+  if (inNativeInput && (e.keyCode === 8 || e.keyCode === 32 || (e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey))) {
+    return;
+  }
   // Teclado físico: las pantallas con texto (búsqueda, URL) usan las letras antes de traducirlas a acciones.
   if (started && !player.isOpen() && !menu.isOpen()) {
     const scr = current();
@@ -1850,9 +1861,9 @@ window.__telelibreKey = runAction;
 // OK aparte: Android avisa cuándo se presiona y cuándo se suelta, para que "mantener OK" abra las opciones.
 window.__telelibreOk = (down, repeat) => { if (down) okDown(!!repeat); else okUp(); };
 window.__telelibreHidden = () => { player.onHidden(); sync.flushOnHide(); };
-window.__telelibreResume = () => {
+window.__telelibreResume = skipVideo => {
   sync.wake(5000);
-  if (player.isOpen()) player.onShown();
+  if (!skipVideo && player.isOpen()) player.onShown();
   if (!started || player.isOpen()) return;
   if (Date.now() - lastLiveSyncAt > 15 * 60 * 1000) {
     syncPoseidonLiveFeed(false);
@@ -1913,8 +1924,8 @@ document.addEventListener('visibilitychange', () => {
   }
   checkAndPromptUpdate(false);
 });
-window.addEventListener('pagehide', () => player.persist());
-window.addEventListener('beforeunload', () => player.persist());
+window.addEventListener('pagehide', () => { player.persist(); sync.flushOnHide(); });
+window.addEventListener('beforeunload', () => { player.persist(); sync.flushOnHide(); });
 
 // ---------- Modo infantil ----------
 function kidsOn() {
@@ -2065,7 +2076,7 @@ if (window.__telelibreOta && typeof window.__telelibreBootOk === 'function') {
 // Primero que se vea la portada; leer las copias guardadas ocupa a la TV un momento.
 loadingEl.classList.add('show');
 setTimeout(() => app.reload(false), 30);
-window.addEventListener('online', () => { if (started) { wanted.filter(l => got[l.id] && got[l.id].error).forEach(l => fetchLater(l, { force: true })); nextErrand(); } });
+window.addEventListener('online', () => { sync.wake(0); if (started) { wanted.filter(l => got[l.id] && got[l.id].error).forEach(l => fetchLater(l, { force: true })); nextErrand(); } });
 // Precargar hls.js en reposo para que la primera película arranque casi al instante.
 setTimeout(() => { if (!player.isOpen() && player.preloadHls) player.preloadHls(); }, isLiteTV ? 6000 : 3500);
 

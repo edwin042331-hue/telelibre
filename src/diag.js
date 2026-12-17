@@ -4,8 +4,10 @@ import { load, save } from './store.js';
 
 const MAX = 15;
 const MAX_TRACE = 40;
-let errors = load('diag', []);
-let traces = load('trace', []);
+const rawErrors = load('diag', []);
+const rawTraces = load('trace', []);
+let errors = Array.isArray(rawErrors) ? rawErrors : [];
+let traces = Array.isArray(rawTraces) ? rawTraces : [];
 let traceFlushTimer = null;
 
 function flushTrace() {

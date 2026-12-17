@@ -29,17 +29,28 @@ export function isOnline(timeoutMs) {
   if (typeof XMLHttpRequest === 'undefined') return Promise.resolve(true);
   return new Promise(resolve => {
     let left = PING.length;
-    function answer(ok) {
-      if (ok) resolve(true);
-      else if (--left === 0) resolve(false);
+    let done = false;
+    const xhrs = [];
+    function answer(ok, winner) {
+      if (done) return;
+      if (ok) {
+        done = true;
+        xhrs.forEach(x => { if (x !== winner) { try { x.abort(); } catch (e) { /* ya cerrado */ } } });
+        resolve(true);
+      } else if (--left === 0) {
+        done = true;
+        resolve(false);
+      }
     }
     PING.forEach(url => {
       const xhr = new XMLHttpRequest();
+      xhrs.push(xhr);
       xhr.open('GET', url + '?t=' + Date.now(), true);
       xhr.timeout = timeoutMs || 6000;
-      xhr.onload = () => answer(xhr.status >= 200 && xhr.status < 400);
-      xhr.onerror = xhr.ontimeout = xhr.onabort = () => answer(false);
-      try { xhr.send(); } catch (e) { answer(false); }
+      const expect204 = url.indexOf('generate_204') >= 0;
+      xhr.onload = () => answer(expect204 ? xhr.status === 204 : (xhr.status >= 200 && xhr.status < 300), xhr);
+      xhr.onerror = xhr.ontimeout = xhr.onabort = () => answer(false, xhr);
+      try { xhr.send(); } catch (e) { answer(false, xhr); }
     });
   });
 }

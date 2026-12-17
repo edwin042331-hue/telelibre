@@ -2474,3 +2474,20 @@ test('v1.17.7: descarta hls2 único en 502 o proxy /stream/ 404 y reintenta espe
     globalThis.fetch = oldFetch;
   }
 });
+
+test('v1.17.8: búsqueda con ñ en matchesSearchQuery y buildPoseidonRows sin fila ps:search vacía (0)', () => {
+  assert.equal(matchesSearchQuery('Verity: La sombra de un engaño', 'engano'), true);
+  assert.equal(matchesSearchQuery('Verity: La sombra de un engaño', 'engaño'), true);
+  assert.equal(matchesSearchQuery('El niño', 'nino'), true);
+  assert.equal(matchesSearchQuery('La Odisea', 'año'), false);
+  assert.equal(matchesSearchQuery('Spider-Man: Un nuevo universo', 'niño'), false);
+
+  const sample = [
+    { key: 'poseidon:movie:1', type: 'movie', name: 'Verity: La sombra de un engaño', year: 2026, servers: { latino: [{ type: 'vidhide', code: 'v1' }] } }
+  ];
+  const emptySearch = buildPoseidonRows(sample, 'all', 'zzznomatch999');
+  assert.equal(emptySearch.some(r => r.id === 'ps:search'), false, 'No debe empujar fila ps:search vacía (0)');
+  const hitSearch = buildPoseidonRows(sample, 'all', 'engano');
+  assert.equal(hitSearch[0].id, 'ps:search');
+  assert.equal(hitSearch[0].items.length, 1);
+});

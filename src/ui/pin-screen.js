@@ -75,13 +75,13 @@ export function createPinScreen(app) {
     if (value !== first) { first = ''; title.textContent = 'Crea un PIN de 4 números'; fail('No coinciden, empieza de nuevo'); return; }
     if (mode === 'set-only') {
       state.settings.kids = { on: !!(state.settings.kids && state.settings.kids.on), pin: value };
-      saveSettings();
+      saveSettings(true);
       app.toast('PIN guardado: se pedirá para salir del perfil infantil');
       app.pop();
       return;
     }
     state.settings.kids = { on: true, pin: value };
-    saveSettings();
+    saveSettings(true);
     app.toast('Modo infantil activado');
     app.onKidsChanged();
   }

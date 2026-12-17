@@ -206,7 +206,7 @@ function apply(list) {
   try {
     list.forEach(c => {
       if (c.profile) { if (c.v) setProfile(c.profile, c.v); }
-      else if (c.id === 'K') { if (c.v) setKidsPin(c.v); }
+      else if (c.id === 'K') { if (c.v) setKidsPin(c.v); else clearKidsPin(); }
       else (users[c.id] = users[c.id] || []).push(c);
     });
     gone.forEach(removeProfile);
@@ -228,6 +228,14 @@ function setKidsPin(pin) {
   saveSettings();
 }
 
+function clearKidsPin() {
+  if (state.settings.kids && (state.settings.kids.pin || state.settings.kids.on)) {
+    state.settings.kids.pin = '';
+    state.settings.kids.on = false;
+    saveSettings();
+  }
+}
+
 // ---------- Crear, entrar y salir ----------
 // Entrar es en dos pasos para poder preguntar qué hacer con lo que ya hay en esta TV: open() y después start().
 // invite: el código de invitación de la casa (solo al crear el usuario).
@@ -242,7 +250,7 @@ export function checkInvite(code) {
 
 // ¿Hay algo en esta TV que se perdería al dejar solo lo del usuario?
 export function hasLocalData() {
-  return profiles.list.length > 1 || profiles.list.some(p => {
+  return profiles.list.some(p => p.id !== 'p1' && p.id !== 'p2') || profiles.list.some(p => {
     const u = readUser(p.id);
     return (u.favorites && u.favorites.length) || (u.progress && Object.keys(u.progress).length);
   });

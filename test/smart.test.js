@@ -538,3 +538,86 @@ test('v1.17.7: sha256Fallback coincide con Node crypto y OTA sin crypto.subtle v
     delete globalThis.window;
   }
 });
+
+test('v1.17.8: handlePhysicalKey preserva mayúsculas en url, checkUpdate lanza sin red e isOnline valida HTTP 204/2xx', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldXhr = globalThis.XMLHttpRequest;
+  const oldDoc = globalThis.document;
+
+  const mkNode = () => {
+    const node = {
+      children: [],
+      attributes: {},
+      className: '',
+      textContent: '',
+      setAttribute(k, v) { this.attributes[k] = v; },
+      appendChild(c) { this.children.push(c); return c; },
+      removeChild(c) { this.children = this.children.filter(x => x !== c); },
+      get firstChild() { return this.children[0] || null; },
+      get lastChild() { return this.children[this.children.length - 1] || null; }
+    };
+    return node;
+  };
+  globalThis.document = {
+    createElement: () => mkNode(),
+    createTextNode: t => ({ textContent: String(t) })
+  };
+
+  try {
+    const { createKeyboard, handlePhysicalKey } = await import('../src/ui/keyboard.js');
+    let urlOut = '';
+    const urlKb = createKeyboard('url', v => { urlOut = v; });
+    assert.equal(urlKb.preserveCase, true);
+    handlePhysicalKey({ key: 'A', keyCode: 65 }, urlKb);
+    handlePhysicalKey({ key: 'b', keyCode: 66 }, urlKb);
+    handlePhysicalKey({ key: 'C', keyCode: 67 }, urlKb);
+    assert.equal(urlOut, 'AbC', 'Teclado de URL debe preservar mayúsculas');
+
+    let searchOut = '';
+    const searchKb = createKeyboard('search', v => { searchOut = v; });
+    assert.equal(searchKb.preserveCase, false);
+    handlePhysicalKey({ key: 'A', keyCode: 65 }, searchKb);
+    handlePhysicalKey({ key: 'b', keyCode: 66 }, searchKb);
+    handlePhysicalKey({ key: 'C', keyCode: 67 }, searchKb);
+    assert.equal(searchOut, 'abc', 'Teclado de búsqueda mantiene minúsculas');
+
+    // checkUpdate con throwOnError rechaza ante caída de red (para no mentir "Ya tienes la última versión")
+    const { checkUpdate } = await import('../src/remote.js');
+    const { isOnline } = await import('../src/net.js');
+    globalThis.fetch = async () => { throw new Error('sin internet'); };
+    assert.equal(await checkUpdate('1.17.7', 100), null);
+    await assert.rejects(() => checkUpdate('1.17.7', 100, { throwOnError: true }), /sin internet/i);
+
+    // isOnline debe rechazar portales cautivos (HTTP 200 en generate_204) y códigos 5xx
+    let mode = 'captive';
+    let aborted = 0;
+    globalThis.XMLHttpRequest = class {
+      open(m, u) { this._url = u; }
+      abort() { aborted++; if (this.onabort) this.onabort(); }
+      send() {
+        setTimeout(() => {
+          if (this._url.includes('generate_204')) {
+            this.status = mode === 'captive' ? 200 : 204;
+            if (this.onload) this.onload();
+          } else if (mode === 'captive') {
+            this.status = 502;
+            if (this.onload) this.onload();
+          } else {
+            // Queda colgado hasta abortar al ganar generate_204
+          }
+        }, 5);
+      }
+    };
+    assert.equal(await isOnline(1000), false, 'Portal cautivo 200 en generate_204 no es online real');
+
+    mode = 'real';
+    assert.equal(await isOnline(1000), true, 'HTTP 204 en generate_204 debe confirmar conexión');
+    assert.ok(aborted >= 1, 'Debe abortar la petición hermana al confirmar online');
+  } finally {
+    if (oldDoc === undefined) delete globalThis.document;
+    else globalThis.document = oldDoc;
+    if (oldXhr === undefined) delete globalThis.XMLHttpRequest;
+    else globalThis.XMLHttpRequest = oldXhr;
+    globalThis.fetch = oldFetch;
+  }
+});
