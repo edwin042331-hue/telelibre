@@ -594,8 +594,17 @@ function extractRepelisPageMeta(html, jaljz) {
   return { ogImg, overview, title };
 }
 
+function getTextRetryOnTimeout(url, timeoutMs, headers, delayMs) {
+  return requestGetText(url, timeoutMs, headers).catch(err => {
+    if (!isNetworkTimeoutError(err)) throw err;
+    return new Promise(resolve => setTimeout(resolve, delayMs || 400))
+      .then(() => requestGetText(url, timeoutMs, headers));
+  });
+}
+
 function fetchRepelisPage(slugOrItem, timeoutMs, wantType) {
   const now = Date.now();
+  const effTimeout = timeoutMs || 7500;
   const expectedType = wantType ? Number(wantType) : 0;
   const baseSlug = normalizeRepelisSlug(slugOrItem);
   const rawTitle = typeof slugOrItem === 'object'
@@ -619,7 +628,7 @@ function fetchRepelisPage(slugOrItem, timeoutMs, wantType) {
     if (repelisPageCache[exactKey] && repelisPageCache[exactKey].expiresAt > Date.now()) {
       return Promise.resolve(repelisPageCache[exactKey]);
     }
-    return requestGetText('https://repelisplus.my/ver/' + encodeURIComponent(slug) + '/', timeoutMs || 6000, hdrs)
+    return getTextRetryOnTimeout('https://repelisplus.my/ver/' + encodeURIComponent(slug) + '/', effTimeout, hdrs, 400)
       .then(html => {
         const jaljz = extractBalancedJsonObject(html, 'var jaljz');
         if (!jaljz || typeof jaljz !== 'object' || (!jaljz.pos && !jaljz['0'] && !jaljz['1'])) return null;
@@ -653,7 +662,7 @@ function fetchRepelisPage(slugOrItem, timeoutMs, wantType) {
     if (page) return page;
     const query = rawTitle || baseSlug.replace(/-/g, ' ');
     if (!query) return null;
-    return requestGetText('https://repelisplus.my/?s=' + encodeURIComponent(query), timeoutMs || 6000, hdrs)
+    return getTextRetryOnTimeout('https://repelisplus.my/?s=' + encodeURIComponent(query), effTimeout, hdrs, 400)
       .then(searchHtml => {
         const links = parseRepelisSearchCards(searchHtml);
         const candidates = rankRepelisSearchCandidates(links, query).filter(s => s !== primarySlug).slice(0, 2);
@@ -727,7 +736,14 @@ function resolveRepelisKeyOnce(key, timeoutMs) {
     });
   }).then(nuHtml => {
     const dec = decodeNuploadPage(nuHtml);
-    if (!dec || !dec.masterUrl) throw new Error('RepelisPlus: fallo al decodificar nupload');
+    if (!dec || !dec.masterUrl) {
+      if (nuHtml && /<iframe[^>]+src=["'][^"']*voe\.sx/i.test(nuHtml)) {
+        const err = new Error('RepelisPlus: nupload sin enlace directo (redirige a voe.sx)');
+        err._nuploadVoeFallback = true;
+        throw err;
+      }
+      throw new Error('RepelisPlus: fallo al decodificar nupload');
+    }
     registerRepelisCdnHost(dec.masterUrl);
     return requestGetText(dec.masterUrl, Math.min(timeoutMs || 4500, 4500), {
       'User-Agent': REPELIS_UA,
@@ -744,8 +760,9 @@ function resolveRepelisKeyOnce(key, timeoutMs) {
 
 function resolveRepelisKeyWithRetry(key, timeoutMs) {
   return resolveRepelisKeyOnce(key, timeoutMs).catch(err => {
-    if (err && (err._repelisRateLimited || isNetworkTimeoutError(err))) throw err;
-    return new Promise(resolve => setTimeout(resolve, 600)).then(() => resolveRepelisKeyOnce(key, timeoutMs));
+    if (err && (err._nuploadVoeFallback || err._repelisRateLimited)) throw err;
+    const retryTimeout = Math.max(timeoutMs || 6000, 7000);
+    return new Promise(resolve => setTimeout(resolve, 700)).then(() => resolveRepelisKeyOnce(key, retryTimeout));
   });
 }
 
@@ -942,16 +959,94 @@ export function searchRepelisLive(query, existingItems, timeoutMs, opts) {
   }).catch(() => []);
 }
 
+function normNoParensTitle(raw) {
+  return normTitle(String(raw || '').replace(/\s*\([^)]*\)\s*/g, ' '));
+}
+
 function buildExistingTitleSet(existingItems) {
   const existingNorms = {};
   (Array.isArray(existingItems) ? existingItems : []).forEach(it => {
     const raw = it && (it.seriesName || it.name);
     const full = normTitle(raw);
     if (full) existingNorms[full] = true;
-    const base = raw ? normTitle(String(raw).split(/[:(]/)[0]) : '';
-    if (base && base.length >= 5) existingNorms[base] = true;
+    const noParens = normNoParensTitle(raw);
+    if (noParens && noParens.length >= 5) existingNorms[noParens] = true;
   });
   return existingNorms;
+}
+
+function extractRepelisSummary(jaljz) {
+  if (!jaljz || typeof jaljz !== 'object') return { hasNupload: false, languages: [], seasonsCount: 0 };
+  const pageType = Number(jaljz.type) || 0;
+  const rootPos = (jaljz.pos && typeof jaljz.pos === 'object') ? jaljz.pos : jaljz;
+  const langMap = {};
+  let seasonsCount = 0;
+
+  const scanBuckets = rawMap => {
+    if (!rawMap || typeof rawMap !== 'object') return;
+    Object.keys(rawMap).forEach(k => {
+      const bucket = rawMap[k];
+      if (!bucket || typeof bucket !== 'object' || !bucket.pos || typeof bucket.pos !== 'object') return;
+      const lang = normalizeRepelisLang(bucket.id || k);
+      if (!lang) return;
+      const hasNu = Object.keys(bucket.pos).some(sk => {
+        const srv = bucket.pos[sk];
+        return !!(srv && (srv.name === 'nuuuppp' || srv.name === 'nupload') && srv.key);
+      });
+      if (hasNu) langMap[lang] = true;
+    });
+  };
+
+  if (pageType === 2) {
+    Object.keys(rootPos).forEach(sk => {
+      const sObj = rootPos[sk];
+      if (!sObj || typeof sObj !== 'object') return;
+      seasonsCount++;
+      Object.keys(sObj).forEach(ek => scanBuckets(sObj[ek]));
+    });
+  } else {
+    scanBuckets(rootPos);
+  }
+
+  const languages = ['latino', 'castellano', 'english'].filter(l => !!langMap[l]);
+  return { hasNupload: languages.length > 0, languages, seasonsCount };
+}
+
+function verifyRepelisCandidates(cards, timeoutMs) {
+  if (!Array.isArray(cards) || !cards.length) return Promise.resolve([]);
+  let idx = 0;
+  let anyPageLoaded = false;
+  const approved = [];
+  const perMs = Math.min(timeoutMs || 5500, 6000);
+
+  function worker() {
+    if (idx >= cards.length) return Promise.resolve();
+    const card = cards[idx++];
+    return fetchRepelisPage(card.repelisSlug, perMs, 0).then(page => {
+      if (page && page.jaljz) {
+        anyPageLoaded = true;
+        const summary = extractRepelisSummary(page.jaljz);
+        if (summary.hasNupload) {
+          card.repelisApproved = true;
+          card.type = page.type === 2 ? 'series' : 'movie';
+          card.languages = summary.languages;
+          if (page.overview) {
+            card.overview = page.overview;
+            card.summary = page.overview;
+          }
+          if (page.ogImg && !card.art) card.art = page.ogImg;
+          if (page.type === 2 && summary.seasonsCount > 0) card.seasons = summary.seasonsCount;
+          approved.push(card);
+        }
+      }
+      return worker();
+    }, () => worker());
+  }
+
+  const workers = [];
+  const n = Math.min(4, cards.length);
+  for (let i = 0; i < n; i++) workers.push(worker());
+  return Promise.all(workers).then(() => (anyPageLoaded ? approved : cards));
 }
 
 /** Obtiene estrenos exclusivos recientes de RepelisPlus (películas y series) que no existen en PoseidonHD. */
@@ -964,17 +1059,16 @@ export function loadRepelisLiveFeed(existingItems, timeoutMs, opts) {
   const t = timeoutMs || 5500;
   const seenSlugs = {};
 
-  function filterFeed(html, isSeries, limit) {
-    const cards = parseRepelisSearchCards(html || '');
+  function filterFeed(rawCards, isSeries, limit) {
     const out = [];
-    for (let i = 0; i < cards.length && out.length < limit; i++) {
-      const c = cards[i];
+    for (let i = 0; i < rawCards.length && out.length < limit; i++) {
+      const c = rawCards[i];
       const slugLower = String(c.slug || '').toLowerCase();
       if (!slugLower || slugLower === 'naruto' || seenSlugs[slugLower]) continue;
       if (!c.poster || c.poster.indexOf('404x.jpg') >= 0) continue;
       const fullNorm = normTitle(c.title);
-      const baseNorm = normTitle(String(c.title || '').split(/[:(]/)[0]);
-      if ((fullNorm && existingNorms[fullNorm]) || (baseNorm && baseNorm.length >= 5 && existingNorms[baseNorm])) continue;
+      const noParens = normNoParensTitle(c.title);
+      if ((fullNorm && existingNorms[fullNorm]) || (noParens && noParens.length >= 5 && existingNorms[noParens])) continue;
       seenSlugs[slugLower] = true;
       if (fullNorm) existingNorms[fullNorm] = true;
       const card = buildRepelisCard(c.slug, c.title, c.poster, c.poster, '');
@@ -986,11 +1080,26 @@ export function loadRepelisLiveFeed(existingItems, timeoutMs, opts) {
 
   return Promise.all([
     requestGetText('https://repelisplus.my/', t, hdrs).catch(() => ''),
+    requestGetText('https://repelisplus.my/peliculas/', t, hdrs).catch(() => ''),
     requestGetText('https://repelisplus.my/series/', t, hdrs).catch(() => '')
-  ]).then(([homeHtml, seriesHtml]) => ({
-    latestMovies: filterFeed(homeHtml, false, 12),
-    latestSeries: filterFeed(seriesHtml, true, 12)
-  })).catch(() => ({ latestMovies: [], latestSeries: [] }));
+  ]).then(([homeHtml, moviesHtml, seriesHtml]) => {
+    const movieCards = parseRepelisSearchCards(homeHtml || '').concat(parseRepelisSearchCards(moviesHtml || ''));
+    const seriesCards = parseRepelisSearchCards(seriesHtml || '');
+    const filteredMovies = filterFeed(movieCards, false, 12);
+    const filteredSeries = filterFeed(seriesCards, true, 12);
+    return verifyRepelisCandidates(filteredMovies.concat(filteredSeries), t).then(verified => {
+      const latestMovies = [];
+      const latestSeries = [];
+      const seenKeys = {};
+      verified.forEach(card => {
+        if (!card || !card.key || seenKeys[card.key]) return;
+        seenKeys[card.key] = true;
+        if (card.type === 'series') latestSeries.push(card);
+        else latestMovies.push(card);
+      });
+      return { latestMovies, latestSeries };
+    });
+  }).catch(() => ({ latestMovies: [], latestSeries: [] }));
 }
 
 /** Inspecciona una ficha exclusiva de RepelisPlus y la hidrata con sus idiomas/temporadas reales (sin inventar calidad). */
@@ -1843,7 +1952,7 @@ export function fetchLiveServers(slug, timeoutMs) {
   if (!parsed) return Promise.resolve(null);
   if (inFlightLiveServers[parsed.cleanPath]) return inFlightLiveServers[parsed.cleanPath];
   const url = 'https://www.poseidonhd2.co/' + parsed.cleanPath;
-  const req = requestGetText(url, timeoutMs || 5000).then(html => {
+  const req = getTextRetryOnTimeout(url, timeoutMs || 6500, null, 350).then(html => {
     if (!html) return null;
     const match = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
     if (!match) return null;
@@ -1868,10 +1977,22 @@ export function fetchLiveServers(slug, timeoutMs) {
 
         streamList.forEach(s => {
           if (s.result && /^https:\/\/player\.poseidonhd2\.co\/player\.php\?h=[A-Za-z0-9._-]+$/.test(s.result)) {
-            extractPromises.push(
-              requestGetText(s.result, 4000).then(pHtml => {
+            const extractPlayerEmbed = attempt =>
+              requestGetText(s.result, 4500).then(pHtml => {
                 const pMatch = pHtml && pHtml.match(/var\s+url\s*=\s*['"]([^'"]+)['"]/);
-                const embed = pMatch ? pMatch[1] : null;
+                if (pMatch && pMatch[1]) return pMatch[1];
+                if (attempt === 0) {
+                  return new Promise(resolve => setTimeout(resolve, 300)).then(() => extractPlayerEmbed(1));
+                }
+                return null;
+              }).catch(() => {
+                if (attempt === 0) {
+                  return new Promise(resolve => setTimeout(resolve, 300)).then(() => extractPlayerEmbed(1));
+                }
+                return null;
+              });
+            extractPromises.push(
+              extractPlayerEmbed(0).then(embed => {
                 if (!embed) return;
                 if (isVidHideHost(embed)) {
                   const code = extractVidHideCode(embed);
@@ -2082,7 +2203,7 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
     (!movieOrServers.servers || Object.keys(movieOrServers.servers).length === 0);
 
   const getServersPromise = needsLiveFetch
-    ? fetchLiveServers(rawSlug, 5000).then(fetched => {
+    ? fetchLiveServers(rawSlug, 6500).then(fetched => {
         if (fetched && Object.keys(fetched).length > 0) {
           movieOrServers.servers = fetched;
           syncItemMetaFromServers(movieOrServers, fetched);
@@ -2325,16 +2446,64 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
       typeof movieOrServers === 'object' &&
       !!(movieOrServers.slug || movieOrServers.repelisSlug || movieOrServers.name || movieOrServers.seriesName);
 
-    // Etapa 1: intentar estrictamente el idioma principal solicitado en el mapa actual.
-    return resolveBucket(activeMap, order[0], 6500, true).catch(() => {
+    const shouldPrecheckCam = typeof movieOrServers === 'object' &&
+      movieOrServers.type === 'movie' &&
+      !movieOrServers.repelisOnly &&
+      !!rawSlug &&
+      !needsLiveFetch &&
+      !quietWarm &&
+      (!movieOrServers._liveCheckedAt || Date.now() - movieOrServers._liveCheckedAt > 10 * 60 * 1000);
+
+    const primResolvablePre = shouldPrecheckCam && activeMap && typeof activeMap === 'object'
+      ? collectLangBucket(activeMap, order[0]).filter(isResolvableServer)
+      : [];
+    const preCheckCamPromise = (primResolvablePre.length > 0 && primResolvablePre.every(isCamCandidate))
+      ? fetchLiveServers(rawSlug, 4500).then(fresh => {
+          movieOrServers._liveCheckedAt = Date.now();
+          if (fresh && typeof fresh === 'object') {
+            const freshKeys = Object.keys(fresh).filter(k => Array.isArray(fresh[k]) && fresh[k].length > 0);
+            if (freshKeys.length) {
+              const merged = Object.assign({}, movieOrServers.servers || {});
+              let sawHdUpgrade = false;
+              freshKeys.forEach(k => {
+                const freshList = fresh[k].slice();
+                const prevList = Array.isArray(merged[k]) ? merged[k] : [];
+                const freshHasHd = freshList.some(s => isResolvableServer(s) && isHdQualityTag(s && s.quality));
+                if (freshHasHd) sawHdUpgrade = true;
+                const seen = {};
+                freshList.forEach(s => { const dk = descriptorKey(s); if (dk) seen[dk] = true; });
+                prevList.forEach(s => {
+                  if (!isResolvableServer(s)) return;
+                  if (freshHasHd && isCamCandidate(s)) return;
+                  const dk = descriptorKey(s);
+                  if (dk && !seen[dk]) { seen[dk] = true; freshList.push(s); }
+                });
+                merged[k] = freshList;
+              });
+              if (sawHdUpgrade) {
+                movieOrServers.servers = merged;
+                syncItemMetaFromServers(movieOrServers, merged);
+                movieOrServers._upgradedToHd = true;
+                movieOrServers._persistUpgrade = true;
+                activeMap = merged;
+              }
+            }
+          }
+        }).catch(() => {
+          movieOrServers._liveCheckedAt = Date.now();
+        })
+      : Promise.resolve();
+
+    // Etapa 1: intentar estrictamente el idioma principal solicitado en el mapa actual (tras pre-chequeo CAM→HD si aplica).
+    return preCheckCamPromise.then(() => resolveBucket(activeMap, order[0], 6500, true)).catch(() => {
       // Etapa 2: refrescar servidores en vivo para recuperar el idioma principal antes de degradar de idioma.
-      if (!needsLiveFetch && typeof movieOrServers === 'object' && !movieOrServers.repelisOnly &&
+      if ((!needsLiveFetch || !activeMap || Object.keys(activeMap).length === 0) && typeof movieOrServers === 'object' && !movieOrServers.repelisOnly &&
         (strictLangOnly || (opts && opts.forceFresh) || !(movieOrServers._liveCheckedAt && Date.now() - movieOrServers._liveCheckedAt < 60000)) &&
         (rawSlug || movieOrServers.name || movieOrServers.seriesName)) {
         const slugPromise = rawSlug ? Promise.resolve(rawSlug) : findSlugLive(movieOrServers, 4500);
         return slugPromise.then(slug => {
           if (!slug) throw new Error('Sin slug para reintento');
-          return fetchLiveServers(slug, 5000).then(fresh => {
+          return fetchLiveServers(slug, 6500).then(fresh => {
             if (fresh && Object.keys(fresh).length > 0) {
               movieOrServers.servers = fresh;
               syncItemMetaFromServers(movieOrServers, fresh);

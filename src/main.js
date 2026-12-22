@@ -1253,12 +1253,31 @@ function setFavMark(card, on) {
 // ---------- Datos ----------
 // Películas: primero las del catálogo de la API de Pluto (con fecha de estreno, de la más nueva a la más vieja),
 // después las de las listas; si una película está en ambas, gana la versión de la API (trae año y sinopsis).
+function normMovieKeyTitle(m) {
+  return normalizeText(String((m && (m.seriesName || m.name)) || '').replace(/\s*\([^)]*\)\s*/g, ' ')).replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
 function mergeMovies() {
   const seen = {};
+  const seenMovieTitles = {};
   app.data.movies = [];
   const poseidon = getPoseidonMoviesSync();
-  poseidon.concat(plutoApiMovies()).concat(app.data.listMovies || []).forEach(m => {
-    if (!seen[m.key]) { seen[m.key] = true; app.data.movies.push(m); }
+  const liveMovies = (app.data.liveLatestMovies || [])
+    .concat(app.data.livePremierMovies || [])
+    .concat(app.data.liveTrendingMovies || [])
+    .concat((app.data.liveRepelisExclusives || []).filter(it => it && it.type !== 'series'));
+  poseidon.concat(plutoApiMovies()).concat(app.data.listMovies || []).concat(liveMovies).forEach(m => {
+    if (!m || !m.key || seen[m.key]) return;
+    if (m.repelisOnly && m.type !== 'series') {
+      const tn = normMovieKeyTitle(m);
+      if (tn && seenMovieTitles[tn]) return;
+    }
+    seen[m.key] = true;
+    if (m.type !== 'series') {
+      const tn = normMovieKeyTitle(m);
+      if (tn) seenMovieTitles[tn] = true;
+    }
+    app.data.movies.push(m);
   });
 }
 
@@ -1586,6 +1605,7 @@ function syncPoseidonLiveFeed(force) {
     app.data.liveEpisodes = feed.episodes || [];
     app.data.liveTrendingSeries = feed.trendingSeries || [];
     publishSeries();
+    mergeMovies();
     rebuildSoon(!isCurrentEmpty());
     autoUpgradeCamFromLiveFeed(feed).then(upgraded => {
       if (upgraded > 0 && started) {
@@ -1595,8 +1615,8 @@ function syncPoseidonLiveFeed(force) {
     }).catch(() => {});
   }).catch(() => {});
 }
-setTimeout(() => syncPoseidonLiveFeed(false), 9000);
-setInterval(() => syncPoseidonLiveFeed(false), 45 * 60 * 1000);
+setTimeout(() => syncPoseidonLiveFeed(false), 4500);
+setInterval(() => syncPoseidonLiveFeed(false), 30 * 60 * 1000);
 
 // Consulta las tendencias solo cuando se visita Anime y vuelve a hacerlo a las 12 horas.
 let animeUpdatedAt = 0;

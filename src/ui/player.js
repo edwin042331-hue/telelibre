@@ -1616,7 +1616,9 @@ export function createPlayer(app) {
     if (!ep || isCurrentEp(ep)) { showOsd(); return; }
     const flat = (item && item._epList) || [];
     const nextIdx = flat.indexOf(ep);
-    const pref = (item && (item._preferredLang || item._actualLang)) || 'latino';
+    const pref = (item && item._explicitLang && item._preferredLang)
+      ? item._preferredLang
+      : ((item && item._preferredLang) || 'latino');
     app.playEpisode(ep, flat.length ? flat : [ep], nextIdx >= 0 ? nextIdx : 0, 0, pref);
   }
 

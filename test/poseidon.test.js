@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, hasDirectPoseidonServer, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, refreshPoseidonSeriesSeasons, parsePoseidonHomeMovies, syncPoseidonCatalogItem, matchesSearchQuery } from '../src/poseidon.js';
+import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, hasDirectPoseidonServer, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, refreshPoseidonSeriesSeasons, parsePoseidonHomeMovies, syncPoseidonCatalogItem, autoUpgradeCamFromLiveFeed, matchesSearchQuery } from '../src/poseidon.js';
 import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, resolveRepelisPlus, resolveSingleDescriptor, searchRepelisLive, inspectRepelisTitle, loadRepelisLiveFeed, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers, deriveQualityForLang, hasPendingCamUpgrade, isCamQualityTag, isHdQualityTag, resetResolverHealth, reportStreamStall, extractBalancedJsonObject, decodeNuploadPage, normalizeRepelisSlug } from '../src/resolvers.js';
 import { inspectMediaStatus, healPoseidonItem } from '../src/engine.js';
 import { itemTags } from '../src/ui/format.js';
 import { attemptsFor, PROVIDER_ATTEMPT_ORDER } from '../src/player-attempts.js';
-import { normalizeGenres, parseStreamTarget, needsCatalogRefresh, mergeCatalogEntry } from '../scripts/upgrade-poseidon-catalog.mjs';
+import { normalizeGenres, parseStreamTarget, needsCatalogRefresh, mergeCatalogEntry, sortRefreshCandidates } from '../scripts/upgrade-poseidon-catalog.mjs';
 import { buildMovieRows } from '../src/vod.js';
 import { state } from '../src/store.js';
 import * as store from '../src/store.js';
@@ -2581,6 +2581,250 @@ test('v1.17.9: descarta proxy /stream/ "queso suizo" (seg 0..2 ok pero 3,6 404) 
     assert.equal(ep._sourceProvider, 'repelisplus');
     assert.equal(ep._actualLang, 'english');
   } finally {
+    clearTrace();
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('v1.18.0: reintento automático de fetchLiveServers/player.php/watchfun al 1er clic y detección de iframe voe.sx en nupload', async () => {
+  resetResolverHealth();
+  clearTrace();
+  const oldFetch = globalThis.fetch;
+  let epPageTries = 0;
+  let playerPhpTries = 0;
+  let voeNuTries = 0;
+  let wfRetryTries = 0;
+
+  const pack = (k1, v1) => "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\"}',2,2,'" + k1 + "|" + v1 + "'.split('|')))";
+  const rpArr = 'https://sj5.ibra.lat/'.split('').map(c => '"' + Buffer.from('x' + (c.charCodeAt(0) + 5123456) + 'y').toString('base64') + '"').join(',');
+  const nuGoodHtml = '<script>var L=[' + rpArr + ']; var a=""; L.forEach(function Oym(v){ a+=String.fromCharCode(parseInt(atob(v).replace(/\\D/g,""))-5123456); }); var sesz="SESZ_180_RETRY_123456789012345678901234567890";</script>';
+
+  globalThis.fetch = async url => {
+    const u = String(url);
+    // 1) Episodio donde el 1er GET a Poseidon da TimeoutError y el 1er player.php falla; ambos se recuperan en el reintento
+    if (u === 'https://www.poseidonhd2.co/serie/999/test-retry/temporada/1/episodio/1') {
+      epPageTries++;
+      if (epPageTries === 1) {
+        const err = new Error('The operation was aborted due to timeout');
+        err.name = 'TimeoutError';
+        throw err;
+      }
+      const nextData = {
+        props: {
+          pageProps: {
+            thisEpisode: {
+              videos: {
+                latino: [{ cyberlocker: 'vidhide', quality: 'HD', result: 'https://player.poseidonhd2.co/player.php?h=retry180' }]
+              }
+            }
+          }
+        }
+      };
+      return { ok: true, status: 200, text: async () => '<script id="__NEXT_DATA__" type="application/json">' + JSON.stringify(nextData) + '</script>' };
+    }
+    if (u === 'https://player.poseidonhd2.co/player.php?h=retry180') {
+      playerPhpTries++;
+      if (playerPhpTries === 1) return { ok: true, status: 200, text: async () => '<html>sin url</html>' };
+      return { ok: true, status: 200, text: async () => "<script>var url = 'https://vidhidepre.com/v/vh_retry180';</script>" };
+    }
+    if (u.includes('/v/vh_retry180')) {
+      return { ok: true, status: 200, text: async () => pack('hls2', 'https://cdn-retry180.example/hls2/master.m3u8') };
+    }
+    if (u === 'https://cdn-retry180.example/hls2/master.m3u8') {
+      return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
+    }
+
+    // 2) nupload.my que devuelve iframe voe.sx -> rechaza directo con mensaje explícito y sin reintento inútil
+    if (u === 'https://repelisplus.my/ver/nupload-voe/') {
+      return { ok: true, status: 200, text: async () => '<script>var jaljz={"type":1,"pos":{"0":{"id":"Latino","pos":{"0":{"key":"k_voe","name":"nuuuppp"}}}}};</script>' };
+    }
+    if (u.startsWith('https://watchfun.top/bu/?key=k_voe')) {
+      return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/tok_voe"></iframe>' };
+    }
+    if (u.startsWith('https://nupload.my/watch/tok_voe')) {
+      voeNuTries++;
+      return { ok: true, status: 200, text: async () => '<html><body><iframe src="https://voe.sx/e/abc123"></iframe></body></html>' };
+    }
+
+    // 3) watchfun.top con TimeoutError transitorio -> SÍ reintenta 1 vez y resuelve al primer clic
+    if (u === 'https://repelisplus.my/ver/wf-timeout-ok/') {
+      return { ok: true, status: 200, text: async () => '<script>var jaljz={"type":1,"pos":{"0":{"id":"Latino","pos":{"0":{"key":"k_wf_ok","name":"nuuuppp"}}}}};</script>' };
+    }
+    if (u.startsWith('https://watchfun.top/bu/?key=k_wf_ok')) {
+      wfRetryTries++;
+      if (wfRetryTries === 1) {
+        const err = new Error('The operation was aborted due to timeout');
+        err.name = 'TimeoutError';
+        throw err;
+      }
+      return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/tok_wf_ok"></iframe>' };
+    }
+    if (u.startsWith('https://nupload.my/watch/tok_wf_ok')) {
+      return { ok: true, status: 200, text: async () => nuGoodHtml };
+    }
+    if (u.startsWith('https://sj5.ibra.lat/?s=SESZ_180_RETRY')) {
+      return { ok: true, status: 200, text: async () => '#EXTM3U\nhttps://sj5.ibra.lat/files/0/a/video0.ts' };
+    }
+    throw new Error('Unexpected fetch: ' + u);
+  };
+
+  try {
+    const ep = {
+      type: 'episode',
+      seriesName: 'Test Retry',
+      season: 1,
+      number: 1,
+      slug: 'serie/999/test-retry/temporada/1/episodio/1',
+      src: 'poseidon'
+    };
+    const urls = await resolvePoseidonUrls(ep, 'latino');
+    assert.equal(urls[0], 'https://cdn-retry180.example/hls2/master.m3u8');
+    assert.equal(epPageTries, 2, 'Debe reintentar el GET inicial de Poseidon tras TimeoutError');
+    assert.equal(playerPhpTries, 2, 'Debe reintentar player.php cuando devuelve HTML vacío');
+
+    await assert.rejects(
+      resolveRepelisPlus({ type: 'movie', name: 'Nupload Voe', repelisSlug: 'nupload-voe' }, { lang: 'latino', forceRepelis: true }),
+      /voe\.sx/i
+    );
+    assert.equal(voeNuTries, 1, 'Iframe voe.sx en nupload no debe quemar reintento inútil');
+
+    const rpOk = await resolveRepelisPlus({ type: 'movie', name: 'WF Timeout OK', repelisSlug: 'wf-timeout-ok' }, { lang: 'latino', forceRepelis: true });
+    assert.ok(rpOk.startsWith('https://sj5.ibra.lat/?s=SESZ_180_RETRY'));
+    assert.equal(wfRetryTries, 2, 'watchfun.top con TimeoutError transitorio debe reintentar 1 vez');
+  } finally {
+    clearTrace();
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('v1.18.0: visto bueno en loadRepelisLiveFeed (sin borrar secuelas), CAM->HD pre-chequeo al reproducir, persistencia local y prioridad CAM en upgrade', async () => {
+  resetResolverHealth();
+  clearTrace();
+  const oldFetch = globalThis.fetch;
+  const oldLs = globalThis.localStorage;
+  const lsMem = {};
+  globalThis.localStorage = {
+    getItem: k => (k in lsMem ? lsMem[k] : null),
+    setItem: (k, v) => { lsMem[k] = String(v); },
+    removeItem: k => { delete lsMem[k]; },
+    key: i => Object.keys(lsMem)[i],
+    get length() { return Object.keys(lsMem).length; }
+  };
+
+  const pack = (k1, v1) => "eval(function(p,a,c,k,e,d){return p;}('{\"0\":\"1\"}',2,2,'" + k1 + "|" + v1 + "'.split('|')))";
+
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u === 'https://repelisplus.my/') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => [
+          '<a href="https://repelisplus.my/ver/spider-man-un-nuevo-dia/"><img src="https://cnddim.xyz/sp.jpg"><h4>Spider-Man: Un nuevo día</h4></a>',
+          '<a href="https://repelisplus.my/ver/el-vestido-roto/"><img src="https://cnddim.xyz/ev.jpg"><h4>El vestido roto</h4></a>'
+        ].join('')
+      };
+    }
+    if (u === 'https://repelisplus.my/peliculas/') {
+      return { ok: true, status: 200, text: async () => '' };
+    }
+    if (u === 'https://repelisplus.my/series/') {
+      return { ok: true, status: 200, text: async () => '' };
+    }
+    if (u === 'https://repelisplus.my/ver/spider-man-un-nuevo-dia/') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<meta property="og:description" content="Peter vuelve."><script>var jaljz={"type":1,"pos":{"0":{"id":"Latino","pos":{"0":{"key":"k_sp","name":"nuuuppp"}}}}};</script>'
+      };
+    }
+    if (u === 'https://repelisplus.my/ver/el-vestido-roto/') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<script>var jaljz={"type":1,"pos":{"0":{"id":"Latino","pos":{"0":{"key":"k_aw","name":"aw"}}}}};</script>'
+      };
+    }
+    if (u === 'https://www.poseidonhd2.co/pelicula/940009/ray-gunn') {
+      const nextData = {
+        props: {
+          pageProps: {
+            thisMovie: {
+              videos: {
+                latino: [{ cyberlocker: 'streamwish', quality: 'HD', result: 'https://player.poseidonhd2.co/player.php?h=rg_hd_180' }]
+              }
+            }
+          }
+        }
+      };
+      return { ok: true, status: 200, text: async () => '<script id="__NEXT_DATA__" type="application/json">' + JSON.stringify(nextData) + '</script>' };
+    }
+    if (u === 'https://player.poseidonhd2.co/player.php?h=rg_hd_180') {
+      return { ok: true, status: 200, text: async () => "<script>var url = 'https://streamwish.to/e/sw_rg_hd180';</script>" };
+    }
+    if (u.includes('/e/sw_rg_hd180')) {
+      return { ok: true, status: 200, text: async () => pack('hls2', 'https://cdn-rg-hd180.example/hls2/master.m3u8') };
+    }
+    if (u === 'https://cdn-rg-hd180.example/hls2/master.m3u8') {
+      return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
+    }
+    throw new Error('Unexpected fetch: ' + u);
+  };
+
+  try {
+    // 1) Visto bueno en loadRepelisLiveFeed: no descarta secuelas por ":" y rechaza tarjetas sin nupload
+    const feed = await loadRepelisLiveFeed([{ name: 'Spider-Man: Homecoming' }], 5000, { forceRepelis: true });
+    assert.equal(feed.latestMovies.length, 1);
+    assert.equal(feed.latestMovies[0].repelisSlug, 'spider-man-un-nuevo-dia');
+    assert.equal(feed.latestMovies[0].repelisApproved, true);
+    assert.deepEqual(feed.latestMovies[0].languages, ['latino']);
+
+    // 2) Pre-chequeo CAM -> HD al reproducir en resolvePoseidonUrls
+    const rayGunn = {
+      key: 'poseidon:940009',
+      type: 'movie',
+      name: 'Ray Gunn',
+      src: 'poseidon',
+      slug: 'movies/940009/ray-gunn',
+      quality: 'CAM',
+      languages: ['latino'],
+      servers: {
+        latino: [{ type: 'streamwish', code: 'old_cam_code', quality: 'CAM' }]
+      }
+    };
+    const urls = await resolvePoseidonUrls(rayGunn, 'latino');
+    assert.equal(urls[0], 'https://cdn-rg-hd180.example/hls2/master.m3u8');
+    assert.equal(rayGunn.quality, 'HD');
+    assert.equal(rayGunn.servers.latino.some(s => s.quality === 'CAM'), false, 'Debe purgar CAM tras encontrar HD vivo');
+
+    // 3) Persistencia local de mejora CAM -> HD en syncPoseidonCatalogItem + formatPoseidonMovie
+    syncPoseidonCatalogItem(rayGunn);
+    const staleCatalogCopy = {
+      key: 'poseidon:940009',
+      type: 'movie',
+      name: 'Ray Gunn',
+      quality: 'CAM',
+      languages: ['english'],
+      servers: { english: [{ type: 'streamwish', code: 'old_cam_eng', quality: 'CAM' }] }
+    };
+    const hydrated = formatPoseidonMovie(staleCatalogCopy);
+    assert.equal(hydrated.quality, 'HD');
+    assert.deepEqual(hydrated.languages, ['latino']);
+
+    // 4) Prioridad CAM en sortRefreshCandidates (delante de películas no-CAM sin latino/vidhide)
+    const featuredSet = new Set(['poseidon:feat']);
+    const ordered = sortRefreshCandidates([
+      { key: 'poseidon:old', slug: 'movies/1/old', quality: 'HD', languages: ['english'], servers: { english: [{ type: 'streamwish', code: 'a', quality: 'HD' }] } },
+      { key: 'poseidon:noslug', slug: '', quality: 'HD', languages: ['latino'], servers: { latino: [{ type: 'vidhide', code: 'b', quality: 'HD' }] } },
+      { key: 'poseidon:nosrv', slug: 'movies/2/nosrv', quality: 'HD', languages: [], servers: {} },
+      { key: 'poseidon:cam', slug: 'movies/3/cam', quality: 'CAM', languages: ['latino'], servers: { latino: [{ type: 'streamwish', code: 'c', quality: 'CAM' }] } },
+      { key: 'poseidon:feat', slug: 'movies/4/feat', quality: 'HD', languages: ['latino'], servers: { latino: [{ type: 'vidhide', code: 'd', quality: 'HD' }] } }
+    ], featuredSet);
+    assert.deepEqual(ordered.map(x => x.key), ['poseidon:feat', 'poseidon:cam', 'poseidon:nosrv', 'poseidon:noslug', 'poseidon:old']);
+  } finally {
+    globalThis.localStorage = oldLs;
     clearTrace();
     resetResolverHealth();
     globalThis.fetch = oldFetch;

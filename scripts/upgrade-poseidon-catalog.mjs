@@ -441,7 +441,6 @@ async function fetchMovieDetailAndServers(slug, existingGenres = []) {
 
     const languages = orderLanguages(servers);
     const allS = Object.values(servers).flat();
-    const hasHd = allS.some(s => String(s.quality || '').toUpperCase() === 'HD');
     const score = Number(tm.rate && tm.rate.average);
     const minutes = Number(tm.runtime);
 
@@ -456,7 +455,7 @@ async function fetchMovieDetailAndServers(slug, existingGenres = []) {
       overview: tm.overview || '',
       servers,
       languages,
-      quality: hasHd ? 'HD' : (allS.length ? 'CAM' : 'HD')
+      quality: deriveQualityFromServers(servers, allS.length ? 'CAM' : 'HD') || 'HD'
     };
   } catch (e) {
     return null;
@@ -548,6 +547,17 @@ function validateCatalog(catalog) {
   if (!odyssey || !odyssey.servers?.latino?.[0] || odyssey.servers.latino[0].code !== 'rqkzgx2yzq23') {
     throw new Error('Validación fallida: La Odisea no conserva el servidor latino esperado.');
   }
+}
+
+export function sortRefreshCandidates(candidates, featuredSet) {
+  const rank = m => {
+    if (featuredSet && featuredSet.has(m.key)) return 0;
+    if (hasPendingCamUpgrade(m)) return 1;
+    if (!Object.values(m.servers || {}).flat().length) return 2;
+    if (!m.slug) return 3;
+    return 4;
+  };
+  return (Array.isArray(candidates) ? candidates : []).slice().sort((a, b) => rank(a) - rank(b));
 }
 
 async function main() {
@@ -655,18 +665,11 @@ async function main() {
     needsCatalogRefresh(m, { isFeatured: featuredSet.has(m.key) }) || deadFeaturedKeys.has(m.key)
   );
 
-  // Priorizar: 1) destacados/nuevos sin servidores, 2) sin slug, 3) CAM/sin latino
-  candidates.sort((a, b) => {
-    const fa = featuredSet.has(a.key) ? 0 : 1;
-    const fb = featuredSet.has(b.key) ? 0 : 1;
-    if (fa !== fb) return fa - fb;
-    const sa = !Object.values(a.servers || {}).flat().length ? 0 : (!a.slug ? 1 : 2);
-    const sb = !Object.values(b.servers || {}).flat().length ? 0 : (!b.slug ? 1 : 2);
-    return sa - sb;
-  });
+  // Priorizar: 1) destacados, 2) todas las películas en CAM, 3) sin servidores, 4) sin slug, 5) resto.
+  const orderedCandidates = sortRefreshCandidates(candidates, featuredSet);
 
-  const toProcess = candidates.slice(0, opts.limit);
-  console.log(`Fase 2: Refrescando ${toProcess.length} de ${candidates.length} películas candidatas...`);
+  const toProcess = orderedCandidates.slice(0, opts.limit);
+  console.log(`Fase 2: Refrescando ${toProcess.length} de ${orderedCandidates.length} películas candidatas...`);
 
   let refreshedOk = 0;
   let slugsRepaired = 0;

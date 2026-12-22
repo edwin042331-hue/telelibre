@@ -1,6 +1,6 @@
 // Catálogo y filas para la sección Poseidon (Estrenos de Cine HD y CAM)
 import { getText } from './net.js';
-import { state, continueWatching } from './store.js';
+import { load, save, state, continueWatching } from './store.js';
 import { findSlugLive, probePoseidonHealth, fetchLiveServers, isVidHideHost, deriveQualityFromServers, isResolvableServer, inspectRepelisTitle, loadRepelisLiveFeed, isCamQualityTag, isHdQualityTag, hasPendingCamUpgrade, normalizePoseidonLang } from './resolvers.js';
 
 function smallImage(url, size) {
@@ -23,8 +23,67 @@ function orderCanonLangs(keys) {
   return out;
 }
 
+const UPGRADES_CACHE_KEY = 'cache:poseidon:upgrades';
+const UPGRADES_CACHE_TTL = 7 * 24 * 60 * 60 * 1000;
+const UPGRADES_CACHE_MAX = 80;
+
+function readPersistedUpgrades() {
+  const raw = load(UPGRADES_CACHE_KEY, null);
+  if (!raw || typeof raw !== 'object') return {};
+  const cutoff = Date.now() - UPGRADES_CACHE_TTL;
+  const out = {};
+  Object.keys(raw).forEach(k => {
+    const e = raw[k];
+    if (e && typeof e === 'object' && e.at > cutoff && e.servers && typeof e.servers === 'object') {
+      out[k] = e;
+    }
+  });
+  return out;
+}
+
+function persistCatalogUpgrade(item) {
+  if (!item || !item.key || item.type === 'series' || item.repelisOnly || !item.servers) return;
+  const map = readPersistedUpgrades();
+  map[item.key] = {
+    quality: String(item.quality || 'HD').toUpperCase(),
+    languages: Array.isArray(item.languages) ? item.languages.slice() : [],
+    servers: item.servers,
+    stream: item.stream || '',
+    url: item.url || item.stream || '',
+    subs: !!item.subs,
+    at: Date.now()
+  };
+  const keys = Object.keys(map).sort((a, b) => (map[b].at || 0) - (map[a].at || 0));
+  if (keys.length > UPGRADES_CACHE_MAX) {
+    keys.slice(UPGRADES_CACHE_MAX).forEach(k => { delete map[k]; });
+  }
+  save(UPGRADES_CACHE_KEY, map);
+}
+
+function applyPersistedUpgrade(m) {
+  if (!m || !m.key || m.type === 'series' || m.repelisOnly) return m;
+  const up = readPersistedUpgrades()[m.key];
+  if (!up) return m;
+  const curQ = String(m.quality || '').toUpperCase();
+  const curLangs = Array.isArray(m.languages) ? orderCanonLangs(m.languages) : [];
+  const curHasResLat = !!(m.servers && Array.isArray(m.servers.latino) && m.servers.latino.some(isResolvableServer));
+  const upHasResLat = !!(up.servers && Array.isArray(up.servers.latino) && up.servers.latino.some(isResolvableServer));
+  const upImprovesQuality = isCamQualityTag(curQ) && isHdQualityTag(up.quality);
+  const upAddsLatino = curLangs.indexOf('latino') < 0 && !curHasResLat && upHasResLat;
+  if (!upImprovesQuality && !upAddsLatino) return m;
+  return Object.assign({}, m, {
+    quality: up.quality,
+    languages: Array.isArray(up.languages) && up.languages.length ? up.languages.slice() : m.languages,
+    servers: up.servers,
+    stream: up.stream || m.stream,
+    url: up.url || up.stream || m.url,
+    subs: !!(up.subs || m.subs)
+  });
+}
+
 // Normaliza las propiedades para asegurar compatibilidad total con el motor de filas y fichas
-export function formatPoseidonMovie(m) {
+export function formatPoseidonMovie(rawMovie) {
+  const m = applyPersistedUpgrade(rawMovie);
   const rawPoster = m.poster || m.img || '';
   const poster = smallImage(rawPoster, 'w342') || rawPoster;
   const rawArt = m.art || rawPoster;
@@ -2036,23 +2095,39 @@ export function syncPoseidonCatalogItem(updated) {
   const nextQuality = String(updated.quality || '').toUpperCase();
   const upgradedToHd = (isCamQualityTag(prevQuality) && nextQuality === 'HD') ||
     (prevHadPendingCam && !hasPendingCamUpgrade(updated) && nextQuality === 'HD');
+  const gainedLatino = prevLangsKey.split(',').filter(Boolean).indexOf('latino') < 0 &&
+    Array.isArray(cleanServers.latino) && cleanServers.latino.some(isResolvableServer);
+  if (upgradedToHd || gainedLatino || updated._persistUpgrade) {
+    persistCatalogUpgrade(updated);
+    if (updated._persistUpgrade) delete updated._persistUpgrade;
+  }
   const changed = upgradedToHd || (nextQuality !== prevQuality) || (langs.join(',') !== prevLangsKey) || Object.keys(cleanServers).length > 0;
   return { upgradedToHd, changed };
 }
 
 export function autoUpgradeCamFromLiveFeed(liveFeed) {
-  if (!liveFeed) return Promise.resolve(0);
   const liveByKey = {};
-  ['latestMovies', 'trendingMovies', 'premierMovies'].forEach(listName => {
-    const arr = liveFeed[listName];
-    if (!Array.isArray(arr)) return;
-    arr.forEach(it => { if (it && it.key && !liveByKey[it.key]) liveByKey[it.key] = it; });
-  });
+  if (liveFeed) {
+    ['latestMovies', 'trendingMovies', 'premierMovies'].forEach(listName => {
+      const arr = liveFeed[listName];
+      if (!Array.isArray(arr)) return;
+      arr.forEach(it => { if (it && it.key && !liveByKey[it.key]) liveByKey[it.key] = it; });
+    });
+  }
   const now = Date.now();
+  const isAnim = m => Array.isArray(m.genres) && (m.genres.indexOf('animacion') >= 0 || m.genres.indexOf('animación') >= 0);
   const candidates = getPoseidonMoviesSync().filter(m =>
-    m && m.type === 'movie' && hasPendingCamUpgrade(m) &&
-    liveByKey[m.key] && (!m._camAutoCheckedAt || now - m._camAutoCheckedAt > 30 * 60 * 1000)
-  ).slice(0, 4);
+    m && m.type === 'movie' && !m.repelisOnly && hasPendingCamUpgrade(m) &&
+    (!m._camAutoCheckedAt || now - m._camAutoCheckedAt > 30 * 60 * 1000)
+  ).sort((a, b) => {
+    const la = liveByKey[a.key] ? 0 : 1;
+    const lb = liveByKey[b.key] ? 0 : 1;
+    if (la !== lb) return la - lb;
+    const aa = isAnim(a) ? 0 : 1;
+    const ab = isAnim(b) ? 0 : 1;
+    if (aa !== ab) return aa - ab;
+    return (b.year || 0) - (a.year || 0);
+  }).slice(0, 8);
   if (!candidates.length) return Promise.resolve(0);
 
   let upgraded = 0;
@@ -2134,9 +2209,19 @@ export function loadPoseidonLiveUpdates(force) {
           repSeries.push(s);
         }
       });
-      // Poner los primeros 10 de Poseidon y luego intercalar exclusivos de RepelisPlus antes del tope de fila visible.
-      const mergedMovies = latestMovies.slice(0, 10).concat(repMovies, latestMovies.slice(10)).slice(0, 36);
-      const mergedSeries = latestSeries.slice(0, 10).concat(repSeries, latestSeries.slice(10)).slice(0, 32);
+      const interleaveExclusive = (primary, extra, limit) => {
+        const out = primary.slice(0, 4);
+        const rest = primary.slice(4);
+        const max = Math.max(rest.length, extra.length);
+        for (let i = 0; i < max && out.length < limit; i++) {
+          if (i < extra.length && extra[i] && out.length < limit) out.push(extra[i]);
+          if (i < rest.length && rest[i] && out.length < limit) out.push(rest[i]);
+        }
+        return out;
+      };
+      // Poner los 4 más recientes de Poseidon y luego intercalar exclusivos aprobados de RepelisPlus.
+      const mergedMovies = interleaveExclusive(latestMovies, repMovies, 36);
+      const mergedSeries = interleaveExclusive(latestSeries, repSeries, 32);
       const repelisExclusives = ((repFeed && repFeed.latestMovies) || []).concat((repFeed && repFeed.latestSeries) || []);
 
       if (mergedMovies.length || trendingMovies.length || premierMovies.length || mergedSeries.length || episodes.length || trendingSeries.length || repelisExclusives.length) {
