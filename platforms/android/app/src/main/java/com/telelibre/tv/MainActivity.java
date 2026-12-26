@@ -86,6 +86,9 @@ public class MainActivity extends Activity {
 
     private WebView web;
     private final Set<String> repelisCdnHosts = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private final Set<String> repelisGatewayHosts = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private volatile String activeRepelisGatewayReferer = "https://watchhh.top/";
+    private final Set<String> earnSharingHosts = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private final AtomicBoolean apkUpdating = new AtomicBoolean(false);
     private final Object tvProviderLock = new Object();
     private Runnable pendingPauseTask = null;
@@ -797,6 +800,23 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void registerRepelisGateway(final String host) {
+            if (host == null) return;
+            String clean = host.trim().toLowerCase(Locale.US);
+            if (clean.isEmpty() || clean.length() > 128 || !clean.matches("^[a-z0-9.-]+$") || isBlockedPrivateHost(clean)) return;
+            repelisGatewayHosts.add(clean);
+            activeRepelisGatewayReferer = "https://" + clean + "/";
+        }
+
+        @JavascriptInterface
+        public void registerEarnSharingHost(final String host) {
+            if (host == null) return;
+            String clean = host.trim().toLowerCase(Locale.US);
+            if (clean.isEmpty() || clean.length() > 128 || !clean.matches("^[a-z0-9.-]+$") || isBlockedPrivateHost(clean)) return;
+            earnSharingHosts.add(clean);
+        }
+
+        @JavascriptInterface
         public boolean syncBeacon(final String url, final String jsonBody) {
             if (url == null || !url.startsWith("https://telelibre-cuentas.netlify.app/")) return false;
             if (jsonBody == null || jsonBody.isEmpty() || jsonBody.length() > 200000) return false;
@@ -1044,6 +1064,17 @@ public class MainActivity extends Activity {
         return clean.matches("^172\\.(1[6-9]|2\\d|3[0-1])\\..*");
     }
 
+    private boolean isRepelisGatewayHost(String host) {
+        return "watchhh.top".equals(host) || host.endsWith(".watchhh.top")
+                || "watchfun.top".equals(host) || host.endsWith(".watchfun.top")
+                || repelisGatewayHosts.contains(host);
+    }
+
+    private boolean isEarnSharingHost(String host) {
+        return "earnsharing-embed.com".equals(host) || host.endsWith(".earnsharing-embed.com")
+                || earnSharingHosts.contains(host);
+    }
+
     private WebResourceResponse interceptRepelisRequest(WebResourceRequest request) {
         if (request == null || request.getUrl() == null) return null;
         Uri uri = request.getUrl();
@@ -1057,10 +1088,12 @@ public class MainActivity extends Activity {
         String origin = null;
         if ("repelisplus.my".equals(host) || host.endsWith(".repelisplus.my")) {
             referer = "https://repelisplus.my/";
-        } else if ("watchfun.top".equals(host) || host.endsWith(".watchfun.top")) {
+        } else if (isRepelisGatewayHost(host)) {
             referer = "https://repelisplus.my/";
         } else if ("nupload.my".equals(host) || host.endsWith(".nupload.my")) {
-            referer = "https://watchfun.top/";
+            referer = activeRepelisGatewayReferer;
+        } else if (isEarnSharingHost(host)) {
+            referer = "https://" + host + "/";
         } else if ("ibra.lat".equals(host) || host.endsWith(".ibra.lat") || repelisCdnHosts.contains(host)) {
             referer = "https://nupload.my/";
             origin = "https://nupload.my";
@@ -1104,11 +1137,14 @@ public class MainActivity extends Activity {
                 if ("repelisplus.my".equals(hopHost) || hopHost.endsWith(".repelisplus.my")) {
                     hopReferer = "https://repelisplus.my/";
                     hopOrigin = null;
-                } else if ("watchfun.top".equals(hopHost) || hopHost.endsWith(".watchfun.top")) {
+                } else if (isRepelisGatewayHost(hopHost)) {
                     hopReferer = "https://repelisplus.my/";
                     hopOrigin = null;
                 } else if ("nupload.my".equals(hopHost) || hopHost.endsWith(".nupload.my")) {
-                    hopReferer = "https://watchfun.top/";
+                    hopReferer = activeRepelisGatewayReferer;
+                    hopOrigin = null;
+                } else if (isEarnSharingHost(hopHost)) {
+                    hopReferer = "https://" + hopHost + "/";
                     hopOrigin = null;
                 } else if ("ibra.lat".equals(hopHost) || hopHost.endsWith(".ibra.lat") || repelisCdnHosts.contains(hopHost)) {
                     hopReferer = "https://nupload.my/";
@@ -1185,7 +1221,7 @@ public class MainActivity extends Activity {
             Map<String, String> respHeaders = new HashMap<>();
             String ce = conn.getContentEncoding();
             boolean hasContentEncoding = ce != null && !ce.trim().isEmpty();
-            String[] copyHeaders = new String[] { "Content-Length", "Content-Range", "Accept-Ranges", "Cache-Control" };
+            String[] copyHeaders = new String[] { "Content-Length", "Content-Range", "Accept-Ranges", "Cache-Control", "x-tracking" };
             for (String hName : copyHeaders) {
                 if (hasContentEncoding && "Content-Length".equals(hName)) continue;
                 String hVal = conn.getHeaderField(hName);
@@ -1194,9 +1230,9 @@ public class MainActivity extends Activity {
                 }
             }
             respHeaders.put("Access-Control-Allow-Origin", "*");
-            respHeaders.put("Access-Control-Expose-Headers", "Content-Length, Content-Range");
+            respHeaders.put("Access-Control-Expose-Headers", "Content-Length, Content-Range, x-tracking");
 
-            InputStream body = "HEAD".equalsIgnoreCase(method)
+            InputStream body = ("HEAD".equalsIgnoreCase(method) || code == 204 || code == 304)
                     ? null
                     : ((code >= 400) ? conn.getErrorStream() : conn.getInputStream());
             if (body == null) {

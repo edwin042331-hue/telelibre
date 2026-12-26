@@ -132,6 +132,7 @@ export function hasPoseidonSource(item) {
 // Indica si el título tiene al menos un servidor reproducible directo en TV (evita falsos positivos con solo voe/dood/netu).
 export function hasDirectPoseidonServer(item) {
   if (!item || item.src !== 'poseidon' || item.type !== 'movie') return true;
+  if (item.repelisOnly || item.repelisApproved || item.repelisSlug) return true;
   const map = item.servers;
   if (!map || typeof map !== 'object') return true;
   const keys = Object.keys(map);
@@ -2219,16 +2220,19 @@ export function loadPoseidonLiveUpdates(force) {
         }
         return out;
       };
-      // Poner los 4 más recientes de Poseidon y luego intercalar exclusivos aprobados de RepelisPlus.
-      const mergedMovies = interleaveExclusive(latestMovies, repMovies, 36);
+      // Poner los 4 más recientes reproducibles de Poseidon y luego intercalar exclusivos aprobados de RepelisPlus.
+      const orderedLatestMovies = prioritizePlayable(latestMovies);
+      const orderedTrendingMovies = prioritizePlayable(trendingMovies);
+      const orderedPremierMovies = prioritizePlayable(premierMovies);
+      const mergedMovies = interleaveExclusive(orderedLatestMovies, repMovies, 36);
       const mergedSeries = interleaveExclusive(latestSeries, repSeries, 32);
       const repelisExclusives = ((repFeed && repFeed.latestMovies) || []).concat((repFeed && repFeed.latestSeries) || []);
 
-      if (mergedMovies.length || trendingMovies.length || premierMovies.length || mergedSeries.length || episodes.length || trendingSeries.length || repelisExclusives.length) {
+      if (mergedMovies.length || orderedTrendingMovies.length || orderedPremierMovies.length || mergedSeries.length || episodes.length || trendingSeries.length || repelisExclusives.length) {
         liveFeedCache = {
           latestMovies: mergedMovies,
-          trendingMovies,
-          premierMovies,
+          trendingMovies: orderedTrendingMovies,
+          premierMovies: orderedPremierMovies,
           latestSeries: mergedSeries,
           repelisExclusives,
           episodes,
@@ -2452,9 +2456,9 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
   // Si se filtra por un género específico dentro de la Cartelera
   if (genre !== 'all') {
     if (genre === 'latest') {
-      const fallbackLatest = list.filter(m => m.type !== 'series').slice(0, 30);
+      const fallbackLatest = prioritizePlayable(list.filter(m => m.type !== 'series')).slice(0, 30);
       const latestMovies = (liveFeed && Array.isArray(liveFeed.latestMovies) && liveFeed.latestMovies.length >= 2)
-        ? liveFeed.latestMovies
+        ? prioritizePlayable(liveFeed.latestMovies)
         : fallbackLatest;
       if (latestMovies.length) {
         rows.push({ id: 'ps:tab_latest_movies', title: '🆕 Últimas películas subidas', items: latestMovies, browseSection: 'peliculas' });
@@ -2473,7 +2477,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
 
     if (genre === 'trending') {
       if (liveFeed && Array.isArray(liveFeed.trendingMovies) && liveFeed.trendingMovies.length >= 2) {
-        rows.push({ id: 'ps:tab_trending_movies', title: '🔥 Películas en tendencia hoy', items: liveFeed.trendingMovies, browseSection: 'peliculas/tendencias/semana' });
+        rows.push({ id: 'ps:tab_trending_movies', title: '🔥 Películas en tendencia hoy', items: prioritizePlayable(liveFeed.trendingMovies), browseSection: 'peliculas/tendencias/semana' });
       }
       if (liveFeed && Array.isArray(liveFeed.trendingSeries) && liveFeed.trendingSeries.length >= 2) {
         rows.push({ id: 'ps:tab_trending_series', title: '📈 Series en tendencia hoy', items: liveFeed.trendingSeries, browseSection: 'series/tendencias/semana' });
@@ -2489,7 +2493,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
 
     if (genre === '2026' || genre === 'estrenos') {
       if (genre === 'estrenos' && liveFeed && Array.isArray(liveFeed.premierMovies) && liveFeed.premierMovies.length >= 2) {
-        rows.push({ id: 'ps:tab_estrenos_live', title: '🎬 Estrenos recientes en vivo', items: liveFeed.premierMovies, browseSection: 'peliculas/estrenos' });
+        rows.push({ id: 'ps:tab_estrenos_live', title: '🎬 Estrenos recientes en vivo', items: prioritizePlayable(liveFeed.premierMovies), browseSection: 'peliculas/estrenos' });
       }
       const y2026 = prioritizePlayable(list.filter(m => m.year >= 2026 && m.type !== 'series'));
       const hd2026 = y2026.filter(m => (m.quality || '').toUpperCase() === 'HD' && hasDirectPoseidonServer(m));
@@ -2635,7 +2639,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     rows.push({
       id: 'ps:live_latest',
       title: '🆕 Últimas películas subidas',
-      items: liveFeed.latestMovies,
+      items: prioritizePlayable(liveFeed.latestMovies),
       browseSection: 'peliculas'
     });
   }
@@ -2652,7 +2656,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     rows.push({
       id: 'ps:live_trending',
       title: '🔥 Películas en tendencia hoy',
-      items: liveFeed.trendingMovies,
+      items: prioritizePlayable(liveFeed.trendingMovies),
       browseSection: 'peliculas/tendencias/semana'
     });
   }
@@ -2661,7 +2665,7 @@ export function buildPoseidonRows(movies, filterGenre, searchQuery, extraLiveIte
     rows.push({
       id: 'ps:live_estrenos',
       title: '🎬 Estrenos recientes',
-      items: liveFeed.premierMovies,
+      items: prioritizePlayable(liveFeed.premierMovies),
       browseSection: 'peliculas/estrenos'
     });
   }

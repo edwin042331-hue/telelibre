@@ -549,6 +549,13 @@ function validateCatalog(catalog) {
   }
 }
 
+export function hasDirectCatalogServer(entry) {
+  if (!entry || entry.type === 'series') return true;
+  if (entry.repelisOnly || entry.repelisApproved || entry.repelisSlug) return true;
+  const all = Object.values(entry.servers || {}).flat();
+  return all.some(isResolvableServer);
+}
+
 export function sortRefreshCandidates(candidates, featuredSet) {
   const rank = m => {
     if (featuredSet && featuredSet.has(m.key)) return 0;
@@ -698,14 +705,24 @@ async function main() {
     }
   }, 6);
 
-  // Fase 3: Asignar featuredRank dinámico al top 20 y normalizar todas las entradas
-  catalog = catalog.map(item => {
-    const clean = normalizeEntryAssets(item);
-    const rankIdx = featuredKeys.indexOf(clean.key);
-    if (rankIdx >= 0) clean.featuredRank = rankIdx + 1;
-    else delete clean.featuredRank;
-    return clean;
+  // Fase 3: Asignar featuredRank dinámico solo a títulos reproducibles y empujar bloqueados detrás de los reproducibles
+  const normalizedCatalog = catalog.map(normalizeEntryAssets);
+  const byKeyFinal = new Map(normalizedCatalog.map(c => [c.key, c]));
+  const playableFeaturedKeys = featuredKeys.filter(k => {
+    const item = byKeyFinal.get(k);
+    return item && hasDirectCatalogServer(item);
   });
+  const rankByKey = new Map(playableFeaturedKeys.map((k, idx) => [k, idx + 1]));
+  const playable = [];
+  const blocked = [];
+  for (const item of normalizedCatalog) {
+    const r = rankByKey.get(item.key);
+    if (r) item.featuredRank = r;
+    else delete item.featuredRank;
+    if (item.type !== 'series' && !hasDirectCatalogServer(item)) blocked.push(item);
+    else playable.push(item);
+  }
+  catalog = playable.concat(blocked);
 
   validateCatalog(catalog);
 

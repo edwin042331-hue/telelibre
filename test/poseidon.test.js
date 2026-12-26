@@ -2,11 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, hasDirectPoseidonServer, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, refreshPoseidonSeriesSeasons, parsePoseidonHomeMovies, syncPoseidonCatalogItem, autoUpgradeCamFromLiveFeed, matchesSearchQuery } from '../src/poseidon.js';
-import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, resolveRepelisPlus, resolveSingleDescriptor, searchRepelisLive, inspectRepelisTitle, loadRepelisLiveFeed, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers, deriveQualityForLang, hasPendingCamUpgrade, isCamQualityTag, isHdQualityTag, resetResolverHealth, reportStreamStall, extractBalancedJsonObject, decodeNuploadPage, normalizeRepelisSlug } from '../src/resolvers.js';
+import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, resolveRepelisPlus, resolveSingleDescriptor, searchRepelisLive, inspectRepelisTitle, loadRepelisLiveFeed, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers, deriveQualityForLang, hasPendingCamUpgrade, isCamQualityTag, isHdQualityTag, resetResolverHealth, reportStreamStall, extractBalancedJsonObject, decodeNuploadPage, normalizeRepelisSlug, extractRepelisGatewayUrl, encryptEarnSharing, decryptEarnSharing } from '../src/resolvers.js';
 import { inspectMediaStatus, healPoseidonItem } from '../src/engine.js';
 import { itemTags } from '../src/ui/format.js';
 import { attemptsFor, PROVIDER_ATTEMPT_ORDER } from '../src/player-attempts.js';
-import { normalizeGenres, parseStreamTarget, needsCatalogRefresh, mergeCatalogEntry, sortRefreshCandidates } from '../scripts/upgrade-poseidon-catalog.mjs';
+import { normalizeGenres, parseStreamTarget, needsCatalogRefresh, mergeCatalogEntry, sortRefreshCandidates, hasDirectCatalogServer } from '../scripts/upgrade-poseidon-catalog.mjs';
 import { buildMovieRows } from '../src/vod.js';
 import { state } from '../src/store.js';
 import * as store from '../src/store.js';
@@ -1428,7 +1428,7 @@ test('RepelisPlus: película, serie con reintento watchfun, anti-DMCA, naruto va
         text: async () => '<script>var jaljz = {"type":2,"pos":{"1":{"1":{}}}};</script>'
       };
     }
-    if (u.startsWith('https://watchfun.top/bu/?key=')) {
+    if (u.startsWith('https://watchhh.top/bu/?key=')) {
       assert.equal(hdrs.Referer, 'https://repelisplus.my/');
       const key = decodeURIComponent(u.split('key=')[1]);
       if (key === 'k_yj_es') {
@@ -1438,7 +1438,7 @@ test('RepelisPlus: película, serie con reintento watchfun, anti-DMCA, naruto va
       return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/tok_' + key + '"></iframe>' };
     }
     if (u.startsWith('https://nupload.my/watch/tok_')) {
-      assert.equal(hdrs.Referer, 'https://watchfun.top/');
+      assert.equal(hdrs.Referer, 'https://watchhh.top/');
       const key = u.split('tok_')[1];
       const sesz = 'SESZ_' + key + '_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456';
       return { ok: true, status: 200, text: async () => mkNuploadHtml('https://sb4.ibra.lat/', sesz, 8123456) };
@@ -1607,7 +1607,7 @@ test('Fallback Poseidon -> RepelisPlus: 9-1-1 T2:E5 caído, Poseidon sano no con
         }) + ';</script>'
       };
     }
-    if (u.startsWith('https://watchfun.top/bu/?key=')) {
+    if (u.startsWith('https://watchhh.top/bu/?key=')) {
       const key = decodeURIComponent(u.split('key=')[1]);
       return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/' + key + '_' + (++tokenSeq) + '"></iframe>' };
     }
@@ -1830,7 +1830,7 @@ test('RepelisPlus: mapeo estricto (sin falsos positivos ni mezcla película/seri
         }) + ';</script>'
       };
     }
-    if (u.startsWith('https://watchfun.top/bu/?key=')) {
+    if (u.startsWith('https://watchhh.top/bu/?key=')) {
       const key = decodeURIComponent(u.split('key=')[1]);
       return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/' + key + '"></iframe>' };
     }
@@ -2050,7 +2050,7 @@ test('refreshPoseidonUrls: salta directo a RepelisPlus si Poseidon ya está enfr
     if (u === 'https://repelisplus.my/ver/test-fast/') {
       return { ok: true, status: 200, text: async () => '<script>var jaljz={"type":2,"pos":{"1":{"1":{"0":{"id":"Latino","pos":{"0":{"key":"k_fast","name":"nuuuppp"}}}}}}};</script>' };
     }
-    if (u.startsWith('https://watchfun.top/bu/?key=k_fast')) {
+    if (u.startsWith('https://watchhh.top/bu/?key=k_fast')) {
       return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/tok_fast"></iframe>' };
     }
     if (u.startsWith('https://nupload.my/watch/tok_fast')) {
@@ -2097,7 +2097,7 @@ test('v1.17.3: skipRepelis protege cuota de nupload y recordTrace registra alter
       repelisCalls++;
       return { ok: true, status: 200, text: async () => '<script>var jaljz={"type":2,"pos":{"2":{"5":{"0":{"id":"Latino","pos":{"0":{"key":"k_911_rl","name":"nuuuppp"}}}}}}};</script>' };
     }
-    if (u.includes('watchfun.top') || u.includes('nupload.my') || u.includes('repelisplus.my')) {
+    if (u.includes('watchhh.top') || u.includes('watchfun.top') || u.includes('nupload.my') || u.includes('repelisplus.my')) {
       repelisCalls++;
       return { ok: true, status: 200, text: async () => '<html><iframe src="https://voe.sx/e/abc"></iframe></html>' };
     }
@@ -2174,7 +2174,7 @@ test('v1.17.4: proxy /stream/ con segmentos 404 se descarta hacia RepelisPlus si
     if (u === 'https://repelisplus.my/ver/9-1-1/') {
       return { ok: true, status: 200, text: async () => '<script>var jaljz={"type":2,"pos":{"2":{"1":{"0":{"id":"Latino","pos":{"0":{"key":"k_e1_rp","name":"nuuuppp"}}}}}}};</script>' };
     }
-    if (u.startsWith('https://watchfun.top/bu/?key=k_e1_rp')) return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/tok_e1"></iframe>' };
+    if (u.startsWith('https://watchhh.top/bu/?key=k_e1_rp')) return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/tok_e1"></iframe>' };
     if (u.startsWith('https://nupload.my/watch/tok_e1')) return { ok: true, status: 200, text: async () => nuHtml };
     if (u.startsWith('https://sb4.ibra.lat/?s=')) return { ok: true, status: 200, text: async () => '#EXTM3U\nhttps://sb4.ibra.lat/filess/0/a/video0.ts' };
     throw new Error('Unexpected fetch: ' + u);
@@ -2378,7 +2378,7 @@ test('v1.17.7: audio estricto sin degradar idioma, limpia _sourceProvider y sin 
       repCalls.push(u);
       return { ok: true, status: 200, text: async () => '<script>var jaljz={"type":1,"pos":{"0":{"id":"Español","pos":{"0":{"key":"k_rp_cast","name":"nuuuppp"}}}}};</script>' };
     }
-    if (u.startsWith('https://watchfun.top/bu/?key=k_rp_cast')) return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/tok_rp_cast"></iframe>' };
+    if (u.startsWith('https://watchhh.top/bu/?key=k_rp_cast')) return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/tok_rp_cast"></iframe>' };
     if (u.startsWith('https://nupload.my/watch/tok_rp_cast')) return { ok: true, status: 200, text: async () => nuHtml };
     if (u.startsWith('https://sb3.ibra.lat/?s=')) return { ok: true, status: 200, text: async () => '#EXTM3U\nhttps://sb3.ibra.lat/files/0/a/video0.ts' };
     throw new Error('Unexpected fetch: ' + u);
@@ -2533,7 +2533,7 @@ test('v1.17.9: descarta proxy /stream/ "queso suizo" (seg 0..2 ok pero 3,6 404) 
     if (u === 'https://repelisplus.my/ver/los-simpson/') {
       return { ok: true, status: 200, text: async () => '<script>var jaljz={"type":2,"pos":{"35":{"2":{"0":{"id":"Subtitulado","pos":{"0":{"key":"k_simp_rp","name":"nuuuppp"}}}}}}};</script>' };
     }
-    if (u.startsWith('https://watchfun.top/bu/?key=k_simp_rp')) return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/tok_simp_rp"></iframe>' };
+    if (u.startsWith('https://watchhh.top/bu/?key=k_simp_rp')) return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/tok_simp_rp"></iframe>' };
     if (u.startsWith('https://nupload.my/watch/tok_simp_rp')) return { ok: true, status: 200, text: async () => nuHtml };
     if (u.startsWith('https://sj4.ibra.lat/?s=')) return { ok: true, status: 200, text: async () => '#EXTM3U\nhttps://sj4.ibra.lat/files/0/a/video0.ts' };
     throw new Error('Unexpected fetch: ' + u);
@@ -2639,7 +2639,7 @@ test('v1.18.0: reintento automático de fetchLiveServers/player.php/watchfun al 
     if (u === 'https://repelisplus.my/ver/nupload-voe/') {
       return { ok: true, status: 200, text: async () => '<script>var jaljz={"type":1,"pos":{"0":{"id":"Latino","pos":{"0":{"key":"k_voe","name":"nuuuppp"}}}}};</script>' };
     }
-    if (u.startsWith('https://watchfun.top/bu/?key=k_voe')) {
+    if (u.startsWith('https://watchhh.top/bu/?key=k_voe')) {
       return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/tok_voe"></iframe>' };
     }
     if (u.startsWith('https://nupload.my/watch/tok_voe')) {
@@ -2651,7 +2651,7 @@ test('v1.18.0: reintento automático de fetchLiveServers/player.php/watchfun al 
     if (u === 'https://repelisplus.my/ver/wf-timeout-ok/') {
       return { ok: true, status: 200, text: async () => '<script>var jaljz={"type":1,"pos":{"0":{"id":"Latino","pos":{"0":{"key":"k_wf_ok","name":"nuuuppp"}}}}};</script>' };
     }
-    if (u.startsWith('https://watchfun.top/bu/?key=k_wf_ok')) {
+    if (u.startsWith('https://watchhh.top/bu/?key=k_wf_ok')) {
       wfRetryTries++;
       if (wfRetryTries === 1) {
         const err = new Error('The operation was aborted due to timeout');
@@ -2825,6 +2825,216 @@ test('v1.18.0: visto bueno en loadRepelisLiveFeed (sin borrar secuelas), CAM->HD
     assert.deepEqual(ordered.map(x => x.key), ['poseidon:feat', 'poseidon:cam', 'poseidon:nosrv', 'poseidon:noslug', 'poseidon:old']);
   } finally {
     globalThis.localStorage = oldLs;
+    clearTrace();
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('v1.18.1: puente dinámico RepelisPlus (var ahtyg), EarnSharing StreamWish AES ES5, preservación en Etapa 2 y portada reproducible', async () => {
+  resetResolverHealth();
+  clearTrace();
+  const oldFetch = globalThis.fetch;
+  const oldWindow = globalThis.window;
+  const registeredGateways = [];
+  const registeredEsHosts = [];
+  globalThis.window = {
+    TeleLibreNative: {
+      hasHeaderProxy: () => true,
+      registerRepelisGateway: h => registeredGateways.push(h),
+      registerEarnSharingHost: h => registeredEsHosts.push(h),
+      registerRepelisHost: () => {}
+    }
+  };
+
+  // 1) extractRepelisGatewayUrl con comillas simples y fallback seguro
+  assert.equal(
+    extractRepelisGatewayUrl("<script>var ahtyg = {ur:'https://repelisplus.my/',urp:'https://watchcustom.top/bu/?key=',urg:'https://watchcustom.top/bu/?key='};</script>"),
+    'https://watchcustom.top/bu/?key='
+  );
+  assert.equal(extractRepelisGatewayUrl("<script>var ahtyg = {urg:'http://127.0.0.1/bu/?key='};</script>"), '');
+  assert.equal(extractRepelisGatewayUrl('<html>sin variable</html>'), '');
+
+  // 2) Round-trip AES-128-CBC ES5 de EarnSharing
+  const esHost = 'earnsharing-embed.com';
+  const esSample = JSON.stringify({ stream: { hls: 'https://s3.es-ok.example/play/master.txt', hls_alt: 'https://s3.es-alt.example/play/master.txt' } });
+  const esCipher = encryptEarnSharing(esSample, esHost);
+  assert.equal(decryptEarnSharing(esCipher, esHost), esSample);
+
+  const rpArr = 'https://sj5.ibra.lat/'.split('').map(c => '"' + Buffer.from('x' + (c.charCodeAt(0) + 5123456) + 'y').toString('base64') + '"').join(',');
+  const nuGoodHtml = '<script>var L=[' + rpArr + ']; var a=""; L.forEach(function Oym(v){ a+=String.fromCharCode(parseInt(atob(v).replace(/\\D/g,""))-5123456); }); var sesz="SESZ_181_GW_123456789012345678901234567890";</script>';
+  let sawCustomGwReferer = false;
+
+  globalThis.fetch = async (url, opts) => {
+    const u = String(url);
+    const hdrs = (opts && opts.headers) || {};
+
+    // Puente dinámico custom
+    if (u === 'https://repelisplus.my/ver/gw-custom/') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => "<script>var ahtyg = {urg:'https://watchcustom.top/bu/?key='}; var jaljz={\"type\":1,\"pos\":{\"0\":{\"id\":\"Latino\",\"pos\":{\"0\":{\"key\":\"k_gw_181\",\"name\":\"nuuuppp\"}}}}};</script>"
+      };
+    }
+    if (u === 'https://watchcustom.top/bu/?key=k_gw_181') {
+      assert.equal(hdrs.Referer, 'https://repelisplus.my/');
+      return { ok: true, status: 200, text: async () => '<iframe src="https://nupload.my/watch/tok_gw_181"></iframe>' };
+    }
+    if (u === 'https://nupload.my/watch/tok_gw_181') {
+      if (hdrs.Referer === 'https://watchcustom.top/') sawCustomGwReferer = true;
+      return { ok: true, status: 200, text: async () => nuGoodHtml };
+    }
+    if (u.startsWith('https://sj5.ibra.lat/?s=SESZ_181_GW')) {
+      return { ok: true, status: 200, text: async () => '#EXTM3U\nhttps://sj5.ibra.lat/files/0/a/video0.ts' };
+    }
+
+    // StreamWish -> EarnSharing HTTP 204 + cabecera x-tracking
+    if (u === 'https://cdnwish.com/e/sw_es_181') {
+      return {
+        ok: true,
+        status: 200,
+        url: 'https://earnsharing-embed.com/3jin',
+        text: async () => '<!doctype html><html><head><link rel="manifest" href="/site.webmanifest"><script type="module" src="/assets/index-Abc.js"></script></head><body></body></html>'
+      };
+    }
+    if (u.startsWith('https://earnsharing-embed.com/api/stream/tracking?c=')) {
+      const hex = u.split('c=')[1];
+      assert.equal(decryptEarnSharing(hex, esHost), '3jin');
+      return {
+        ok: true,
+        status: 204,
+        url: u,
+        headers: { get: name => (String(name).toLowerCase() === 'x-tracking' ? esCipher : null) },
+        text: async () => ''
+      };
+    }
+    if (u === 'https://s3.es-ok.example/play/master.txt' || u === 'https://s3.es-alt.example/play/master.txt') {
+      return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex-s720p-v1.txt' };
+    }
+
+    // Etapa 2: caso Cliff Booth — refresco en vivo solo trae voe/dood, debe conservar vidara vivo en english
+    if (u === 'https://www.poseidonhd2.co/pelicula/999181/cliff-booth-test') {
+      const nextData = {
+        props: {
+          pageProps: {
+            thisMovie: {
+              videos: {
+                latino: [{ cyberlocker: 'voesx', quality: 'HD', result: 'https://player.poseidonhd2.co/player.php?h=cb_voe' }],
+                english: [{ cyberlocker: 'doodstream', quality: 'HD', result: 'https://player.poseidonhd2.co/player.php?h=cb_dood' }]
+              }
+            }
+          }
+        }
+      };
+      return { ok: true, status: 200, text: async () => '<script id="__NEXT_DATA__" type="application/json">' + JSON.stringify(nextData) + '</script>' };
+    }
+    if (u.endsWith('h=cb_voe')) return { ok: true, status: 200, text: async () => "var url = 'https://voe.sx/e/cb1';" };
+    if (u.endsWith('h=cb_dood')) return { ok: true, status: 200, text: async () => "var url = 'https://doodstream.com/e/cb2';" };
+    if (u === 'https://vidara.to/api/stream') {
+      return { ok: true, status: 200, json: async () => ({ streaming_url: 'https://s7.vidara.example/hls/cb/master.m3u8' }) };
+    }
+    if (u === 'https://s7.vidara.example/hls/cb/master.m3u8') {
+      return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
+    }
+
+    // Rescate en loadRepelisLiveFeed para película Poseidon voe/dood-only
+    if (u === 'https://repelisplus.my/' || u === 'https://repelisplus.my/series/') {
+      return { ok: true, status: 200, text: async () => '<html></html>' };
+    }
+    if (u === 'https://repelisplus.my/peliculas/') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<a href="https://repelisplus.my/ver/un-mal-partido/"><img src="https://repelisplus.my/p.jpg"><h4>Un mal partido</h4></a>'
+      };
+    }
+    if (u === 'https://repelisplus.my/ver/un-mal-partido/') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<script>var jaljz={"type":1,"pos":{"0":{"id":"Latino","pos":{"0":{"key":"k_ump","name":"nupload"}}}}};</script>'
+      };
+    }
+    if (u === 'https://repelisplus.my/ver/cliff-booth-test/') {
+      return { ok: true, status: 404, text: async () => '' };
+    }
+    throw new Error('Unexpected fetch: ' + u);
+  };
+
+  try {
+    // Puente dinámico
+    const gwUrl = await resolveRepelisPlus({ type: 'movie', name: 'GW Custom', repelisSlug: 'gw-custom' }, { lang: 'latino', forceRepelis: true });
+    assert.ok(gwUrl.startsWith('https://sj5.ibra.lat/?s=SESZ_181_GW'));
+    assert.equal(sawCustomGwReferer, true, 'Debe enviar Referer del dominio puente dinámico a nupload.my');
+    assert.ok(registeredGateways.indexOf('watchcustom.top') >= 0, 'Debe registrar el dominio puente en Android');
+
+    // StreamWish -> EarnSharing HTTP 204
+    const esUrl = await resolveStreamWish('sw_es_181');
+    assert.equal(esUrl, 'https://s3.es-ok.example/play/master.txt');
+    assert.ok(registeredEsHosts.indexOf('earnsharing-embed.com') >= 0);
+    const esAttempts = attemptsFor([esUrl], { isTV: true });
+    assert.equal(esAttempts[0].engine, 'hls', 'master.txt de EarnSharing debe forzar motor hls en TV');
+
+    // Etapa 2 preserva vidara en inglés cuando refresco solo devuelve voe/dood
+    const cliff = {
+      key: 'poseidon:999181',
+      type: 'movie',
+      name: 'Cliff Booth Test',
+      slug: 'movies/999181/cliff-booth-test',
+      src: 'poseidon',
+      servers: {
+        latino: [{ type: 'voe', url: 'https://voe.sx/e/old', cyberlocker: 'voesx', quality: 'HD' }],
+        english: [{ type: 'vidara', code: 'cb_vid_ok', cyberlocker: 'vidara', quality: 'CAM' }]
+      }
+    };
+    const cliffUrls = await resolvePoseidonUrls(cliff, 'latino', { forceRepelis: true });
+    assert.equal(cliffUrls[0], 'https://s7.vidara.example/hls/cb/master.m3u8');
+    assert.equal(cliff._actualLang, 'english');
+    assert.equal(cliff.servers.english.some(s => s.code === 'cb_vid_ok'), true, 'No debe borrar vidara resoluble en Etapa 2');
+
+    // Rescate en loadRepelisLiveFeed + ordenación en buildPoseidonRows + inspectMediaStatus
+    const blockedRescued = {
+      key: 'poseidon:1785139',
+      type: 'movie',
+      name: 'Un mal partido',
+      src: 'poseidon',
+      servers: { latino: [{ type: 'voe', url: 'https://voe.sx/e/x', cyberlocker: 'voesx', quality: 'HD' }] }
+    };
+    const blockedPlain = {
+      key: 'poseidon:1585239',
+      type: 'movie',
+      name: 'Club Kid',
+      src: 'poseidon',
+      servers: { english: [{ type: 'voe', url: 'https://voe.sx/e/y', cyberlocker: 'voesx', quality: 'HD' }] }
+    };
+    const okMovie = {
+      key: 'poseidon:1767284',
+      type: 'movie',
+      name: 'Scorpion',
+      src: 'poseidon',
+      servers: { latino: [{ type: 'streamwish', code: 'sw1', cyberlocker: 'streamwish', quality: 'HD' }] }
+    };
+    const feed = await loadRepelisLiveFeed([blockedRescued, blockedPlain, okMovie], 5000, { forceRepelis: true });
+    assert.equal(feed.latestMovies.length, 0, 'No debe duplicar el título rescatado en latestMovies');
+    assert.equal(blockedRescued.repelisApproved, true);
+    assert.equal(blockedRescued.repelisSlug, 'un-mal-partido');
+    assert.equal(hasDirectPoseidonServer(blockedRescued), true);
+    assert.equal(hasDirectPoseidonServer(blockedPlain), false);
+    assert.equal(hasDirectCatalogServer(blockedPlain), false);
+    assert.equal(hasDirectCatalogServer(okMovie), true);
+
+    const statusRescued = inspectMediaStatus(blockedRescued);
+    assert.equal(statusRescued.tone, 'ok');
+    assert.match(statusRescued.headline, /RepelisPlus/i);
+
+    const rows = buildPoseidonRows([blockedPlain, blockedRescued, okMovie], 'all', '', null, {
+      latestMovies: [blockedPlain, blockedRescued, okMovie]
+    });
+    const latestRow = rows.find(r => r.id === 'ps:live_latest');
+    assert.equal(latestRow.items[latestRow.items.length - 1].key, 'poseidon:1585239', 'Club Kid (solo voe) debe quedar al final');
+  } finally {
+    globalThis.window = oldWindow;
     clearTrace();
     resetResolverHealth();
     globalThis.fetch = oldFetch;

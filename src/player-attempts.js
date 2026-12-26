@@ -23,10 +23,12 @@ export function attemptsFor(urls, opts) {
       url.indexOf('virelios') >= 0 ||
       url.indexOf('streamix') >= 0 ||
       url.indexOf('.woff') >= 0 ||
+      url.indexOf('.woff2') >= 0 ||
       url.indexOf('vidara') >= 0 ||
       url.indexOf('ibra.lat') >= 0 ||
       url.indexOf('nupload') >= 0 ||
       /[?&]s=[A-Za-z0-9_-]{32,}/.test(url) ||
+      /\/master\.txt(?:\?|$)/i.test(url) ||
       /\/hls2?\/[A-Za-z0-9_-]+\/master\.m3u8\?token=/i.test(url);
     if (forceHls || !tv) {
       primary.push({ url, engine: 'hls' });

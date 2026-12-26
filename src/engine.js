@@ -63,6 +63,16 @@ export function inspectMediaStatus(item, selectedLang) {
   const checked = !!(item._liveCheckedAt || item._langsProbed);
 
   if (stats.totalCount > 0 && stats.directCount === 0) {
+    if (item.repelisApproved || item.repelisOnly) {
+      return {
+        tone: 'ok',
+        headline: '✓ Disponible vía RepelisPlus',
+        reason: 'Verificado con servidor directo de respaldo en TV.',
+        directCount: stats.directCount,
+        totalCount: stats.totalCount,
+        blockedLockers: stats.blockedLockers
+      };
+    }
     const lockersTxt = stats.blockedLockers.length ? stats.blockedLockers.join(', ') : 'protegidos';
     return {
       tone: 'warn',

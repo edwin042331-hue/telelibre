@@ -6,12 +6,14 @@ const cache = {};
 const HOST_COOLDOWN_MS = 3 * 60 * 1000;
 const REPELIS_CACHE_TTL = 30 * 60 * 1000;
 const REPELIS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+const DEFAULT_REPELIS_GATEWAY = 'https://watchhh.top/bu/?key=';
 const hostFailUntil = {};
 const providerFailUntil = {};
 const providerLatencyMs = {};
 const repelisPageCache = {};
 const repelisStreamCache = {};
 const repelisSlugCache = {};
+let activeRepelisGateway = DEFAULT_REPELIS_GATEWAY;
 
 export function resetResolverHealth() {
   Object.keys(hostFailUntil).forEach(k => { delete hostFailUntil[k]; });
@@ -20,6 +22,7 @@ export function resetResolverHealth() {
   Object.keys(repelisPageCache).forEach(k => { delete repelisPageCache[k]; });
   Object.keys(repelisStreamCache).forEach(k => { delete repelisStreamCache[k]; });
   Object.keys(repelisSlugCache).forEach(k => { delete repelisSlugCache[k]; });
+  activeRepelisGateway = DEFAULT_REPELIS_GATEWAY;
 }
 
 function recordProviderLatency(name, ms) {
@@ -72,7 +75,7 @@ function providerOf(c) {
     : (typeof c === 'string' ? c.toLowerCase() : '');
   if (isVidHideHost(t) || t.indexOf('vidhide:') === 0) return 'vidhide';
   if (t.indexOf('vidara') >= 0) return 'vidara';
-  if (t.indexOf('streamwish') >= 0 || t.indexOf('cdnwish') >= 0 || t.indexOf('embedwish') >= 0 || t.indexOf('hlswish') >= 0) return 'streamwish';
+  if (t.indexOf('streamwish') >= 0 || t.indexOf('cdnwish') >= 0 || t.indexOf('embedwish') >= 0 || t.indexOf('asnwish') >= 0 || t.indexOf('earnsharing') >= 0 || t.indexOf('hlswish') >= 0) return 'streamwish';
   if (t.indexOf('repelisplus') >= 0 || t.indexOf('ibra.lat') >= 0 || t.indexOf('nupload') >= 0) return 'repelisplus';
   return '';
 }
@@ -251,13 +254,24 @@ function requestGetRedirect(url, headers, timeoutMs) {
   });
 }
 
-function requestGetText(url, timeoutMs, headers) {
+function requestGetWithMeta(url, timeoutMs, headers) {
   if (typeof XMLHttpRequest === 'undefined' && typeof fetch !== 'undefined') {
     const reqOpts = { signal: AbortSignal.timeout(timeoutMs || 8000) };
     if (headers) reqOpts.headers = headers;
     return fetch(url, reqOpts).then(r => {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.text();
+      const status = (r && typeof r.status === 'number') ? r.status : (r && r.ok ? 200 : 500);
+      if ((!r || !r.ok) && !(status >= 200 && status < 400)) {
+        throw new Error('HTTP ' + status);
+      }
+      const textP = (status === 204 || typeof r.text !== 'function') ? Promise.resolve('') : r.text();
+      return textP.then(txt => ({
+        text: txt || '',
+        finalUrl: (r && r.url) || url,
+        status: status,
+        getHeader: function (name) {
+          return (r && r.headers && typeof r.headers.get === 'function') ? r.headers.get(name) : null;
+        }
+      }));
     });
   }
   return new Promise((resolve, reject) => {
@@ -275,7 +289,14 @@ function requestGetText(url, timeoutMs, headers) {
       }
       xhr.onload = () => {
         if (xhr.status >= 200 && xhr.status < 400) {
-          resolve(xhr.responseText);
+          resolve({
+            text: xhr.responseText || '',
+            finalUrl: xhr.responseURL || url,
+            status: xhr.status,
+            getHeader: function (name) {
+              try { return xhr.getResponseHeader(name); } catch (e) { return null; }
+            }
+          });
         } else {
           reject(new Error('HTTP ' + xhr.status));
         }
@@ -287,6 +308,10 @@ function requestGetText(url, timeoutMs, headers) {
       reject(e);
     }
   });
+}
+
+function requestGetText(url, timeoutMs, headers) {
+  return requestGetWithMeta(url, timeoutMs, headers).then(res => res.text);
 }
 
 /** Desempaquetador Dean Edwards p,a,c,k,e,d */
@@ -368,6 +393,48 @@ function registerRepelisCdnHost(url) {
       window.TeleLibreNative.registerRepelisHost(h);
     }
   } catch (e) {}
+}
+
+function registerRepelisGatewayHost(url) {
+  const h = hostOf(url);
+  if (!h) return;
+  try {
+    if (typeof window !== 'undefined' && window.TeleLibreNative && typeof window.TeleLibreNative.registerRepelisGateway === 'function') {
+      window.TeleLibreNative.registerRepelisGateway(h);
+    }
+  } catch (e) {}
+}
+
+function registerEarnSharingHost(host) {
+  const h = String(host || '').trim().toLowerCase();
+  if (!h) return;
+  try {
+    if (typeof window !== 'undefined' && window.TeleLibreNative && typeof window.TeleLibreNative.registerEarnSharingHost === 'function') {
+      window.TeleLibreNative.registerEarnSharingHost(h);
+    }
+  } catch (e) {}
+}
+
+function isPrivateOrBadHost(host) {
+  const clean = String(host || '').trim().toLowerCase();
+  if (!clean || clean === 'localhost' || clean === '::1' || clean === '[::1]' || clean === '0.0.0.0') return true;
+  if (clean.indexOf('127.') === 0 || clean.indexOf('10.') === 0 || clean.indexOf('192.168.') === 0 || clean.indexOf('169.254.') === 0) return true;
+  if (/\.local$|\.internal$/.test(clean)) return true;
+  return /^172\.(1[6-9]|2\d|3[0-1])\./.test(clean);
+}
+
+/** Extrae dinámicamente la URL puente de RepelisPlus (`var ahtyg = { urg: '...' }`) sin usar JSON.parse. */
+export function extractRepelisGatewayUrl(html) {
+  if (!html || typeof html !== 'string') return '';
+  const blockMatch = html.match(/var\s+ahtyg\s*=\s*\{([\s\S]{0,800}?)\}/i);
+  if (!blockMatch) return '';
+  const urlMatch = blockMatch[1].match(/\b(?:urg|urp)\s*:\s*['"](https?:\/\/[a-z0-9.-]+\/[^'"]+)['"]/i);
+  if (!urlMatch || !urlMatch[1]) return '';
+  const candidate = urlMatch[1].trim();
+  if (!/(?:key=|\/bu\/|\/go\/)/i.test(candidate)) return '';
+  const h = hostOf(candidate);
+  if (!h || isPrivateOrBadHost(h)) return '';
+  return candidate;
 }
 
 function decodeBase64Text(b64) {
@@ -632,6 +699,12 @@ function fetchRepelisPage(slugOrItem, timeoutMs, wantType) {
       .then(html => {
         const jaljz = extractBalancedJsonObject(html, 'var jaljz');
         if (!jaljz || typeof jaljz !== 'object' || (!jaljz.pos && !jaljz['0'] && !jaljz['1'])) return null;
+        const detectedGateway = extractRepelisGatewayUrl(html);
+        if (detectedGateway) {
+          activeRepelisGateway = detectedGateway;
+          registerRepelisGatewayHost(detectedGateway);
+        }
+        const gatewayUrl = detectedGateway || activeRepelisGateway || DEFAULT_REPELIS_GATEWAY;
         const pageType = Number(jaljz.type) || 0;
         const meta = extractRepelisPageMeta(html, jaljz);
         const entry = {
@@ -640,6 +713,7 @@ function fetchRepelisPage(slugOrItem, timeoutMs, wantType) {
           title: meta.title,
           ogImg: meta.ogImg,
           overview: meta.overview,
+          gatewayUrl,
           jaljz,
           expiresAt: Date.now() + REPELIS_CACHE_TTL
         };
@@ -714,12 +788,21 @@ function extractRepelisBuckets(jaljz, season, episode) {
   return buckets;
 }
 
-function resolveRepelisKeyOnce(key, timeoutMs) {
-  const wfUrl = 'https://watchfun.top/bu/?key=' + encodeURIComponent(key);
+function resolveRepelisKeyOnce(key, timeoutMs, gatewayUrl) {
+  const gwBase = gatewayUrl || activeRepelisGateway || DEFAULT_REPELIS_GATEWAY;
+  registerRepelisGatewayHost(gwBase);
+  const gwOriginMatch = gwBase.match(/^(https?:\/\/[^/]+)/i);
+  const gwReferer = (gwOriginMatch ? gwOriginMatch[1] : 'https://watchhh.top') + '/';
+  const wfUrl = gwBase + encodeURIComponent(key);
   return requestGetText(wfUrl, timeoutMs || 5500, {
     'User-Agent': REPELIS_UA,
     'Referer': 'https://repelisplus.my/'
   }).then(wfHtml => {
+    if (wfHtml && (/router\.parklogic\.com/i.test(wfHtml) || /namesilo-expired/i.test(wfHtml))) {
+      const deadGw = new Error('RepelisPlus: dominio puente expirado o aparcado');
+      deadGw._repelisGatewayDead = true;
+      throw deadGw;
+    }
     const m = wfHtml && wfHtml.match(/src=["']([^"']*nupload\.my\/watch\/[^"']+)["']/i);
     if (!m) {
       if (wfHtml && /voe\.sx/i.test(wfHtml)) {
@@ -732,7 +815,7 @@ function resolveRepelisKeyOnce(key, timeoutMs) {
     const iframeUrl = m[1];
     return requestGetText(iframeUrl, timeoutMs || 5500, {
       'User-Agent': REPELIS_UA,
-      'Referer': 'https://watchfun.top/'
+      'Referer': gwReferer
     });
   }).then(nuHtml => {
     const dec = decodeNuploadPage(nuHtml);
@@ -758,11 +841,11 @@ function resolveRepelisKeyOnce(key, timeoutMs) {
   });
 }
 
-function resolveRepelisKeyWithRetry(key, timeoutMs) {
-  return resolveRepelisKeyOnce(key, timeoutMs).catch(err => {
-    if (err && (err._nuploadVoeFallback || err._repelisRateLimited)) throw err;
+function resolveRepelisKeyWithRetry(key, timeoutMs, gatewayUrl) {
+  return resolveRepelisKeyOnce(key, timeoutMs, gatewayUrl).catch(err => {
+    if (err && (err._nuploadVoeFallback || err._repelisRateLimited || err._repelisGatewayDead)) throw err;
     const retryTimeout = Math.max(timeoutMs || 6000, 7000);
-    return new Promise(resolve => setTimeout(resolve, 700)).then(() => resolveRepelisKeyOnce(key, retryTimeout));
+    return new Promise(resolve => setTimeout(resolve, 700)).then(() => resolveRepelisKeyOnce(key, retryTimeout, gatewayUrl));
   });
 }
 
@@ -852,7 +935,7 @@ export function resolveRepelisPlus(slugOrTarget, opts) {
       const keys = buckets[lang] || [];
       keys.forEach(srvKey => {
         attemptChain = attemptChain.catch(() =>
-          resolveRepelisKeyWithRetry(srvKey, timeoutMs).then(masterUrl => {
+          resolveRepelisKeyWithRetry(srvKey, timeoutMs, page.gatewayUrl).then(masterUrl => {
             repelisStreamCache[cacheKey] = {
               url: masterUrl,
               lang,
@@ -963,16 +1046,46 @@ function normNoParensTitle(raw) {
   return normTitle(String(raw || '').replace(/\s*\([^)]*\)\s*/g, ' '));
 }
 
-function buildExistingTitleSet(existingItems) {
-  const existingNorms = {};
+function buildExistingTitleMaps(existingItems) {
+  const playableNorms = {};
+  const rescueByNorm = {};
+  const addRescue = (norm, item) => {
+    if (!norm) return;
+    if (!Array.isArray(rescueByNorm[norm])) rescueByNorm[norm] = [];
+    if (rescueByNorm[norm].indexOf(item) < 0) rescueByNorm[norm].push(item);
+  };
+  const hasOnlyBlockedPoseidon = it => {
+    if (!it || typeof it !== 'object' || it.repelisOnly || it.repelisApproved) return false;
+    const map = it.servers;
+    if (!map || typeof map !== 'object') return false;
+    let total = 0;
+    const keys = Object.keys(map);
+    for (let i = 0; i < keys.length; i++) {
+      const arr = map[keys[i]];
+      if (!Array.isArray(arr) || !arr.length) continue;
+      for (let j = 0; j < arr.length; j++) {
+        total++;
+        if (isResolvableServer(arr[j])) return false;
+      }
+    }
+    return total > 0;
+  };
   (Array.isArray(existingItems) ? existingItems : []).forEach(it => {
     const raw = it && (it.seriesName || it.name);
     const full = normTitle(raw);
-    if (full) existingNorms[full] = true;
     const noParens = normNoParensTitle(raw);
-    if (noParens && noParens.length >= 5) existingNorms[noParens] = true;
+    if (hasOnlyBlockedPoseidon(it)) {
+      if (full) addRescue(full, it);
+      if (noParens && noParens.length >= 5) addRescue(noParens, it);
+    } else {
+      if (full) playableNorms[full] = true;
+      if (noParens && noParens.length >= 5) playableNorms[noParens] = true;
+    }
   });
-  return existingNorms;
+  Object.keys(rescueByNorm).forEach(k => {
+    if (playableNorms[k]) delete rescueByNorm[k];
+  });
+  return { playableNorms, rescueByNorm };
 }
 
 function extractRepelisSummary(jaljz) {
@@ -1054,14 +1167,17 @@ export function loadRepelisLiveFeed(existingItems, timeoutMs, opts) {
   if (!canUseRepelisPlus(opts)) {
     return Promise.resolve({ latestMovies: [], latestSeries: [] });
   }
-  const existingNorms = buildExistingTitleSet(existingItems);
+  const maps = buildExistingTitleMaps(existingItems);
+  const existingNorms = maps.playableNorms;
+  const rescueByNorm = maps.rescueByNorm;
   const hdrs = { 'User-Agent': REPELIS_UA };
   const t = timeoutMs || 5500;
   const seenSlugs = {};
 
   function filterFeed(rawCards, isSeries, limit) {
     const out = [];
-    for (let i = 0; i < rawCards.length && out.length < limit; i++) {
+    const rescues = [];
+    for (let i = 0; i < rawCards.length; i++) {
       const c = rawCards[i];
       const slugLower = String(c.slug || '').toLowerCase();
       if (!slugLower || slugLower === 'naruto' || seenSlugs[slugLower]) continue;
@@ -1069,13 +1185,23 @@ export function loadRepelisLiveFeed(existingItems, timeoutMs, opts) {
       const fullNorm = normTitle(c.title);
       const noParens = normNoParensTitle(c.title);
       if ((fullNorm && existingNorms[fullNorm]) || (noParens && noParens.length >= 5 && existingNorms[noParens])) continue;
+      const rescueTargets = (fullNorm && rescueByNorm[fullNorm]) || (noParens && noParens.length >= 5 && rescueByNorm[noParens]) || null;
+      if (rescueTargets && rescueTargets.length) {
+        seenSlugs[slugLower] = true;
+        const rescueCard = buildRepelisCard(c.slug, c.title, c.poster, c.poster, '');
+        if (isSeries) rescueCard.type = 'series';
+        rescueCard._rescueTargets = rescueTargets.slice();
+        rescues.push(rescueCard);
+        continue;
+      }
+      if (out.length >= limit) continue;
       seenSlugs[slugLower] = true;
       if (fullNorm) existingNorms[fullNorm] = true;
       const card = buildRepelisCard(c.slug, c.title, c.poster, c.poster, '');
       if (isSeries) card.type = 'series';
       out.push(card);
     }
-    return out;
+    return out.concat(rescues);
   }
 
   return Promise.all([
@@ -1092,7 +1218,21 @@ export function loadRepelisLiveFeed(existingItems, timeoutMs, opts) {
       const latestSeries = [];
       const seenKeys = {};
       verified.forEach(card => {
-        if (!card || !card.key || seenKeys[card.key]) return;
+        if (!card || !card.key) return;
+        if (Array.isArray(card._rescueTargets) && card._rescueTargets.length) {
+          if (card.repelisApproved) {
+            card._rescueTargets.forEach(target => {
+              if (!target || typeof target !== 'object') return;
+              target.repelisSlug = card.repelisSlug;
+              target.repelisApproved = true;
+              if (Array.isArray(card.languages) && card.languages.length) {
+                target._repelisLanguages = card.languages.slice();
+              }
+            });
+          }
+          return;
+        }
+        if (seenKeys[card.key]) return;
         seenKeys[card.key] = true;
         if (card.type === 'series') latestSeries.push(card);
         else latestMovies.push(card);
@@ -1432,7 +1572,311 @@ function selectBestPackedUrls(unpacked, mirrorOrigin) {
   });
 }
 
-/** Resuelve stream de StreamWish (HLS .m3u8 desempaquetado vía espejos activos, con failover hls4) */
+// AES-128-CBC puro (compatible ES5) para decodificar el reproductor EarnSharing de StreamWish.
+const ES_SBOX = [];
+const ES_INV_SBOX = [];
+(function () {
+  let i, p = 1, q = 1, xf;
+  for (i = 0; i < 256; i++) { ES_SBOX.push(0); ES_INV_SBOX.push(0); }
+  do {
+    p = p ^ ((p << 1) & 255) ^ (p & 128 ? 27 : 0);
+    q ^= (q << 1) & 255;
+    q ^= (q << 2) & 255;
+    q ^= (q << 4) & 255;
+    q &= 255;
+    if (q & 128) q ^= 9;
+    xf = q ^ (((q << 1) | (q >> 7)) & 255) ^ (((q << 2) | (q >> 6)) & 255) ^ (((q << 3) | (q >> 5)) & 255) ^ (((q << 4) | (q >> 4)) & 255);
+    ES_SBOX[p] = xf ^ 99;
+  } while (p !== 1);
+  ES_SBOX[0] = 99;
+  for (i = 0; i < 256; i++) ES_INV_SBOX[ES_SBOX[i]] = i;
+})();
+
+function aesXtime(b) {
+  return ((b << 1) ^ (b & 128 ? 27 : 0)) & 255;
+}
+
+function aesGmul(a, b) {
+  let r = 0;
+  let x = a & 255;
+  let y = b & 255;
+  while (y) {
+    if (y & 1) r ^= x;
+    x = aesXtime(x);
+    y >>= 1;
+  }
+  return r;
+}
+
+function aesExpandKey(key) {
+  const w = [];
+  let i, rcon = 1, t0, t1, t2, t3, tmp;
+  for (i = 0; i < 16; i++) w.push(key[i] & 255);
+  for (i = 16; i < 176; i += 4) {
+    t0 = w[i - 4]; t1 = w[i - 3]; t2 = w[i - 2]; t3 = w[i - 1];
+    if (i % 16 === 0) {
+      tmp = t0;
+      t0 = ES_SBOX[t1] ^ rcon;
+      t1 = ES_SBOX[t2];
+      t2 = ES_SBOX[t3];
+      t3 = ES_SBOX[tmp];
+      rcon = aesXtime(rcon);
+    }
+    w.push(w[i - 16] ^ t0, w[i - 15] ^ t1, w[i - 14] ^ t2, w[i - 13] ^ t3);
+  }
+  return w;
+}
+
+function aesAddRoundKey(s, w, round) {
+  const off = round * 16;
+  for (let i = 0; i < 16; i++) s[i] ^= w[off + i];
+}
+
+function aesEncryptBlock(block, w) {
+  const s = block.slice(0, 16);
+  let r, i, t, a0, a1, a2, a3;
+  aesAddRoundKey(s, w, 0);
+  for (r = 1; r <= 10; r++) {
+    for (i = 0; i < 16; i++) s[i] = ES_SBOX[s[i]];
+    t = s[1]; s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = t;
+    t = s[2]; s[2] = s[10]; s[10] = t;
+    t = s[6]; s[6] = s[14]; s[14] = t;
+    t = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = t;
+    if (r < 10) {
+      for (i = 0; i < 16; i += 4) {
+        a0 = s[i]; a1 = s[i + 1]; a2 = s[i + 2]; a3 = s[i + 3];
+        s[i] = aesXtime(a0) ^ (aesXtime(a1) ^ a1) ^ a2 ^ a3;
+        s[i + 1] = a0 ^ aesXtime(a1) ^ (aesXtime(a2) ^ a2) ^ a3;
+        s[i + 2] = a0 ^ a1 ^ aesXtime(a2) ^ (aesXtime(a3) ^ a3);
+        s[i + 3] = (aesXtime(a0) ^ a0) ^ a1 ^ a2 ^ aesXtime(a3);
+      }
+    }
+    aesAddRoundKey(s, w, r);
+  }
+  return s;
+}
+
+function aesDecryptBlock(block, w) {
+  const s = block.slice(0, 16);
+  let r, i, t, a0, a1, a2, a3;
+  aesAddRoundKey(s, w, 10);
+  for (r = 9; r >= 0; r--) {
+    t = s[13]; s[13] = s[9]; s[9] = s[5]; s[5] = s[1]; s[1] = t;
+    t = s[2]; s[2] = s[10]; s[10] = t;
+    t = s[6]; s[6] = s[14]; s[14] = t;
+    t = s[3]; s[3] = s[7]; s[7] = s[11]; s[11] = s[15]; s[15] = t;
+    for (i = 0; i < 16; i++) s[i] = ES_INV_SBOX[s[i]];
+    aesAddRoundKey(s, w, r);
+    if (r > 0) {
+      for (i = 0; i < 16; i += 4) {
+        a0 = s[i]; a1 = s[i + 1]; a2 = s[i + 2]; a3 = s[i + 3];
+        s[i] = aesGmul(a0, 14) ^ aesGmul(a1, 11) ^ aesGmul(a2, 13) ^ aesGmul(a3, 9);
+        s[i + 1] = aesGmul(a0, 9) ^ aesGmul(a1, 14) ^ aesGmul(a2, 11) ^ aesGmul(a3, 13);
+        s[i + 2] = aesGmul(a0, 13) ^ aesGmul(a1, 9) ^ aesGmul(a2, 14) ^ aesGmul(a3, 11);
+        s[i + 3] = aesGmul(a0, 11) ^ aesGmul(a1, 13) ^ aesGmul(a2, 9) ^ aesGmul(a3, 14);
+      }
+    }
+  }
+  return s;
+}
+
+function esUtf8ToBytes(str) {
+  let bin = String(str || '');
+  try { bin = unescape(encodeURIComponent(bin)); } catch (e) {}
+  const out = [];
+  for (let i = 0; i < bin.length; i++) out.push(bin.charCodeAt(i) & 255);
+  return out;
+}
+
+function esBytesToUtf8(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i] & 255);
+  try { return decodeURIComponent(escape(bin)); } catch (e) { return bin; }
+}
+
+function esHexToBytes(hex) {
+  const clean = String(hex || '').replace(/\s+/g, '');
+  if (!clean || clean.length % 2 !== 0) throw new Error('Hex inválido');
+  const out = [];
+  for (let i = 0; i < clean.length; i += 2) {
+    out.push(parseInt(clean.substr(i, 2), 16) & 255);
+  }
+  return out;
+}
+
+function esBytesToHex(bytes) {
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    const h = (bytes[i] & 255).toString(16);
+    hex += h.length < 2 ? ('0' + h) : h;
+  }
+  return hex;
+}
+
+function esPad32(str) {
+  let s = String(str || '');
+  if (s.length > 32) return s.slice(0, 32);
+  while (s.length < 32) s += '0';
+  return s;
+}
+
+function earnSharingKeyBytes() {
+  const cps = [0x1D54A, 0x1D53C, 0x1D56E, 0x1D681, 0x1D53C, 0x1D683, 0x1D4DA, 0x1D4D4, 0x1D4E8, 0x1D7D9, 0x1D7DA, 0x1D7DB];
+  let e = '';
+  for (let i = 0; i < cps.length; i++) e += cps[i].toString(16);
+  e += Math.floor(Date.now() / 86400000).toString(16);
+  return esHexToBytes(esPad32(e));
+}
+
+function earnSharingIvBytes(host) {
+  const cps = [0x1F510, 0x1F5DD, 0x1F511, 0x1F6AA, 0x1F6E1, 0x26A1];
+  let r = '';
+  for (let i = 0; i < cps.length; i++) r += cps[i].toString(16);
+  if (host) r += esBytesToHex(esUtf8ToBytes(host));
+  return esHexToBytes(esPad32(r));
+}
+
+/** Cifra el identificador de EarnSharing (AES-128-CBC hex) compatible ES5. */
+export function encryptEarnSharing(plainText, host) {
+  const key = aesExpandKey(earnSharingKeyBytes());
+  const iv = earnSharingIvBytes(host);
+  const src = esUtf8ToBytes(plainText);
+  const padLen = 16 - (src.length % 16);
+  const data = src.slice();
+  for (let i = 0; i < padLen; i++) data.push(padLen);
+  const out = [];
+  let prev = iv;
+  for (let off = 0; off < data.length; off += 16) {
+    const xored = [];
+    for (let j = 0; j < 16; j++) xored.push(data[off + j] ^ prev[j]);
+    prev = aesEncryptBlock(xored, key);
+    for (let j = 0; j < 16; j++) out.push(prev[j]);
+  }
+  return esBytesToHex(out);
+}
+
+/** Descifra la cabecera `x-tracking` de EarnSharing (AES-128-CBC hex) compatible ES5. */
+export function decryptEarnSharing(hexCipher, host) {
+  const cipher = esHexToBytes(hexCipher);
+  if (!cipher.length || cipher.length % 16 !== 0) throw new Error('Longitud cifrada inválida');
+  const key = aesExpandKey(earnSharingKeyBytes());
+  let prev = earnSharingIvBytes(host);
+  const out = [];
+  for (let off = 0; off < cipher.length; off += 16) {
+    const blk = cipher.slice(off, off + 16);
+    const dec = aesDecryptBlock(blk, key);
+    for (let j = 0; j < 16; j++) out.push(dec[j] ^ prev[j]);
+    prev = blk;
+  }
+  const pad = out[out.length - 1];
+  if (pad < 1 || pad > 16) throw new Error('Relleno PKCS7 inválido');
+  for (let i = out.length - pad; i < out.length; i++) {
+    if (out[i] !== pad) throw new Error('Relleno PKCS7 corrupto');
+  }
+  return esBytesToUtf8(out.slice(0, out.length - pad));
+}
+
+function detectEarnSharingRedirect(finalUrl, html) {
+  const m = String(finalUrl || '').match(/^https?:\/\/([^/:?#]+)(\/[^?#]*)?/i);
+  if (!m) return null;
+  const host = m[1].toLowerCase();
+  const pathname = m[2] || '/';
+  const sm = pathname.match(/^\/([A-Za-z0-9_-]{3,16})\/?$/);
+  if (!sm) return null;
+  const isEsHost = host.indexOf('earnsharing') >= 0;
+  const isEsSpa = !!(html && html.length < 3500 &&
+    html.indexOf('/assets/index-') >= 0 &&
+    html.indexOf('site.webmanifest') >= 0 &&
+    html.indexOf('eval(function(p,a,c,k,e,d)') < 0);
+  if (!isEsHost && !isEsSpa) return null;
+  return { host: host, slug: sm[1] };
+}
+
+function resolveEarnSharing(host, slug, timeoutMs) {
+  registerEarnSharingHost(host);
+  let enc = '';
+  try {
+    enc = encryptEarnSharing(slug, host);
+  } catch (e) {
+    return Promise.reject(Object.assign(new Error('StreamWish/EarnSharing: error cifrando solicitud'), { _deadStream: true }));
+  }
+  const apiUrl = 'https://' + host + '/api/stream/tracking?c=' + enc;
+  return requestGetWithMeta(apiUrl, timeoutMs || 5000, {
+    'Accept': 'application/json, text/plain, */*',
+    'Referer': 'https://' + host + '/' + slug
+  }).then(res => {
+    let tracking = res.getHeader('x-tracking') || '';
+    if (!tracking && res.text) {
+      try {
+        const parsedBody = JSON.parse(res.text);
+        if (parsedBody && parsedBody.tracking) tracking = parsedBody.tracking;
+      } catch (e) {}
+    }
+    if (!tracking) {
+      const err = new Error('StreamWish/EarnSharing: sin datos de stream');
+      err._deadStream = true;
+      throw err;
+    }
+    let st = null;
+    try {
+      const parsed = JSON.parse(decryptEarnSharing(tracking, host));
+      st = (parsed && parsed.stream) ? parsed.stream : parsed;
+    } catch (e) {
+      const err = new Error('StreamWish/EarnSharing: fallo al descifrar stream');
+      err._deadStream = true;
+      throw err;
+    }
+    const rawList = [st && st.hls, st && st.hls_alt, st && st.direct];
+    const cands = [];
+    for (let i = 0; i < rawList.length; i++) {
+      const u = rawList[i];
+      if (typeof u === 'string' && u.indexOf('http') === 0 && cands.indexOf(u) < 0) cands.push(u);
+    }
+    if (!cands.length) {
+      const err = new Error('StreamWish/EarnSharing: no se encontró enlace HLS');
+      err._deadStream = true;
+      throw err;
+    }
+    const primary = cands[0];
+    const secondary = cands.length > 1 ? cands[1] : '';
+    const secOkPromise = (!secondary || isHostCooled(secondary))
+      ? Promise.resolve(false)
+      : probeHlsMaster(secondary, 3200);
+    if (isHostCooled(primary)) {
+      return secondary ? secOkPromise.then(ok => (ok ? [secondary] : [])) : Promise.resolve([]);
+    }
+    return probeHlsMaster(primary, 3600).then(ok => {
+      if (ok) {
+        if (!secondary || isHostCooled(secondary)) {
+          delete altStreamMap[primary];
+          return [primary];
+        }
+        let capTimer = null;
+        return Promise.race([
+          secOkPromise.then(r => { if (capTimer) clearTimeout(capTimer); return r; }),
+          new Promise(resolve => { capTimer = setTimeout(() => resolve(false), 350); })
+        ]).then(secOk => {
+          if (secOk) {
+            altStreamMap[primary] = secondary;
+            return [primary, secondary];
+          }
+          delete altStreamMap[primary];
+          return [primary];
+        });
+      }
+      return secondary ? secOkPromise.then(secOk => (secOk ? [secondary] : [])) : [];
+    }).then(urls => {
+      if (!urls.length) {
+        const err = new Error('StreamWish/EarnSharing: CDN sin respuesta');
+        err._deadStream = true;
+        throw err;
+      }
+      return urls;
+    });
+  });
+}
+
+/** Resuelve stream de StreamWish (HLS .m3u8 desempaquetado o EarnSharing vía espejos activos, con failover hls4/hls_alt) */
 export function resolveStreamWish(codeOrParam, timeoutMs) {
   let code = codeOrParam;
   if (!code) return Promise.reject(new Error('StreamWish: código vacío'));
@@ -1458,7 +1902,7 @@ export function resolveStreamWish(codeOrParam, timeoutMs) {
   const orderedMirrors = orderMirrorsByHealth([
     'https://cdnwish.com/e/' + encodeURIComponent(code),
     'https://embedwish.com/e/' + encodeURIComponent(code),
-    'https://hlswish.com/e/' + encodeURIComponent(code)
+    'https://asnwish.com/e/' + encodeURIComponent(code)
   ]);
   let sawNetTimeout = false;
 
@@ -1467,17 +1911,32 @@ export function resolveStreamWish(codeOrParam, timeoutMs) {
       return Promise.reject(new Error('StreamWish: no se pudo resolver el stream'));
     }
     const mirrorUrl = orderedMirrors[index];
-    const originMatch = mirrorUrl.match(/^(https?:\/\/[^/]+)/);
-    const mirrorOrigin = originMatch ? originMatch[1] : '';
     const perTimeout = isHostCooled(mirrorUrl)
       ? Math.min(timeoutMs || 1800, 1800)
       : (index === 0 ? Math.min(timeoutMs || 4000, 4000) : Math.min(timeoutMs || 2800, 2800));
-    return requestGetText(mirrorUrl, perTimeout).then(html => {
+    return requestGetWithMeta(mirrorUrl, perTimeout).then(res => {
+      const html = res.text;
+      const effUrl = res.finalUrl || mirrorUrl;
+      const originMatch = effUrl.match(/^(https?:\/\/[^/]+)/i) || mirrorUrl.match(/^(https?:\/\/[^/]+)/i);
+      const mirrorOrigin = originMatch ? originMatch[1] : '';
       if (html) markHostOk(mirrorUrl);
       if (!html || html.indexOf('File is no longer available') >= 0 || html.indexOf('File was deleted') >= 0) {
         const gone = new Error('StreamWish: archivo no disponible o expirado');
         gone._fileGone = true;
         throw gone;
+      }
+      const es = detectEarnSharingRedirect(effUrl, html);
+      if (es) {
+        return resolveEarnSharing(es.host, es.slug, Math.min(timeoutMs || 5500, 5500)).then(urls => {
+          markProviderOk('streamwish');
+          cache['sw_' + code] = { streamUrl: urls[0], altUrl: urls[1] || '', expiresAt: now + 2 * 3600 * 1000 };
+          return urls[0];
+        }).catch(err => {
+          const dead = err instanceof Error ? err : new Error('StreamWish/EarnSharing: sin stream');
+          dead._deadStream = true;
+          dead._skipOtherMirrors = true;
+          throw dead;
+        });
       }
       const packedMatch = html.match(/eval\(function\(p,a,c,k,e,d\)[\s\S]+?\.split\('\|'\)\)\)/);
       if (!packedMatch) {
@@ -1504,7 +1963,7 @@ export function resolveStreamWish(codeOrParam, timeoutMs) {
         sawNetTimeout = true;
         markHostFailed(mirrorUrl);
       }
-      if (err && (err._fileGone || (err._deadStream && !err._hadProxyFallback))) throw err;
+      if (err && (err._fileGone || err._skipOtherMirrors || (err._deadStream && !err._hadProxyFallback))) throw err;
       if (index + 1 < orderedMirrors.length) return tryMirror(index + 1);
       if (sawNetTimeout) markProviderFailed('streamwish');
       throw err;
@@ -1529,8 +1988,7 @@ export function resolveVidHide(codeOrUrl, timeoutMs) {
 
   const mirrors = [
     'https://vidhidepre.com/v/' + code,
-    'https://callistanise.com/v/' + code,
-    'https://filelions.to/v/' + code
+    'https://callistanise.com/v/' + code
   ];
   if (typeof codeOrUrl === 'string' && codeOrUrl.indexOf('http') === 0 && codeOrUrl.indexOf('vidhidepro.com') < 0) {
     if (mirrors.indexOf(codeOrUrl) < 0) mirrors.push(codeOrUrl);
@@ -2169,6 +2627,48 @@ function sortServerCandidates(list) {
   });
 }
 
+function mergeFreshServersPreservingResolvable(existingMap, freshMap) {
+  const merged = {};
+  if (existingMap && typeof existingMap === 'object') {
+    Object.keys(existingMap).forEach(k => {
+      const list = existingMap[k];
+      if (!Array.isArray(list) || !list.length) return;
+      const nk = normalizePoseidonLang(k) || k;
+      if (!Array.isArray(merged[nk])) merged[nk] = [];
+      list.forEach(s => {
+        const dk = descriptorKey(s);
+        const dup = dk && merged[nk].some(x => descriptorKey(x) === dk);
+        if (!dup) merged[nk].push(s);
+      });
+    });
+  }
+  let sawHdUpgrade = false;
+  if (freshMap && typeof freshMap === 'object') {
+    Object.keys(freshMap).forEach(k => {
+      const rawFresh = freshMap[k];
+      if (!Array.isArray(rawFresh) || !rawFresh.length) return;
+      const nk = normalizePoseidonLang(k) || k;
+      const freshList = rawFresh.slice();
+      const prevList = Array.isArray(merged[nk]) ? merged[nk] : [];
+      const freshHasHd = freshList.some(s => isResolvableServer(s) && isHdQualityTag(s && s.quality));
+      if (freshHasHd) sawHdUpgrade = true;
+      const seen = {};
+      freshList.forEach(s => { const dk = descriptorKey(s); if (dk) seen[dk] = true; });
+      prevList.forEach(s => {
+        if (!isResolvableServer(s)) return;
+        if (freshHasHd && isCamCandidate(s)) return;
+        const dk = descriptorKey(s);
+        if (dk && !seen[dk]) {
+          seen[dk] = true;
+          freshList.push(s);
+        }
+      });
+      merged[nk] = freshList;
+    });
+  }
+  return { merged: merged, sawHdUpgrade: sawHdUpgrade };
+}
+
 function collectLangBucket(sMap, normLang) {
   const keys = normLang === 'castellano' ? ['castellano', 'spanish']
     : (normLang === 'english' ? ['english', 'subtitulado'] : [normLang]);
@@ -2463,29 +2963,13 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
           if (fresh && typeof fresh === 'object') {
             const freshKeys = Object.keys(fresh).filter(k => Array.isArray(fresh[k]) && fresh[k].length > 0);
             if (freshKeys.length) {
-              const merged = Object.assign({}, movieOrServers.servers || {});
-              let sawHdUpgrade = false;
-              freshKeys.forEach(k => {
-                const freshList = fresh[k].slice();
-                const prevList = Array.isArray(merged[k]) ? merged[k] : [];
-                const freshHasHd = freshList.some(s => isResolvableServer(s) && isHdQualityTag(s && s.quality));
-                if (freshHasHd) sawHdUpgrade = true;
-                const seen = {};
-                freshList.forEach(s => { const dk = descriptorKey(s); if (dk) seen[dk] = true; });
-                prevList.forEach(s => {
-                  if (!isResolvableServer(s)) return;
-                  if (freshHasHd && isCamCandidate(s)) return;
-                  const dk = descriptorKey(s);
-                  if (dk && !seen[dk]) { seen[dk] = true; freshList.push(s); }
-                });
-                merged[k] = freshList;
-              });
-              if (sawHdUpgrade) {
-                movieOrServers.servers = merged;
-                syncItemMetaFromServers(movieOrServers, merged);
+              const mergeRes = mergeFreshServersPreservingResolvable(movieOrServers.servers, fresh);
+              if (mergeRes.sawHdUpgrade) {
+                movieOrServers.servers = mergeRes.merged;
+                syncItemMetaFromServers(movieOrServers, mergeRes.merged);
                 movieOrServers._upgradedToHd = true;
                 movieOrServers._persistUpgrade = true;
-                activeMap = merged;
+                activeMap = mergeRes.merged;
               }
             }
           }
@@ -2505,9 +2989,10 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
           if (!slug) throw new Error('Sin slug para reintento');
           return fetchLiveServers(slug, 6500).then(fresh => {
             if (fresh && Object.keys(fresh).length > 0) {
-              movieOrServers.servers = fresh;
-              syncItemMetaFromServers(movieOrServers, fresh);
-              activeMap = fresh;
+              const mergeRes = mergeFreshServersPreservingResolvable(activeMap, fresh);
+              movieOrServers.servers = mergeRes.merged;
+              syncItemMetaFromServers(movieOrServers, mergeRes.merged);
+              activeMap = mergeRes.merged;
               return resolveBucket(activeMap, order[0], 6500, true);
             }
             throw new Error('Servidores frescos vacíos');
@@ -2686,8 +3171,9 @@ export function refreshPoseidonUrls(item, preferredLang, opts) {
     }).then(fresh => {
       const hasServers = fresh && Object.keys(fresh).some(lang => Array.isArray(fresh[lang]) && fresh[lang].length);
       if (!hasServers) throw new Error('Sin servidores nuevos');
+      const mergedMap = mergeFreshServersPreservingResolvable(item.servers, fresh).merged;
       clearServerMapCache(item.servers);
-      clearServerMapCache(fresh);
+      clearServerMapCache(mergedMap);
       const box = {
         type: item.type,
         slug: item.slug,
@@ -2696,22 +3182,22 @@ export function refreshPoseidonUrls(item, preferredLang, opts) {
         seriesName: item.seriesName,
         season: item.season,
         number: item.number,
-        servers: fresh
+        servers: mergedMap
       };
       const syncItemFromBox = () => {
-        item.servers = fresh;
+        item.servers = mergedMap;
         if (box._actualLang) item._actualLang = box._actualLang;
         item._actualQuality = box._actualQuality || '';
         item._sourceProvider = box._sourceProvider || '';
         if (box._repelisSlug) item._repelisSlug = box._repelisSlug;
-        syncItemMetaFromServers(item, fresh);
+        syncItemMetaFromServers(item, mergedMap);
       };
       return resolvePoseidonUrls(box, preferredLang, opts).then(urls => {
         const sameBrokenProxy = !!(prevHostWasCooled && isProxyStreamUrl(prevFailedUrl) && isProxyStreamUrl(urls[0]) && providerOf(urls[0]) && providerOf(urls[0]) === providerOf(prevFailedUrl));
         if (canTryRepelis && urls[0] && (isHostCooled(urls[0]) || (prevHostWasCooled && hostOf(urls[0]) === hostOf(prevFailedUrl)) || sameBrokenProxy)) {
           return tryRepelisStrictFirst(preferredLang || 'latino').then(repUrls => {
-            item.servers = fresh;
-            syncItemMetaFromServers(item, fresh);
+            item.servers = mergedMap;
+            syncItemMetaFromServers(item, mergedMap);
             return repUrls;
           }).catch(() => {
             syncItemFromBox();
