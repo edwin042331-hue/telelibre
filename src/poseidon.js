@@ -1659,6 +1659,7 @@ export const INITIAL_POSEIDON_MOVIES = [
 
 let cachedMovies = null;
 let cachedCatalogHash = null;
+let cachedCatalogAt = 0;
 
 // Comparar actualizaciones sin conservar otra copia del JSON de más de 1 MB en la TV.
 function catalogHash(text) {
@@ -1682,6 +1683,7 @@ export function loadPoseidonCatalog(force) {
       if (Array.isArray(parsed) && parsed.length) {
         cachedMovies = parsed.map(formatPoseidonMovie);
         cachedCatalogHash = catalogHash(JSON.stringify(parsed));
+        cachedCatalogAt = Date.now();
         return cachedMovies;
       }
     } catch (e) {}
@@ -1732,6 +1734,17 @@ export function getPoseidonMoviesSync() {
   return cachedMovies;
 }
 
+export function getPoseidonCatalogStatus() {
+  const list = getPoseidonMoviesSync();
+  let movies = 0;
+  let series = 0;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] && list[i].type === 'series') series++;
+    else movies++;
+  }
+  return { total: list.length, movies, series, updatedAt: cachedCatalogAt };
+}
+
 // Actualización silenciosa en segundo plano desde GitHub Pages
 export function refreshPoseidonRemote(onUpdate) {
   const REMOTE_URL = 'https://edwin042331-hue.github.io/telelibre/poseidon.json';
@@ -1743,6 +1756,7 @@ export function refreshPoseidonRemote(onUpdate) {
         if (nextHash === cachedCatalogHash) return null;
         cachedMovies = parsed.map(formatPoseidonMovie);
         cachedCatalogHash = nextHash;
+        cachedCatalogAt = Date.now();
         if (liveFeedCache) {
           const freshByKey = {};
           cachedMovies.forEach(m => { if (m && m.key) freshByKey[m.key] = m; });

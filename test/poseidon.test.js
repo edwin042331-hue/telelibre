@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, hasDirectPoseidonServer, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, refreshPoseidonSeriesSeasons, parsePoseidonHomeMovies, syncPoseidonCatalogItem, autoUpgradeCamFromLiveFeed, matchesSearchQuery } from '../src/poseidon.js';
-import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, resolveRepelisPlus, resolveSingleDescriptor, searchRepelisLive, inspectRepelisTitle, loadRepelisLiveFeed, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers, deriveQualityForLang, hasPendingCamUpgrade, isCamQualityTag, isHdQualityTag, resetResolverHealth, reportStreamStall, extractBalancedJsonObject, decodeNuploadPage, normalizeRepelisSlug, extractRepelisGatewayUrl, encryptEarnSharing, decryptEarnSharing } from '../src/resolvers.js';
+import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, hasDirectPoseidonServer, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, refreshPoseidonSeriesSeasons, parsePoseidonHomeMovies, syncPoseidonCatalogItem, autoUpgradeCamFromLiveFeed, matchesSearchQuery, getPoseidonCatalogStatus } from '../src/poseidon.js';
+import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, resolveRepelisPlus, resolveSingleDescriptor, searchRepelisLive, inspectRepelisTitle, loadRepelisLiveFeed, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers, deriveQualityForLang, hasPendingCamUpgrade, isCamQualityTag, isHdQualityTag, resetResolverHealth, reportStreamStall, isHostCooled, extractBalancedJsonObject, decodeNuploadPage, normalizeRepelisSlug, extractRepelisGatewayUrl, encryptEarnSharing, decryptEarnSharing } from '../src/resolvers.js';
 import { inspectMediaStatus, healPoseidonItem } from '../src/engine.js';
 import { itemTags } from '../src/ui/format.js';
 import { attemptsFor, PROVIDER_ATTEMPT_ORDER } from '../src/player-attempts.js';
@@ -3075,6 +3075,70 @@ test('v1.18.1: puente dinámico RepelisPlus (var ahtyg), EarnSharing StreamWish 
   } finally {
     globalThis.window = oldWindow;
     clearTrace();
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('Resolvers: afinidad de proveedor ganador respeta calidad HD sobre CAM y expone estado de catálogo', async () => {
+  const oldFetch = globalThis.fetch;
+  const vidaraMaster = 'https://s10-s501740.s1q2105.com/hls/aff-va/master.m3u8';
+  const vidhideMaster = 'https://cdn.acek-cdn.com/hls2/aff-vh/master.m3u8';
+  const packedVh = "eval(function(p,a,c,k,e,d){return p;}('\"0\":\"1\";',3,2,'hls2|" + vidhideMaster + "'.split('|')))";
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('vidara.to/api/stream')) {
+      return { ok: true, status: 200, json: async () => ({ streaming_url: vidaraMaster }) };
+    }
+    if (u.includes('vidhidepre.com/v/affvh111') || u.includes('vidhidepre.com/v/affvhcam')) {
+      return { ok: true, status: 200, text: async () => packedVh };
+    }
+    if (u === vidaraMaster || u === vidhideMaster) {
+      return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\nindex.m3u8' };
+    }
+    throw new Error('Unexpected URL: ' + u);
+  };
+  try {
+    resetResolverHealth();
+    const bothHd = {
+      key: 'poseidon:ep:aff1',
+      name: 'Serie Afinidad E2',
+      type: 'episode',
+      servers: {
+        latino: [
+          { type: 'vidara', code: 'affva111', quality: 'HD' },
+          { type: 'vidhide', code: 'affvh111', quality: 'HD' }
+        ]
+      }
+    };
+    const urlsPref = await resolvePoseidonUrls(bothHd, 'latino', { hedgeMs: 0, preferredProvider: 'vidhide' });
+    assert.equal(urlsPref[0], vidhideMaster);
+    assert.equal(bothHd._winnerProvider, 'vidhide');
+
+    const camPref = {
+      key: 'poseidon:ep:aff2',
+      name: 'Serie Afinidad CAM',
+      type: 'episode',
+      servers: {
+        latino: [
+          { type: 'vidara', code: 'affva222', quality: 'HD' },
+          { type: 'vidhide', code: 'affvhcam', quality: 'CAM' }
+        ]
+      }
+    };
+    const urlsHd = await resolvePoseidonUrls(camPref, 'latino', { hedgeMs: 0, preferredProvider: 'vidhide' });
+    assert.equal(urlsHd[0], vidaraMaster);
+    assert.equal(camPref._winnerProvider, 'vidara');
+
+    const cat = getPoseidonCatalogStatus();
+    assert.equal(cat.total, cat.movies + cat.series);
+    assert.ok(cat.total > 0);
+    assert.equal(typeof cat.updatedAt, 'number');
+
+    assert.equal(isHostCooled(vidaraMaster), false);
+    reportStreamStall(vidaraMaster);
+    assert.equal(isHostCooled(vidaraMaster), true);
+  } finally {
     resetResolverHealth();
     globalThis.fetch = oldFetch;
   }

@@ -47,7 +47,7 @@ function isNetworkTimeoutError(err) {
   return /tiempo de espera|timeout|aborted|sin conexi[oó]n|fetch failed|network/i.test(msg);
 }
 
-function isHostCooled(url) {
+export function isHostCooled(url) {
   const h = hostOf(url);
   if (!h) return false;
   const until = hostFailUntil[h] || 0;
@@ -2606,7 +2606,10 @@ function isCamCandidate(c) {
   return !!(typeof c === 'object' && isCamQualityTag(c && c.quality));
 }
 
-function sortServerCandidates(list) {
+function sortServerCandidates(list, preferredProvider) {
+  const prefProv = (preferredProvider === 'vidara' || preferredProvider === 'vidhide' || preferredProvider === 'streamwish') && !isProviderCooled(preferredProvider)
+    ? preferredProvider
+    : '';
   return list.slice().sort((a, b) => {
     const resDiff = (isResolvableServer(a) ? 0 : 1) - (isResolvableServer(b) ? 0 : 1);
     if (resDiff) return resDiff;
@@ -2622,6 +2625,11 @@ function sortServerCandidates(list) {
       const slowA = (providerLatencyMs[providerOf(a)] || 0) >= 2500 ? 1 : 0;
       const slowB = (providerLatencyMs[providerOf(b)] || 0) >= 2500 ? 1 : 0;
       if (slowA !== slowB) return slowA - slowB;
+      if (prefProv) {
+        const prefA = providerOf(a) === prefProv ? 0 : 1;
+        const prefB = providerOf(b) === prefProv ? 0 : 1;
+        if (prefA !== prefB) return prefA - prefB;
+      }
     }
     return scoreA - scoreB;
   });
@@ -2669,7 +2677,7 @@ function mergeFreshServersPreservingResolvable(existingMap, freshMap) {
   return { merged: merged, sawHdUpgrade: sawHdUpgrade };
 }
 
-function collectLangBucket(sMap, normLang) {
+function collectLangBucket(sMap, normLang, preferredProvider) {
   const keys = normLang === 'castellano' ? ['castellano', 'spanish']
     : (normLang === 'english' ? ['english', 'subtitulado'] : [normLang]);
   let combined = [];
@@ -2677,7 +2685,7 @@ function collectLangBucket(sMap, normLang) {
     const arr = sMap[keys[i]];
     if (Array.isArray(arr) && arr.length > 0) combined = combined.concat(arr);
   }
-  return sortServerCandidates(combined);
+  return sortServerCandidates(combined, preferredProvider);
 }
 
 function strictLangOrder(pref) {
@@ -2715,12 +2723,14 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
   return getServersPromise.then(serversMap => {
     if (typeof movieOrServers === 'object') {
       movieOrServers._actualLang = '';
+      movieOrServers._winnerProvider = '';
     }
     const strictLangOnly = !!(opts && opts.strictLangOnly);
     const order = strictLangOrder(preferredLang || 'latino');
     const triedKeys = {};
     const failNotes = [];
-    const quietWarm = !!(opts && opts.skipRepelis);
+    const quietWarm = !!(opts && (opts.quietWarm || opts.skipRepelis));
+    const preferredProvider = (opts && opts.preferredProvider) || (typeof movieOrServers === 'object' && movieOrServers._preferredProvider) || '';
     const traceLabel = traceItemLabel(movieOrServers);
     let repelisErrNote = '';
     let activeMap = serversMap;
@@ -2739,7 +2749,7 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
       if (!sMap || typeof sMap !== 'object' || Object.keys(sMap).length === 0) {
         return Promise.reject(new Error('Sin mapa de servidores'));
       }
-      const candidates = collectLangBucket(sMap, normLang).filter(c => {
+      const candidates = collectLangBucket(sMap, normLang, preferredProvider).filter(c => {
         if (!isResolvableServer(c)) return false;
         const dk = descriptorKey(c);
         return !dk || !triedKeys[dk];
@@ -2863,6 +2873,7 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
           movieOrServers._lastError = '';
           const resolvedWinnerLang = (winner && typeof winner === 'object' && winner._actualLang) ? winner._actualLang : '';
           movieOrServers._actualLang = resolvedWinnerLang || normLang;
+          movieOrServers._winnerProvider = providerOf(winner) || '';
           if (providerOf(winner) === 'repelisplus') {
             movieOrServers._sourceProvider = 'repelisplus';
             movieOrServers._actualQuality = '';
@@ -3009,7 +3020,10 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
           strictLangOnly: true,
           timeoutMs: 7500,
           forceRepelis: opts && opts.forceRepelis
-        }).then(url => [url]).catch(err => {
+        }).then(url => {
+          if (typeof movieOrServers === 'object') movieOrServers._winnerProvider = 'repelisplus';
+          return [url];
+        }).catch(err => {
           if (err && err.message && !repelisErrNote) repelisErrNote = err.message;
           throw err;
         });
@@ -3058,7 +3072,10 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
           strictLangOnly: false,
           timeoutMs: 7500,
           forceRepelis: opts && opts.forceRepelis
-        }).then(url => [url]).catch(err => {
+        }).then(url => {
+          if (typeof movieOrServers === 'object') movieOrServers._winnerProvider = 'repelisplus';
+          return [url];
+        }).catch(err => {
           if (err && err.message) repelisErrNote = err.message;
           throw err;
         });

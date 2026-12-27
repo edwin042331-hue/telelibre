@@ -22,7 +22,7 @@ import { activeVod, loadVod, buildMovieRows, buildAnimeMovieRows, resolveMovie }
 import { loadPoseidonCatalog, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, loadPoseidonLiveUpdates, resetLiveUpdatesCache, getPoseidonMoviesSync, refreshPoseidonRemote, hasPoseidonSource, autoUpgradeCamFromLiveFeed, hasDirectPoseidonServer } from './poseidon.js';
 import { inspectMediaStatus, healPoseidonItem } from './engine.js';
 import { loadTmdbBrowsePage, resetTmdbManifestCache } from './tmdb.js';
-import { resolvePoseidon, resolvePoseidonUrls, deriveQualityForLang, normalizePoseidonLang } from './resolvers.js';
+import { resolvePoseidon, resolvePoseidonUrls, deriveQualityForLang, normalizePoseidonLang, isHostCooled } from './resolvers.js';
 import { applyFilters, buildRows, buildEnglishRows, buildWorldRows, sortChannels, indexByKey, resolveSaved, mergeChannels, searchChannels, normalizeText } from './catalog.js';
 import { orderForTime, recommendations, rankByHealth, withoutDead, greeting, resolveTheme, surprise, reloadTaste, buildShowcaseItems, parseVoiceCommand } from './smart.js';
 import { createProfilesScreen, createNewProfileScreen } from './ui/profiles-screen.js';
@@ -30,7 +30,7 @@ import { createAccountScreen } from './ui/account-screen.js';
 import * as sync from './sync.js';
 import { loadVerified, checkUpdate, downloadAndStageOta, clearOtaUpdate } from './remote.js';
 import { dueReminders } from './reminders.js';
-import { installErrorCapture } from './diag.js';
+import { installErrorCapture, recordTrace } from './diag.js';
 
 // Lo primero: capturar errores para verlos en Ajustes → Diagnóstico.
 installErrorCapture();
@@ -537,10 +537,15 @@ app.switchPlayerAudio = function (curItem, nextLangName, curTime, opts) {
 
     const nextEp = (curItem.type === 'episode' && Array.isArray(epList) && epIdx >= 0) ? epList[epIdx + 1] : null;
     const nextCb = nextEp
-      ? () => { nextEp._explicitLang = true; app.playEpisode(nextEp, epList, epIdx + 1, 0, nextLangName); }
+      ? () => {
+          nextEp._explicitLang = true;
+          app.playEpisode(nextEp, epList, epIdx + 1, 0, nextLangName, {
+            preferredProvider: curItem._sourceProvider || curItem._winnerProvider || ''
+          });
+        }
       : (opts && opts.next);
     const preloadCb = nextEp
-      ? () => { resolvePoseidonUrls(nextEp, nextLangName, { skipRepelis: true }).catch(() => {}); }
+      ? () => { preloadNextEpisode(curItem, nextEp, nextLangName); }
       : (opts && opts.preloadNext);
 
     player.playMovie(curItem, {
@@ -625,18 +630,71 @@ function plutoRenew(media) {
   return () => episodeUrl(media, true).then(url => [url]);
 }
 
+const PRELOAD_TTL_MS = 10 * 60 * 1000;
+
+function normPreloadLang(lang) {
+  return normalizePoseidonLang(lang || 'latino') || 'latino';
+}
+
+function preloadNextEpisode(curEp, nextEp, langPref) {
+  if (!nextEp || (nextEp.src !== 'poseidon' && !(curEp && curEp.src === 'poseidon') && !nextEp.servers)) return;
+  const wantLang = normPreloadLang(langPref);
+  const prev = nextEp._preloaded;
+  if (prev && prev.lang === wantLang && Date.now() - prev.at < PRELOAD_TTL_MS &&
+    Array.isArray(prev.urls) && prev.urls.length > 0 && !isHostCooled(prev.urls[0])) {
+    return;
+  }
+  const allowRepelis = !!(nextEp.repelisOnly || (curEp && curEp._sourceProvider === 'repelisplus'));
+  const prefProv = (curEp && (curEp._sourceProvider || curEp._winnerProvider)) || '';
+  resolvePoseidonUrls(nextEp, wantLang, {
+    quietWarm: true,
+    skipRepelis: !allowRepelis,
+    preferredProvider: prefProv
+  }).then(urls => {
+    if (!Array.isArray(urls) || !urls.length) return;
+    nextEp._preloaded = {
+      urls: urls.slice(),
+      lang: wantLang,
+      actualLang: nextEp._actualLang || wantLang,
+      actualQuality: nextEp._actualQuality || '',
+      sourceProvider: nextEp._sourceProvider || '',
+      winnerProvider: nextEp._winnerProvider || '',
+      repelisSlug: nextEp._repelisSlug || '',
+      at: Date.now()
+    };
+  }).catch(() => {});
+}
+
+function consumePreloadedEpisode(ep, preferredLang) {
+  if (!ep || !ep._preloaded) return null;
+  const p = ep._preloaded;
+  delete ep._preloaded;
+  const wantLang = normPreloadLang(preferredLang);
+  if (!p || p.lang !== wantLang || !p.at || Date.now() - p.at >= PRELOAD_TTL_MS) return null;
+  if (!Array.isArray(p.urls) || !p.urls.length || isHostCooled(p.urls[0])) return null;
+  ep._actualLang = p.actualLang || wantLang;
+  ep._actualQuality = p.actualQuality || '';
+  ep._sourceProvider = p.sourceProvider || '';
+  ep._winnerProvider = p.winnerProvider || '';
+  if (p.repelisSlug) ep._repelisSlug = p.repelisSlug;
+  ep._lastError = '';
+  return p.urls.slice();
+}
+
 // Episodio de Pluto o Poseidon: al terminar sigue el próximo de la lista.
 app.syncPlayerEpisodes = function (seriesObj, flatList, prefLang) {
   if (!player.isOpen() || !seriesObj || !Array.isArray(flatList) || !flatList.length) return;
   const langChoice = prefLang || 'latino';
   player.updateSeriesEpisodes(flatList, seriesObj.key, {
-    onNext: (nextEp, listArr, nextIdx, activePref) => {
+    onNext: (nextEp, listArr, nextIdx, activePref, curEp) => {
       const useLang = activePref || langChoice;
-      app.playEpisode(nextEp, listArr, nextIdx, 0, useLang);
+      app.playEpisode(nextEp, listArr, nextIdx, 0, useLang, {
+        preferredProvider: (curEp && (curEp._sourceProvider || curEp._winnerProvider)) || ''
+      });
     },
-    onPreload: (nextEp, activePref) => {
+    onPreload: (nextEp, activePref, curEp) => {
       if (nextEp.src === 'poseidon' || seriesObj.src === 'poseidon') {
-        resolvePoseidonUrls(nextEp, activePref || langChoice, { skipRepelis: true }).catch(() => {});
+        preloadNextEpisode(curEp || seriesObj, nextEp, activePref || langChoice);
       }
     },
     onFinish: (watchedEp, nextEp) => { advanceSeriesProgress(watchedEp, nextEp || null); publishWatchNext(); }
@@ -658,24 +716,34 @@ app.playEpisode = function (ep, list, index, startAt, preferredLang, opts) {
     publishWatchNext();
   };
   if (ep.src === 'poseidon' || ep.servers || (ep.url && (ep.url.indexOf('vidara:') === 0 || ep.url.indexOf('vidhide:') === 0 || ep.url.indexOf('streamwish:') === 0 || ep.url.indexOf('dood:') === 0)) || (ep.stream && (ep.stream.indexOf('vidara:') === 0 || ep.stream.indexOf('vidhide:') === 0 || ep.stream.indexOf('streamwish:') === 0 || ep.stream.indexOf('dood:') === 0))) {
-    app.toast('Preparando episodio…');
-    resolvePoseidonUrls(ep, preferredLang).then(urls => {
+    const launchPoseidonEpisode = urls => {
       if (myReq !== playReqToken) return;
       if (preferredLang) ep._preferredLang = preferredLang;
       else if (!ep._preferredLang) ep._preferredLang = 'latino';
       notifyAudioFallback(ep, ep._preferredLang);
       const nextLangPref = preferredLang || ep._preferredLang || 'latino';
       const nextExplicit = !!ep._explicitLang;
+      const winProv = ep._sourceProvider || ep._winnerProvider || '';
       player.playMovie(ep, { urls: urls, subtitles: [], duration: ep.runtime || 2700 }, startAt || 0, {
-        next: next ? () => { if (nextExplicit) next._explicitLang = true; app.playEpisode(next, list, index + 1, 0, nextLangPref); } : null,
+        next: next ? () => { if (nextExplicit) next._explicitLang = true; app.playEpisode(next, list, index + 1, 0, nextLangPref, { preferredProvider: winProv }); } : null,
         nextLabel: next ? ('T' + next.season + ':E' + next.number + '  ·  ' + next.title) : '',
-        preloadNext: next ? () => { resolvePoseidonUrls(next, nextLangPref, { skipRepelis: true }).catch(() => {}); } : null,
+        preloadNext: next ? () => { preloadNextEpisode(ep, next, nextLangPref); } : null,
         markFinished,
         openSeries: openSeriesCb,
         epList: list,
         epIndex: index
       });
-    }, () => {
+    };
+    const preloadedUrls = consumePreloadedEpisode(ep, preferredLang);
+    if (preloadedUrls) {
+      recordTrace('⚡ Siguiente episodio precargado (arranque inmediato)', (ep.seriesName || ep.name || '') + ' T' + ep.season + ':E' + ep.number);
+      launchPoseidonEpisode(preloadedUrls);
+      return;
+    }
+    app.toast('Preparando episodio…');
+    resolvePoseidonUrls(ep, preferredLang, {
+      preferredProvider: (opts && opts.preferredProvider) || ''
+    }).then(launchPoseidonEpisode, () => {
       if (myReq !== playReqToken) return;
       app.toast(ep._lastError || 'El servidor de video no respondió. Intenta de nuevo.', 5500);
       if (opts && opts.onResolveFail) { opts.onResolveFail(); return; }

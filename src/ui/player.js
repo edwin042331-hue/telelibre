@@ -1918,11 +1918,11 @@ export function createPlayer(app) {
         nextFn = () => {
           const ap = item && item._explicitLang ? item._preferredLang : '';
           if (ap) nextEp._explicitLang = true;
-          callbacks.onNext(nextEp, listArr, curIdx + 1, ap);
+          callbacks.onNext(nextEp, listArr, curIdx + 1, ap, item);
         };
         nextLabel = 'T' + nextEp.season + ':E' + nextEp.number + '  ·  ' + nextEp.title;
         nextPreloadFn = callbacks.onPreload
-          ? () => callbacks.onPreload(nextEp, item && item._explicitLang ? item._preferredLang : '')
+          ? () => callbacks.onPreload(nextEp, item && item._explicitLang ? item._preferredLang : '', item)
           : null;
       }
       if (epOpen()) {

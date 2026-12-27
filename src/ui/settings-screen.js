@@ -10,6 +10,7 @@ import { platform, platformLabel } from '../platform.js';
 import { load, storageUsage, profiles, activeProfile, removeProfile, PROFILES_FROZEN } from '../store.js';
 import { recentErrors, clearErrors, recentTrace, clearTrace } from '../diag.js';
 import { canUseRepelisPlus } from '../resolvers.js';
+import { getPoseidonCatalogStatus } from '../poseidon.js';
 import { available as hasAccounts, username, statusText } from '../sync.js';
 import { formatClock } from './format.js';
 
@@ -213,6 +214,10 @@ export function createSettingsScreen(app) {
     errs.slice(0, 8).forEach(e => {
       list.appendChild(item(formatClock(new Date(e.at)) + (e.n > 1 ? ' ×' + e.n : ''), e.m.slice(0, 90) + (e.w ? ' · ' + e.w : ''), () => {}, 'diag-row'));
     });
+    const cat = getPoseidonCatalogStatus();
+    list.appendChild(item('Catálogo de Cartelera', cat.total + ' títulos (' + cat.movies + ' películas · ' + cat.series + ' series)' + (cat.updatedAt ? ' · ' + formatClock(new Date(cat.updatedAt)) : ''), () => {}));
+    const net = load('net', null);
+    list.appendChild(item('Velocidad medida en esta TV', net && net.bw > 0 ? ((net.bw / 1000000).toFixed(1) + ' Mbps · ' + formatClock(new Date(net.at))) : 'Sin medición aún (reproduce un video)', () => {}));
     list.appendChild(item('Respaldo RepelisPlus', canUseRepelisPlus() ? 'Activo (proxy nativo)' : 'Inactivo (requiere app TV)', () => {}));
     const traces = recentTrace();
     const fmtTraceTime = ms => {
