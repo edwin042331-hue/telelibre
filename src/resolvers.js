@@ -2422,7 +2422,7 @@ export function fetchLiveServers(slug, timeoutMs) {
       const servers = {};
       const langKeys = ['latino', 'spanish', 'english', 'subtitulado'];
       const extractPromises = [];
-      const priority = { vidhide: 0, vidara: 1, streamwish: 2, voesx: 3, doodstream: 4 };
+      const priority = { vidara: 0, vidhide: 1, streamwish: 2, voesx: 3, doodstream: 4 };
 
       for (let i = 0; i < langKeys.length; i++) {
         const lk = langKeys[i];
@@ -2593,8 +2593,8 @@ function serverSortScore(c) {
   const t = typeof c === 'object'
     ? ((c.type || '') + ' ' + (c.cyberlocker || '') + ' ' + (c.url || '')).toLowerCase()
     : (typeof c === 'string' ? c.toLowerCase() : '');
-  if (isVidHideHost(t)) return 0;
-  if (t.indexOf('vidara') >= 0) return 1;
+  if (t.indexOf('vidara') >= 0) return 0;
+  if (isVidHideHost(t)) return 1;
   if (t.indexOf('streamwish') >= 0) return 2;
   if (t.indexOf('voe') >= 0) return 3;
   if (t.indexOf('dood') >= 0) return 4;

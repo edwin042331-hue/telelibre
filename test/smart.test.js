@@ -229,8 +229,8 @@ test('streaming adaptativo: buildHlsConfig ajusta buffers y bitrate según TV li
   const androidHd = buildHlsConfig({ mode: 'movie', qualityMode: 'hd', isLiteTV: false });
   const saver = buildHlsConfig({ mode: 'live', qualityMode: 'saver', isLiteTV: true });
 
-  assert.equal(liteAuto.maxBufferLength, 20);
-  assert.equal(liteAuto.maxBufferSize, 16 * 1000 * 1000);
+  assert.equal(liteAuto.maxBufferLength, 24);
+  assert.equal(liteAuto.maxBufferSize, 20 * 1000 * 1000);
   // El techo de calidad lo maneja la app (createQualityGovernor): hls.js, por su cuenta, vacía lo descargado al toparlo.
   assert.equal(liteAuto.capLevelOnFPSDrop, false);
   assert.equal(liteAuto.capLevelToPlayerSize, false);
@@ -244,15 +244,15 @@ test('streaming adaptativo: buildHlsConfig ajusta buffers y bitrate según TV li
   assert.equal(liteAuto.fragLoadingTimeOut, undefined);
   assert.equal(liteAuto.abrMaxWithRealBitrate, true);
   assert.equal(liteAuto.maxStarvationDelay, 4);
-  assert.equal(liteAuto.nudgeMaxRetry, 5);
+  assert.equal(liteAuto.nudgeMaxRetry, 8);
 
-  assert.equal(androidHd.maxBufferLength, 45);
+  assert.equal(androidHd.maxBufferLength, 75);
   assert.equal(androidHd.abrEwmaDefaultEstimate, 2500000);
   assert.equal(androidHd.capLevelToPlayerSize, false);
 
   assert.equal(saver.startLevel, 0);
   assert.equal(saver.abrEwmaDefaultEstimate, 350000);
-  assert.equal(saver.maxBufferLength, 16);
+  assert.equal(saver.maxBufferLength, 20);
   assert.equal(saver.liveSyncDurationCount, 3);
 
   // Retomar baja directo el trozo donde quedó; en vivo no aplica.

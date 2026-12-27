@@ -148,6 +148,9 @@ export function createPlayer(app) {
   let checkingNet = false;
   let resumeTries = 0;
   let cutTimer = null;
+  let loadingTimer = null;
+  let emptyWaitAt = 0;
+  let lastAppendHoleAt = 0;
   // Última posición buena: desde ahí se retoma si hay que cambiar de servidor o recargar.
   let resumeTarget = 0;
   let renewFn = null;
@@ -233,6 +236,45 @@ export function createPlayer(app) {
     cutTimer = null;
   }
 
+  function cancelLoadingTimer() {
+    clearTimeout(loadingTimer);
+    loadingTimer = null;
+  }
+
+  function showLoadingSoon(ms) {
+    if (el.classList.contains('loading') || loadingTimer) return;
+    const my = token;
+    loadingTimer = setTimeout(() => {
+      loadingTimer = null;
+      if (my !== token || !open || video.paused || el.classList.contains('error')) return;
+      el.classList.add('loading');
+    }, ms || 400);
+  }
+
+  function hlsTargetDuration() {
+    if (!hls || !Array.isArray(hls.levels) || !hls.levels.length) return 0;
+    const lv = hls.currentLevel >= 0 ? hls.currentLevel : (hls.loadLevel >= 0 ? hls.loadLevel : 0);
+    const d = hls.levels[lv] && hls.levels[lv].details;
+    const td = d && d.targetduration;
+    return isFinite(td) && td > 0 ? td : 0;
+  }
+
+  function recordShortEmptyStall(now) {
+    if (!emptyWaitAt) return;
+    const dur = now - emptyWaitAt;
+    emptyWaitAt = 0;
+    if (dur < 500 || hold || !attemptPlayed) return;
+    const cuts = cutCounter.add(now);
+    if (hls && governor.onCut(hls.currentLevel, now)) {
+      applyCap();
+      if (now - lastNetToastAt > 120000) {
+        lastNetToastAt = now;
+        app.toast('Ajustando calidad para evitar cortes', 3200);
+      }
+    }
+    maybeAutoSwitchSlowServer(cuts, now);
+  }
+
   // Un número que cambia mientras sigan llegando datos: bytes del trozo en curso, búfer que crece, avisos del navegador.
   function dataSignal() {
     let n = flowCount;
@@ -268,6 +310,8 @@ export function createPlayer(app) {
   function seekTo(t, opts) {
     const keepStuck = !!(opts && opts.keepStuck);
     cancelPendingCut();
+    cancelLoadingTimer();
+    emptyWaitAt = 0;
     hold = null;
     videoFreezeWatch.pause();
     expectSeek(6000);
@@ -491,6 +535,8 @@ export function createPlayer(app) {
   function clearTimers() {
     lastTickAt = 0;
     cancelPendingCut();
+    cancelLoadingTimer();
+    emptyWaitAt = 0;
     clearTimeout(netTimer);
     netTimer = null;
     clearTimeout(zapTimer);
@@ -726,6 +772,8 @@ export function createPlayer(app) {
     seekLevelCap = -1;
     errorLevelCap = -1;
     lastLevelDropAt = 0;
+    emptyWaitAt = 0;
+    lastAppendHoleAt = 0;
     videoFreezeWatch.reset();
     stale = false;
     if (mode === 'movie') resumeTarget = startAt;
@@ -785,7 +833,14 @@ export function createPlayer(app) {
             return;
           }
         }
-        if (!data.fatal) return;
+        if (!data.fatal) {
+          if (data.details === Hls.ErrorDetails.BUFFER_SEEK_OVER_HOLE) {
+            jumpGuard.allow(Date.now(), 4000);
+          } else if (data.details === Hls.ErrorDetails.BUFFER_APPEND_NO_PROGRESS || data.details === 'bufferAppendNoProgress') {
+            lastAppendHoleAt = Date.now();
+          }
+          return;
+        }
         if (mode === 'movie' && data.frag &&
           (data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR || data.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT || data.details === Hls.ErrorDetails.FRAG_PARSING_ERROR) &&
           ((code === 404 && attemptPlayed) || !code || data.details === Hls.ErrorDetails.FRAG_PARSING_ERROR) &&
@@ -946,6 +1001,8 @@ export function createPlayer(app) {
 
   function showPaused() {
     pausedAt = Date.now();
+    cancelLoadingTimer();
+    emptyWaitAt = 0;
     videoFreezeWatch.pause();
     persist();
     if (app.onPlayerPaused) app.onPlayerPaused();
@@ -957,8 +1014,28 @@ export function createPlayer(app) {
     showOsd(true);
   }
 
+  function maybeAutoSwitchSlowServer(cuts, now) {
+    if (mode !== 'movie' || !item || item.src !== 'poseidon') return;
+    const canLowerQuality = !!(hls && Array.isArray(hls.levels) && hls.levels.length >= 2 && hls.currentLevel > 0);
+    const curUrl = attempts[attempt] && attempts[attempt].url;
+    const hasPreResolvedAlt = attempts.some((x, i) => i > attempt && x.url !== curUrl);
+    if (!canLowerQuality && now - lastAutoSwitchAt > 90000 && !checkingNet && ((cuts >= 2 && hasPreResolvedAlt) || (cuts >= 3 && recoveryCount < 2))) {
+      const my = token;
+      isOnline(3000).then(ok => {
+        if (!ok || my !== token || !open || recovering || el.classList.contains('error')) return;
+        lastAutoSwitchAt = Date.now();
+        recordTrace(cuts + ' cortes seguidos → cambiando a servidor más rápido', playItemLabel());
+        app.toast('Servidor lento: cambiando a uno más rápido…', 3200);
+        switchServer(false);
+      });
+    }
+  }
+
   // Un corte de verdad (se acabó lo descargado). Se acumula video antes de seguir: mejor una espera que diez tirones.
   function onCut(now) {
+    emptyWaitAt = 0;
+    cancelLoadingTimer();
+    el.classList.add('loading');
     videoFreezeWatch.pause();
     const cuts = cutCounter.add(now);
     if (hls && governor.onCut(hls.currentLevel, now)) {
@@ -968,26 +1045,17 @@ export function createPlayer(app) {
         app.toast('Ajustando calidad para evitar cortes', 3200);
       }
     }
-    if (mode === 'movie' && item && item.src === 'poseidon' && cuts >= 3) {
-      const canLowerQuality = !!(hls && Array.isArray(hls.levels) && hls.levels.length >= 2 && hls.currentLevel > 0);
-      const curUrl = attempts[attempt] && attempts[attempt].url;
-      const hasAlternative = attempts.some((x, i) => i > attempt && x.url !== curUrl) || recoveryCount < 2;
-      if (!canLowerQuality && hasAlternative && now - lastAutoSwitchAt > 90000 && !checkingNet) {
-        const my = token;
-        isOnline(3000).then(ok => {
-          if (!ok || my !== token || !open || recovering || el.classList.contains('error')) return;
-          lastAutoSwitchAt = Date.now();
-          recordTrace('3 cortes seguidos → cambiando a servidor más rápido', playItemLabel());
-          app.toast('Servidor lento: cambiando a uno más rápido…', 3200);
-          switchServer(false);
-        });
-      }
-    }
+    maybeAutoSwitchSlowServer(cuts, now);
     if (!hls || holeAhead()) return;
     hold = {
       at: now,
       cuts,
-      goal: rebufferGoal(cuts, { live: mode === 'live', maxBuffer: hls.config.maxBufferLength, remaining: mode === 'movie' ? duration() - (video.currentTime || 0) : 0 })
+      goal: rebufferGoal(cuts, {
+        live: mode === 'live',
+        maxBuffer: hls.config.maxBufferLength,
+        remaining: mode === 'movie' ? duration() - (video.currentTime || 0) : 0,
+        segDuration: hlsTargetDuration()
+      })
     };
     try { video.pause(); } catch (e) { /* sin video */ }
     paintLoad(0);
@@ -995,6 +1063,8 @@ export function createPlayer(app) {
 
   function releaseHold() {
     cancelPendingCut();
+    cancelLoadingTimer();
+    emptyWaitAt = 0;
     hold = null;
     stallWatch.end();
     setLoadInfo('');
@@ -1145,8 +1215,11 @@ export function createPlayer(app) {
     // Si al caer en el nuevo punto (o tras saltar un segmento 404 por delante) queda un hueco delante, cruzar directo al trozo sano.
     if (skippedHoleEnd > 0 && t >= skippedHoleEnd - 0.5) skippedHoleEnd = -1;
     const hasSkippedHole = skippedHoleEnd > t + 0.5;
-    const holeWaitMs = hasSkippedHole ? 900 : 2200;
-    const maxGap = hasSkippedHole ? Math.min(35, Math.max(2.0, skippedHoleEnd - t + 4)) : 2.0;
+    const recentAppendHole = lastAppendHoleAt > 0 && now - lastAppendHoleAt < 60000;
+    const holeWaitMs = hasSkippedHole ? 900 : (recentAppendHole ? 800 : 950);
+    const maxGap = hasSkippedHole
+      ? Math.min(35, Math.max(2.0, skippedHoleEnd - t + 4))
+      : ((recentAppendHole || still > 1400) ? 4.5 : 2.0);
     if (running && hls && ahead < 0.2 && still > holeWaitMs && now - lastSeekAt > 1200 && stuckStep === 0) {
       const jumpTo = findBufferGapTarget(bufferedRanges(), t, maxGap);
       if (jumpTo != null && jumpTo > t + 0.02) {
@@ -1223,6 +1296,8 @@ export function createPlayer(app) {
     if (hls && startAt > 0 && Math.abs((video.currentTime || 0) - startAt) <= 15) startAt = 0;
     if (!watchedSince) watchedSince = Date.now();
     cancelPendingCut();
+    cancelLoadingTimer();
+    recordShortEmptyStall(Date.now());
     hold = null;
     stallWatch.end();
     setLoadInfo('');
@@ -1250,14 +1325,22 @@ export function createPlayer(app) {
   });
   video.addEventListener('waiting', () => {
     if (!open || el.classList.contains('error')) return;
-    el.classList.add('loading');
-    if (!attemptPlayed || hold || recovering || video.paused || video.seeking || seekTarget != null) return;
+    if (!attemptPlayed || hold || video.seeking || seekTarget != null) {
+      el.classList.add('loading');
+      return;
+    }
+    if (recovering || video.paused) return;
+    showLoadingSoon(400);
     const now = Date.now();
-    stallWatch.begin(now, dataSignal());
+    const ahead = bufferedAhead();
     const seekGrace = fragsLoaded < 4 ? 10000 : 6000;
-    // Justo después de adelantar o retomar siempre carga un momento: eso no es un corte. Y con video ya descargado, tampoco.
-    if (now - lastSeekAt < seekGrace || bufferedAhead() > 1) return;
-    // Pequeños tropiezos entre segmentos (< 1.2 s) se resuelven solos sin pausar ni reiniciar búfer.
+    // Con búfer suficiente por delante es un micro-tropiezo del decodificador, no un corte real.
+    if (ahead > 1) return;
+    stallWatch.begin(now, dataSignal());
+    // Justo después de adelantar o retomar siempre carga un momento: eso no es un corte.
+    if (now - lastSeekAt < seekGrace) return;
+    if (ahead < 0.8 && !emptyWaitAt) emptyWaitAt = now;
+    // Pequeños tropiezos entre segmentos (< 0.9 s) se resuelven solos sin pausar ni reiniciar búfer.
     if (!cutTimer) {
       const my = token;
       cutTimer = setTimeout(() => {
@@ -1268,7 +1351,7 @@ export function createPlayer(app) {
         if (tNow - lastSeekAt < cutGrace || bufferedAhead() > 1) return;
         onCut(tNow);
         stallWatch.begin(tNow, dataSignal());
-      }, 1200);
+      }, 900);
     }
   });
   video.addEventListener('pause', () => {
@@ -1325,7 +1408,14 @@ export function createPlayer(app) {
       }
     }
     if (attemptPlayed && !startAt && !video.seeking && t > 0) {
-      if (Math.abs(t - lastMoveT) > 0.15) cancelPendingCut();
+      if (Math.abs(t - lastMoveT) > 0.15) {
+        cancelPendingCut();
+        if (!hold && !video.paused) {
+          cancelLoadingTimer();
+          el.classList.remove('loading');
+          recordShortEmptyStall(now);
+        }
+      }
       resumeTarget = t;
     }
     if (el.classList.contains('osd-on') || el.classList.contains('paused')) {

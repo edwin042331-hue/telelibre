@@ -6,7 +6,12 @@
 export function rebufferGoal(recentCuts, opts) {
   const live = !!(opts && opts.live);
   if (live) return recentCuts > 1 ? 4 : 2;
-  const wanted = recentCuts <= 1 ? 4 : (recentCuts === 2 ? 10 : 18);
+  const seg = opts && opts.segDuration > 0 ? Math.min(15, Math.max(2, opts.segDuration)) : 0;
+  const wanted = recentCuts <= 1
+    ? 8
+    : (recentCuts === 2
+      ? Math.max(16, seg ? Math.round(seg * 1.6) : 16)
+      : Math.max(26, seg ? Math.round(seg * 2.5) : 26));
   // Nunca pedir más de lo que cabe en el búfer ni de lo que queda de película.
   const room = opts && opts.maxBuffer > 0 ? opts.maxBuffer * 0.7 : wanted;
   const left = opts && opts.remaining > 0 ? Math.max(0.5, opts.remaining - 0.5) : wanted;

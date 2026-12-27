@@ -86,18 +86,19 @@ export function buildHlsConfig(opts) {
     maxStarvationDelay: 4,
     maxLoadingDelay: 4,
     maxBufferHole: 0.5,
-    nudgeMaxRetry: 5,
+    nudgeMaxRetry: 8,
     nudgeOffset: 0.1,
-    frontBufferFlushThreshold: isLive ? 60 : 30,
+    highBufferWatchdogPeriod: 1,
+    frontBufferFlushThreshold: isLive ? 60 : Infinity,
     // La app no usa estos metadatos: no gastar CPU ni memoria de la TV en ellos.
     enableID3MetadataCues: false,
     enableEmsgMetadataCues: false,
     enableDateRangeMetadataCues: false,
     enableInterstitialPlayback: false,
-    backBufferLength: q === 'saver' ? 8 : (lite ? 10 : 12),
-    maxBufferLength: q === 'saver' ? 16 : (q === 'hd' ? (lite ? 24 : 45) : (lite ? 20 : 40)),
-    maxMaxBufferLength: q === 'saver' ? 28 : (q === 'hd' ? (lite ? 45 : 90) : (lite ? 40 : 80)),
-    maxBufferSize: (q === 'saver' ? 14 : (q === 'hd' ? (lite ? 20 : 36) : (lite ? 16 : 30))) * 1000 * 1000
+    backBufferLength: q === 'saver' ? 8 : (lite ? 10 : 20),
+    maxBufferLength: q === 'saver' ? 20 : (q === 'hd' ? (lite ? 24 : 75) : (lite ? 24 : 60)),
+    maxMaxBufferLength: q === 'saver' ? 40 : (q === 'hd' ? (lite ? 48 : 150) : (lite ? 48 : 120)),
+    maxBufferSize: (q === 'saver' ? 18 : (q === 'hd' ? (lite ? 22 : 70) : (lite ? 20 : 60))) * 1000 * 1000
   };
   if (isLive) {
     cfg.liveSyncDurationCount = 3;

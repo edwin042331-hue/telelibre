@@ -418,7 +418,7 @@ async function fetchMovieDetailAndServers(slug, existingGenres = []) {
     if (!tm) return null;
     const vids = tm.videos || {};
     const servers = {};
-    const priority = { vidhide: 0, vidara: 1, streamwish: 2, voesx: 3, doodstream: 4 };
+    const priority = { vidara: 0, vidhide: 1, streamwish: 2, voesx: 3, doodstream: 4 };
 
     for (const lk of ['latino', 'spanish', 'english', 'subtitulado']) {
       const list = (vids[lk] || []).slice().sort((a, b) =>

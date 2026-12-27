@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const { createQualityGovernor, capLevelForScreen } = await import('../src/player-attempts.js');
+const { createQualityGovernor, capLevelForScreen, buildHlsConfig } = await import('../src/player-attempts.js');
 const { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch, skipTargetForFrag, findBufferGapTarget, createVideoFreezeWatch } = await import('../src/playback-guard.js');
 
 const LEVELS = [
@@ -69,16 +69,38 @@ test('calidad: pantalla, ahorro de datos y "máxima calidad"', () => {
 });
 
 test('corte: cada uno seguido pide más colchón, sin pasarse de lo que cabe o queda', () => {
-  assert.equal(rebufferGoal(1, {}), 4);
-  assert.equal(rebufferGoal(2, {}), 10);
-  assert.equal(rebufferGoal(5, {}), 18);
+  assert.equal(rebufferGoal(1, {}), 8);
+  assert.equal(rebufferGoal(2, {}), 16);
+  assert.equal(rebufferGoal(5, {}), 26);
+  assert.equal(rebufferGoal(2, { segDuration: 10 }), 16);
+  assert.equal(rebufferGoal(3, { segDuration: 10 }), 26);
+  assert.equal(rebufferGoal(2, { segDuration: 12 }), 19);
   assert.equal(rebufferGoal(5, { maxBuffer: 20 }), 14);
   assert.equal(rebufferGoal(5, { remaining: 3 }), 2.5);
   assert.equal(rebufferGoal(1, { live: true }), 2);
+  assert.equal(rebufferGoal(2, { live: true }), 4);
   const c = createCutCounter();
   assert.equal(c.add(0), 1);
   assert.equal(c.add(1000), 2);
   assert.equal(c.add(400000), 1);
+});
+
+test('config HLS: colchón amplio VOD en Android TV, conservador en TV antigua y acotado en vivo', () => {
+  const tvVod = buildHlsConfig({ mode: 'movie', qualityMode: 'auto', isLiteTV: false });
+  assert.equal(tvVod.maxBufferLength, 60);
+  assert.equal(tvVod.maxMaxBufferLength, 120);
+  assert.equal(tvVod.maxBufferSize, 60000000);
+  assert.equal(tvVod.frontBufferFlushThreshold, Infinity);
+  assert.equal(tvVod.highBufferWatchdogPeriod, 1);
+  assert.equal(tvVod.nudgeMaxRetry, 8);
+
+  const liteVod = buildHlsConfig({ mode: 'movie', qualityMode: 'auto', isLiteTV: true });
+  assert.equal(liteVod.maxBufferLength, 24);
+  assert.equal(liteVod.maxBufferSize, 20000000);
+  assert.equal(liteVod.backBufferLength, 10);
+
+  const liveCfg = buildHlsConfig({ mode: 'live', qualityMode: 'auto', isLiteTV: false });
+  assert.equal(liveCfg.frontBufferFlushThreshold, 60);
 });
 
 test('parado: mientras lleguen datos se espera; si no llega nada, se reintenta y luego se da por muerto', () => {

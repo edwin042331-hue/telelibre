@@ -39,6 +39,7 @@ import android.webkit.WebViewClient;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -103,6 +104,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        System.setProperty("http.keepAlive", "true");
+        System.setProperty("http.maxConnections", "10");
 
         web = new WebView(this);
         web.setBackgroundColor(Color.parseColor("#0B0B10"));
@@ -1163,6 +1166,7 @@ public class MainActivity extends Activity {
                 conn.setRequestProperty("Accept", "*/*");
                 conn.setRequestProperty("Accept-Language", "es-419,es;q=0.9,en;q=0.8");
                 conn.setRequestProperty("Accept-Encoding", "identity");
+                conn.setRequestProperty("Connection", "keep-alive");
                 if (hopReferer != null) conn.setRequestProperty("Referer", hopReferer);
                 if (hopOrigin != null) conn.setRequestProperty("Origin", hopOrigin);
                 if (rangeHeader != null) conn.setRequestProperty("Range", rangeHeader);
@@ -1245,15 +1249,34 @@ public class MainActivity extends Activity {
                 if (ceLower.contains("gzip")) body = new GZIPInputStream(body);
                 else if (ceLower.contains("deflate")) body = new InflaterInputStream(body);
             }
+            body = new BufferedInputStream(body, 65536);
             final HttpURLConnection finalConn = conn;
             conn = null;
             InputStream guardedBody = new FilterInputStream(body) {
+                private boolean eof = false;
+
+                @Override
+                public int read() throws IOException {
+                    int r = super.read();
+                    if (r == -1) eof = true;
+                    return r;
+                }
+
+                @Override
+                public int read(byte[] b, int off, int len) throws IOException {
+                    int r = super.read(b, off, len);
+                    if (r == -1) eof = true;
+                    return r;
+                }
+
                 @Override
                 public void close() throws IOException {
                     try {
                         super.close();
                     } finally {
-                        try { finalConn.disconnect(); } catch (Exception ignored) {}
+                        if (!eof) {
+                            try { finalConn.disconnect(); } catch (Exception ignored) {}
+                        }
                     }
                 }
             };

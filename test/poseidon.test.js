@@ -377,6 +377,7 @@ test('Resolvers: espejos VidHide (filelions/dhtpre) tienen prioridad 0 y recuper
       };
     }
     if (u.endsWith('h=va1')) return { ok: true, text: async () => 'var url = "https://vidara.to/e/abcVA";' };
+    if (u.includes('vidara.to/api/stream')) return { ok: false, status: 404, json: async () => ({}) };
     if (u.endsWith('h=vh1')) return { ok: true, text: async () => 'var url = "https://filelions.to/v/fz9d2ysr8bma";' };
     if (u.includes('/v/fz9d2ysr8bma')) return { ok: true, text: async () => packed };
     if (u === freshUrl) return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
@@ -393,7 +394,45 @@ test('Resolvers: espejos VidHide (filelions/dhtpre) tienen prioridad 0 y recuper
     const urls = await resolvePoseidonUrls(movie, 'latino');
     assert.deepEqual(urls, [freshUrl]);
     assert.equal(movie.slug, 'movies/999001/pelicula-sin-slug');
-    assert.equal(movie.servers.latino[0].code, 'fz9d2ysr8bma');
+    assert.equal(movie.servers.latino.some(s => s.code === 'fz9d2ysr8bma'), true);
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('Resolvers: cuando Vidara y VidHide responden en HD, prioriza Vidara y deja VidHide de respaldo', async () => {
+  const oldFetch = globalThis.fetch;
+  const vidaraMaster = 'https://s10-s501740.s1q2105.com/hls/prio-ok/master.m3u8';
+  const vidhideMaster = 'https://cdn.acek-cdn.com/hls2/prio-vh/master.m3u8';
+  const packedVh = "eval(function(p,a,c,k,e,d){return p;}('\"0\":\"1\";',3,2,'hls2|" + vidhideMaster + "'.split('|')))";
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('vidara.to/api/stream')) {
+      return { ok: true, status: 200, json: async () => ({ streaming_url: vidaraMaster }) };
+    }
+    if (u.includes('vidhidepre.com/v/priovh999')) {
+      return { ok: true, status: 200, text: async () => packedVh };
+    }
+    if (u === vidaraMaster || u === vidhideMaster) {
+      return { ok: true, status: 200, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\nindex.m3u8' };
+    }
+    throw new Error('Unexpected URL: ' + u);
+  };
+  try {
+    const movie = {
+      key: 'poseidon:999777',
+      name: 'Prueba Prioridad Vidara',
+      type: 'movie',
+      servers: {
+        latino: [
+          { type: 'vidhide', code: 'priovh999', quality: 'HD' },
+          { type: 'vidara', code: 'priova999', quality: 'HD' }
+        ]
+      }
+    };
+    const urls = await resolvePoseidonUrls(movie, 'latino', { hedgeMs: 0 });
+    assert.equal(urls[0], vidaraMaster);
+    assert.equal(urls[1], vidhideMaster);
   } finally {
     globalThis.fetch = oldFetch;
   }
