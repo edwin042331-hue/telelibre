@@ -2726,7 +2726,7 @@ test('v1.18.0: reintento automático de fetchLiveServers/player.php/watchfun al 
       resolveRepelisPlus({ type: 'movie', name: 'Nupload Voe', repelisSlug: 'nupload-voe' }, { lang: 'latino', forceRepelis: true }),
       /voe\.sx/i
     );
-    assert.equal(voeNuTries, 1, 'Iframe voe.sx en nupload no debe quemar reintento inútil');
+    assert.equal(voeNuTries, 2, 'Iframe voe.sx en nupload reintenta 1 vez por si es un blip transitorio');
 
     const rpOk = await resolveRepelisPlus({ type: 'movie', name: 'WF Timeout OK', repelisSlug: 'wf-timeout-ok' }, { lang: 'latino', forceRepelis: true });
     assert.ok(rpOk.startsWith('https://sj5.ibra.lat/?s=SESZ_180_RETRY'));
@@ -3139,6 +3139,83 @@ test('Resolvers: afinidad de proveedor ganador respeta calidad HD sobre CAM y ex
     reportStreamStall(vidaraMaster);
     assert.equal(isHostCooled(vidaraMaster), true);
   } finally {
+    resetResolverHealth();
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('v1.18.4: StreamWish detecta todayfiles-play.com (HTML > 3500 bytes) y RepelisPlus reintenta blip de nupload y expone _repelisLanguages', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldWindow = globalThis.window;
+  globalThis.window = { TeleLibreNative: { registerEarnSharingHost() {}, registerRepelisCdnHost() {}, registerRepelisGatewayHost() {} } };
+
+  const tfHost = 'todayfiles-play.com';
+  const tfSlug = 'eneooncir3e';
+  const tfMaster = 'https://s2.oceanlightanalytics.site/test/master.txt';
+  const tfHtml = '<!doctype html><html><head><style id="tfl-css">' + 'x'.repeat(4600) + '</style><link rel="manifest" href="/site.webmanifest"><script type="module" src="/assets/index-abc.js"></script></head><body></body></html>';
+  const tfCipher = encryptEarnSharing(JSON.stringify({ stream: { hls: tfMaster } }), tfHost);
+
+  const rpMaster = 'https://sj3.ibra.lat/?s=RETRYOK123456789012345678901234567890123456789012';
+  const nuOkHtml = '<!DOCTYPE html><html><head></head><body><script>var arrA=["' + Buffer.from('x' + (104 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (116 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (116 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (112 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (115 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (58 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (47 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (47 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (115 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (106 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (51 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (46 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (105 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (98 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (114 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (97 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (46 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (108 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (97 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (116 + 10000000)).toString('base64') + '","' + Buffer.from('x' + (47 + 10000000)).toString('base64') + '"];arrA.forEach(function O(v){a+=String.fromCharCode(parseInt(atob(v).replace(/\\D/g,\'\')) - 10000000);});var sesz="RETRYOK123456789012345678901234567890123456789012";</script></body></html>';
+  let nuCalls = 0;
+
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('cdnwish.com/e/tf911code')) {
+      return { ok: true, status: 200, url: 'https://' + tfHost + '/' + tfSlug, text: async () => tfHtml };
+    }
+    if (u.includes(tfHost + '/api/stream/tracking?c=')) {
+      return {
+        ok: true,
+        status: 204,
+        url: u,
+        headers: { get: k => (k.toLowerCase() === 'x-tracking' ? tfCipher : '') },
+        text: async () => ''
+      };
+    }
+    if (u === tfMaster || u === rpMaster) {
+      return { ok: true, status: 200, url: u, text: async () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8' };
+    }
+    if (u.includes('repelisplus.my/ver/serie-blip-test/')) {
+      const jaljz = {
+        type: 2,
+        pos: {
+          '3': {
+            '4': {
+              '0': { id: 'Español', pos: { '0': { name: 'nuuuppp', key: 'KEY_CAST_BLIP' } } },
+              '1': { id: 'Subtitulado', pos: { '0': { name: 'nuuuppp', key: 'KEY_SUB_OK' } } }
+            }
+          }
+        }
+      };
+      return { ok: true, status: 200, url: u, text: async () => '<script>var ahtyg="https://watchhh.top/bu/?key=";var jaljz=' + JSON.stringify(jaljz) + ';</script>' };
+    }
+    if (u.includes('watchhh.top/bu/?key=KEY_CAST_BLIP')) {
+      return { ok: true, status: 200, url: u, text: async () => '<iframe src="https://nupload.my/watch/tok-blip"></iframe>' };
+    }
+    if (u.includes('nupload.my/watch/tok-blip')) {
+      nuCalls++;
+      if (nuCalls === 1) {
+        return { ok: true, status: 200, url: u, text: async () => '<iframe src="https://voe.sx/e/blip"></iframe>' };
+      }
+      return { ok: true, status: 200, url: u, text: async () => nuOkHtml };
+    }
+    throw new Error('Unexpected URL: ' + u);
+  };
+
+  try {
+    resetResolverHealth();
+    const resolvedSw = await resolveStreamWish('tf911code', 4000);
+    assert.equal(resolvedSw, tfMaster);
+
+    const epObj = { type: 'episode', name: 'Serie Blip · T3:E4', seriesName: 'Serie Blip', season: 3, number: 4, repelisSlug: 'serie-blip-test', repelisOnly: false };
+    const rpUrl = await resolveRepelisPlus(epObj, { lang: 'latino', forceRepelis: true, timeoutMs: 4000 });
+    assert.equal(rpUrl, rpMaster);
+    assert.equal(nuCalls, 2, 'Debe reintentar ante blip transitorio de voe.sx en nupload');
+    assert.equal(epObj._actualLang, 'castellano');
+    assert.deepEqual(epObj._repelisLanguages, ['castellano', 'english']);
+  } finally {
+    globalThis.window = oldWindow;
     resetResolverHealth();
     globalThis.fetch = oldFetch;
   }

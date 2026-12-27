@@ -262,7 +262,8 @@ export function createShowScreen(app) {
       actions.appendChild(button('play', verb + 'T' + targetEp.season + ':E' + targetEp.number, () => play(targetEp, 0), true));
     }
     if (series && series.src === 'poseidon') {
-      const availLangs = getSeriesLanguages();
+      const rawAvail = getSeriesLanguages();
+      const availLangs = (rawAvail.length > 1 || !canUseRepelisPlus()) ? rawAvail : POSEIDON_LANGS;
       if (!userPickedLang && availLangs.length && availLangs.indexOf(selectedLang) < 0) {
         selectedLang = availLangs.indexOf('latino') >= 0 ? 'latino' : availLangs[0];
       }

@@ -1,6 +1,7 @@
 // Diferencias entre Samsung (Tizen), LG (webOS) y navegador de PC: detección, teclas del control y salida.
 
 function detect() {
+  if (typeof window === 'undefined') return 'web';
   // La app Android (platforms/android) expone este puente nativo.
   if (window.TeleLibreNative) return 'android';
   if (window.tizen) return 'tizen';

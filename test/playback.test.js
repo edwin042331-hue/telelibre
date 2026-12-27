@@ -101,6 +101,9 @@ test('config HLS: colchón amplio VOD en Android TV, conservador en TV antigua y
 
   const liveCfg = buildHlsConfig({ mode: 'live', qualityMode: 'auto', isLiteTV: false });
   assert.equal(liveCfg.frontBufferFlushThreshold, 60);
+
+  const resumeCfg = buildHlsConfig({ mode: 'movie', qualityMode: 'auto', isLiteTV: false, startAt: 1200 });
+  assert.equal(resumeCfg.fragLoadPolicy.default.maxTimeToFirstByteMs, 22000);
 });
 
 test('parado: mientras lleguen datos se espera; si no llega nada, se reintenta y luego se da por muerto', () => {
@@ -121,6 +124,15 @@ test('parado: mientras lleguen datos se espera; si no llega nada, se reintenta y
   b.begin(1, 0);
   assert.equal(b.check(13000, { bytes: 0, starting: true, canFailover: false }), 'wait');
   assert.equal(b.check(26000, { bytes: 0, starting: true, canFailover: false }), 'dead');
+  // Retomar (resuming: true): más margen tanto con otro servidor como sin él.
+  const rf = createStallWatch();
+  rf.begin(1, 0);
+  assert.equal(rf.check(12000, { bytes: 0, starting: true, resuming: true, canFailover: true }), 'wait');
+  assert.equal(rf.check(14500, { bytes: 0, starting: true, resuming: true, canFailover: true }), 'dead');
+  const rs = createStallWatch();
+  rs.begin(1, 0);
+  assert.equal(rs.check(27000, { bytes: 0, starting: true, resuming: true, canFailover: false }), 'wait');
+  assert.equal(rs.check(32500, { bytes: 0, starting: true, resuming: true, canFailover: false }), 'dead');
   // Salto en frío (seeking: true): da 18 s antes de kick para no abortar segmentos largos.
   const sk = createStallWatch();
   sk.begin(1000, 0);

@@ -1075,6 +1075,7 @@ public class MainActivity extends Activity {
 
     private boolean isEarnSharingHost(String host) {
         return "earnsharing-embed.com".equals(host) || host.endsWith(".earnsharing-embed.com")
+                || "todayfiles-play.com".equals(host) || host.endsWith(".todayfiles-play.com")
                 || earnSharingHosts.contains(host);
     }
 
@@ -1160,7 +1161,7 @@ public class MainActivity extends Activity {
                 conn = (HttpURLConnection) targetUrl.openConnection();
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(10000);
-                conn.setReadTimeout(20000);
+                conn.setReadTimeout(35000);
                 conn.setRequestMethod(method.toUpperCase(Locale.US));
                 conn.setRequestProperty("User-Agent", REPELIS_UA);
                 conn.setRequestProperty("Accept", "*/*");

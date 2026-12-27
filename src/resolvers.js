@@ -843,9 +843,11 @@ function resolveRepelisKeyOnce(key, timeoutMs, gatewayUrl) {
 
 function resolveRepelisKeyWithRetry(key, timeoutMs, gatewayUrl) {
   return resolveRepelisKeyOnce(key, timeoutMs, gatewayUrl).catch(err => {
-    if (err && (err._nuploadVoeFallback || err._repelisRateLimited || err._repelisGatewayDead)) throw err;
+    if (err && err._repelisGatewayDead) throw err;
+    const isBlip = !!(err && (err._nuploadVoeFallback || err._repelisRateLimited));
+    const delayMs = isBlip ? 1200 : 700;
     const retryTimeout = Math.max(timeoutMs || 6000, 7000);
-    return new Promise(resolve => setTimeout(resolve, 700)).then(() => resolveRepelisKeyOnce(key, retryTimeout, gatewayUrl));
+    return new Promise(resolve => setTimeout(resolve, delayMs)).then(() => resolveRepelisKeyOnce(key, retryTimeout, gatewayUrl));
   });
 }
 
@@ -950,13 +952,15 @@ export function resolveRepelisPlus(slugOrTarget, opts) {
     return attemptChain.then(res => {
       markProviderOk('repelisplus');
       if (obj) {
+        const repLangs = ['latino', 'castellano', 'english'].filter(l => Array.isArray(buckets[l]) && buckets[l].length);
         obj._lastError = '';
         obj._actualLang = res.lang;
         obj._actualQuality = '';
         obj._sourceProvider = 'repelisplus';
         obj._repelisSlug = page.slug;
+        obj._repelisLanguages = repLangs;
         if (obj.repelisOnly && (!Array.isArray(obj.languages) || !obj.languages.length)) {
-          obj.languages = ['latino', 'castellano', 'english'].filter(l => Array.isArray(buckets[l]) && buckets[l].length);
+          obj.languages = repLangs;
         }
       }
       const rpSec = ((Date.now() - rpStarted) / 1000).toFixed(1) + 's';
@@ -1783,10 +1787,10 @@ function detectEarnSharingRedirect(finalUrl, html) {
   const pathname = m[2] || '/';
   const sm = pathname.match(/^\/([A-Za-z0-9_-]{3,16})\/?$/);
   if (!sm) return null;
-  const isEsHost = host.indexOf('earnsharing') >= 0;
-  const isEsSpa = !!(html && html.length < 3500 &&
+  const isEsHost = host.indexOf('earnsharing') >= 0 || host.indexOf('todayfiles') >= 0;
+  const isEsSpa = !!(html && html.length < 15000 &&
     html.indexOf('/assets/index-') >= 0 &&
-    html.indexOf('site.webmanifest') >= 0 &&
+    (html.indexOf('site.webmanifest') >= 0 || html.indexOf('tfl-css') >= 0) &&
     html.indexOf('eval(function(p,a,c,k,e,d)') < 0);
   if (!isEsHost && !isEsSpa) return null;
   return { host: host, slug: sm[1] };

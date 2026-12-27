@@ -556,3 +556,33 @@ test('v1.17.10: wake urgente tras fallo, flushOnHide nativo con sync en vuelo, d
     delete globalThis.window;
   }
 });
+
+test('v1.18.4: log remoto D|<deviceId> viaja sin borrarse entre TVs, conserva el más reciente y no dispara changes()', () => {
+  const diagA1 = { v: '1.18.4', p: 'android', at: 1000, bw: 12.5, t: [{ at: 900, w: '9-1-1', m: 'OK' }], e: [] };
+  const diagA2 = { v: '1.18.4', p: 'android', at: 2000, bw: 14.2, t: [{ at: 1900, w: '9-1-1', m: 'OK2' }], e: [] };
+  const diagB1 = { v: '1.18.4', p: 'webos', at: 1500, bw: 8.0, t: [], e: [] };
+
+  const packA = pack(P, () => blank(), '', { key: 'D|android_tv1', val: diagA1 });
+  assert.deepEqual(packA.map['D|android_tv1'], diagA1);
+
+  // TV B no tiene D|android_tv1 en su mapa local, pero tenerlo en base NO debe emitir del
+  const packB = pack(P, () => blank(), '', { key: 'D|webos_tv2', val: diagB1 });
+  const base = hashes(Object.assign({}, packA.map));
+  const dB = diff(base, packB.map, packB.lost);
+  assert.equal(dB.del.includes('D|android_tv1'), false, 'Ninguna TV debe borrar el log de otra TV');
+  assert.deepEqual(dB.set['D|webos_tv2'], diagB1);
+
+  // merge conserva ambos dispositivos y elige el snapshot más reciente cuando coincide el id
+  const merged = merge(
+    {},
+    { 'D|android_tv1': diagA1, 'D|webos_tv2': diagB1 },
+    { 'D|android_tv1': diagA2 },
+    {}
+  );
+  assert.deepEqual(merged['D|android_tv1'], diagA2);
+  assert.deepEqual(merged['D|webos_tv2'], diagB1);
+
+  // changes() ignora claves D|* para no disparar refrescos de UI
+  assert.deepEqual(changes({}, merged), []);
+  assert.deepEqual(changes(merged, {}), []);
+});

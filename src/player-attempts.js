@@ -67,7 +67,7 @@ export function buildHlsConfig(opts) {
       errorRetry: { maxNumRetry: isLive ? 6 : 3, retryDelayMs: 800, maxRetryDelayMs: 6000 }
     } },
     fragLoadPolicy: { default: {
-      maxTimeToFirstByteMs: 10000, maxLoadTimeMs: 60000,
+      maxTimeToFirstByteMs: isLive ? 10000 : (startAt > 30 ? 22000 : 14000), maxLoadTimeMs: 60000,
       timeoutRetry: { maxNumRetry: 2, retryDelayMs: 300, maxRetryDelayMs: 1500 },
       errorRetry: { maxNumRetry: 3, retryDelayMs: 500, maxRetryDelayMs: 2500 }
     } },

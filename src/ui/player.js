@@ -6,7 +6,7 @@ import { pushRecent, saveProgress, saveHeartbeat, toggleFavorite, isFavorite, is
 import { formatTime, formatClock, formatDuration, formatAudioLabel, itemTags } from './format.js';
 import { recordPlayback, isDead, learnFrom } from '../smart.js';
 import { nowNext } from '../epg.js';
-import { refreshPoseidonUrls, isResolvableServer, reportStreamStall, deriveQualityForLang, isCamQualityTag } from '../resolvers.js';
+import { refreshPoseidonUrls, isResolvableServer, reportStreamStall, deriveQualityForLang, isCamQualityTag, canUseRepelisPlus } from '../resolvers.js';
 import { attemptsFor, buildHlsConfig, createQualityGovernor, computeSkipPrompt } from '../player-attempts.js';
 import { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch, skipTargetForFrag, findBufferGapTarget, createVideoFreezeWatch } from '../playback-guard.js';
 import { inspectMediaStatus } from '../engine.js';
@@ -605,6 +605,7 @@ export function createPlayer(app) {
     if (mode === 'movie' && errorBox.textContent) {
       recordTrace('✗ Error final en pantalla: ' + errorBox.textContent, playItemLabel());
     }
+    if (app.reportDiagError) app.reportDiagError();
     showOsd(true);
   }
 
@@ -1265,7 +1266,16 @@ export function createPlayer(app) {
 
     if (!attemptPlayed || hold || stallWatch.isActive()) {
       stallWatch.begin(now, dataSignal());
-      const verdict = stallWatch.check(now, { bytes: dataSignal(), live: mode === 'live', starting: !attemptPlayed, seeking: !!(video.seeking || (now - lastSeekAt < 15000)), canFailover: attempt + 1 < attempts.length });
+      const curAttemptUrl = attempts[attempt] && attempts[attempt].url;
+      const hasOtherServer = attempts.some((x, i) => i > attempt && x.url !== curAttemptUrl);
+      const verdict = stallWatch.check(now, {
+        bytes: dataSignal(),
+        live: mode === 'live',
+        starting: !attemptPlayed,
+        resuming: !attemptPlayed && startAt > 30,
+        seeking: !!(video.seeking || (now - lastSeekAt < 15000)),
+        canFailover: hasOtherServer
+      });
       if (verdict === 'dead') {
         if (hold && ahead > 1) releaseHold(); else sourceDead(stallWatch.elapsed(now) >= 58000);
         return;
@@ -1978,9 +1988,13 @@ export function createPlayer(app) {
       const serverLangs = (item && item.servers && typeof item.servers === 'object')
         ? Object.keys(item.servers).filter(k => Array.isArray(item.servers[k]) && item.servers[k].some(isResolvableServer)).map(normPlayerLang)
         : [];
-      const rawLangPool = serverLangs.length
-        ? serverLangs
-        : (item && Array.isArray(item.languages) ? item.languages.map(normPlayerLang) : []);
+      const repLangs = (item && Array.isArray(item._repelisLanguages)) ? item._repelisLanguages.map(normPlayerLang) : [];
+      const itemLangs = (item && Array.isArray(item.languages)) ? item.languages.map(normPlayerLang) : [];
+      const actualPool = (item && item._actualLang) ? [normPlayerLang(item._actualLang)] : [];
+      const epFallbackPool = (mode === 'movie' && item && item.type === 'episode' && item.src === 'poseidon' && canUseRepelisPlus())
+        ? ['latino', 'castellano', 'english']
+        : [];
+      const rawLangPool = serverLangs.concat(repLangs, itemLangs, actualPool, epFallbackPool);
       const availableLangs = [];
       orderLangs.forEach(k => { if (rawLangPool.indexOf(k) >= 0 && availableLangs.indexOf(k) < 0) availableLangs.push(k); });
       rawLangPool.forEach(k => { if (k && availableLangs.indexOf(k) < 0) availableLangs.push(k); });

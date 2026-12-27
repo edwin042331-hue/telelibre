@@ -88,3 +88,26 @@ export function clearTrace() {
   traces = [];
   flushTrace();
 }
+
+export function deviceId(plat) {
+  const saved = load('devid', '');
+  if (typeof saved === 'string' && /^[a-z0-9_]{3,20}$/i.test(saved)) return saved;
+  const prefix = String(plat || 'tv').replace(/[^a-z0-9]/gi, '').slice(0, 8).toLowerCase() || 'tv';
+  const suffix = Math.random().toString(36).slice(2, 6).replace(/[^a-z0-9]/g, '') || '0001';
+  const id = prefix + '_' + suffix;
+  save('devid', id);
+  return id;
+}
+
+export function buildDiagSnapshot(meta) {
+  const m = meta || {};
+  const net = load('net', null);
+  return {
+    v: String(m.version || '').slice(0, 20),
+    p: String(m.platform || '').slice(0, 20),
+    at: Date.now(),
+    bw: net && net.bw > 0 ? Math.round(net.bw / 100000) / 10 : 0,
+    t: traces.slice(0, 30).map(x => ({ at: x.at, w: x.w || '', m: String(x.m || '').slice(0, 120) })),
+    e: errors.slice(0, 10).map(x => ({ at: x.at, w: x.w || '', n: x.n || 1, m: String(x.m || '').slice(0, 140) }))
+  };
+}

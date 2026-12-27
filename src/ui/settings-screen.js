@@ -11,7 +11,7 @@ import { load, storageUsage, profiles, activeProfile, removeProfile, PROFILES_FR
 import { recentErrors, clearErrors, recentTrace, clearTrace } from '../diag.js';
 import { canUseRepelisPlus } from '../resolvers.js';
 import { getPoseidonCatalogStatus } from '../poseidon.js';
-import { available as hasAccounts, username, statusText } from '../sync.js';
+import { available as hasAccounts, username, statusText, diagDeviceId } from '../sync.js';
 import { formatClock } from './format.js';
 
 function item(label, value, onEnter, extraClass) {
@@ -219,6 +219,14 @@ export function createSettingsScreen(app) {
     const net = load('net', null);
     list.appendChild(item('Velocidad medida en esta TV', net && net.bw > 0 ? ((net.bw / 1000000).toFixed(1) + ' Mbps · ' + formatClock(new Date(net.at))) : 'Sin medición aún (reproduce un video)', () => {}));
     list.appendChild(item('Respaldo RepelisPlus', canUseRepelisPlus() ? 'Activo (proxy nativo)' : 'Inactivo (requiere app TV)', () => {}));
+    if (hasAccounts() && username()) {
+      list.appendChild(item('Enviar log de diagnóstico a la nube', 'Equipo: ' + diagDeviceId() + ' · OK para enviar', () => {
+        app.toast('Enviando diagnóstico…');
+        app.pushDiagNow().then(ok => {
+          app.toast(ok ? ('Diagnóstico enviado (' + diagDeviceId() + ')') : 'Sin conexión: no se pudo enviar el log');
+        });
+      }));
+    }
     const traces = recentTrace();
     const fmtTraceTime = ms => {
       const d = new Date(ms);

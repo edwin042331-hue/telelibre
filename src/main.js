@@ -471,6 +471,8 @@ function notifyAudioFallback(item, preferredLang) {
   }
 }
 app.notifyAudioFallback = notifyAudioFallback;
+app.reportDiagError = () => { sync.pushDiagNow('auto'); };
+app.pushDiagNow = () => sync.pushDiagNow('manual');
 
 app.openTmdbBrowse = function (section, title) {
   app.push('grid', { title, loadPage: page => loadTmdbBrowsePage(section, page) });
@@ -507,6 +509,9 @@ app.switchPlayerAudio = function (curItem, nextLangName, curTime, opts) {
     curItem._poseidonRefreshTried = false;
     curItem._lastError = '';
     if (probe._repelisSlug) curItem._repelisSlug = probe._repelisSlug;
+    if (Array.isArray(probe._repelisLanguages) && probe._repelisLanguages.length) {
+      curItem._repelisLanguages = probe._repelisLanguages.slice();
+    }
     if (probe.servers) curItem.servers = probe.servers;
     if (probe.quality) curItem.quality = probe.quality;
     if (probe.languages) curItem.languages = probe.languages;
@@ -531,6 +536,9 @@ app.switchPlayerAudio = function (curItem, nextLangName, curTime, opts) {
       origEp._actualLang = curItem._actualLang;
       origEp._actualQuality = curItem._actualQuality;
       origEp._sourceProvider = curItem._sourceProvider;
+      if (Array.isArray(curItem._repelisLanguages) && curItem._repelisLanguages.length) {
+        origEp._repelisLanguages = curItem._repelisLanguages.slice();
+      }
       if (curItem.servers) origEp.servers = curItem.servers;
       if (curItem.quality) origEp.quality = curItem.quality;
     }
@@ -660,6 +668,7 @@ function preloadNextEpisode(curEp, nextEp, langPref) {
       sourceProvider: nextEp._sourceProvider || '',
       winnerProvider: nextEp._winnerProvider || '',
       repelisSlug: nextEp._repelisSlug || '',
+      repelisLanguages: Array.isArray(nextEp._repelisLanguages) ? nextEp._repelisLanguages.slice() : [],
       at: Date.now()
     };
   }).catch(() => {});
@@ -677,6 +686,9 @@ function consumePreloadedEpisode(ep, preferredLang) {
   ep._sourceProvider = p.sourceProvider || '';
   ep._winnerProvider = p.winnerProvider || '';
   if (p.repelisSlug) ep._repelisSlug = p.repelisSlug;
+  if (Array.isArray(p.repelisLanguages) && p.repelisLanguages.length) {
+    ep._repelisLanguages = p.repelisLanguages.slice();
+  }
   ep._lastError = '';
   return p.urls.slice();
 }

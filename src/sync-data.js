@@ -70,12 +70,17 @@ function group(k) {
   return s.profile ? '' : s.id + '|' + s.kind;
 }
 
+function isDiagKey(k) {
+  return typeof k === 'string' && k.indexOf('D|') === 0;
+}
+
 // list: perfiles · read(id): { favorites, recents, progress, watched, taste }, con null en lo que no está guardado.
 // lost: lo que no está. Si la TV perdió sus datos (memoria llena o dañada) eso no es "el usuario lo borró".
-export function pack(list, read, kidsPin) {
+export function pack(list, read, kidsPin, diagEntry) {
   const map = {};
   const lost = {};
   if (kidsPin) map['K|pin'] = kidsPin; else lost['K|pin'] = true;
+  if (diagEntry && isDiagKey(diagEntry.key) && diagEntry.val) map[diagEntry.key] = diagEntry.val;
   list.forEach(p => {
     map['P|' + p.id] = { name: p.name, color: p.color, kids: !!p.kids };
     const u = read(p.id);
@@ -111,7 +116,7 @@ export function diff(base, map, lost) {
   let recover = false;
   Object.keys(map).forEach(k => { if (base[k] !== hash(map[k])) set[k] = map[k]; });
   Object.keys(base).forEach(k => {
-    if (map[k] !== undefined) return;
+    if (isDiagKey(k) || map[k] !== undefined) return;
     if (lost[group(k)]) recover = true; else del.push(k);
   });
   return { set, del, recover, empty: !del.length && !Object.keys(set).length };
@@ -119,6 +124,7 @@ export function diff(base, map, lost) {
 
 // La misma ficha cambió en dos TVs a la vez.
 function settle(k, mine, theirs) {
+  if (isDiagKey(k)) return ((mine && mine.at) || 0) >= ((theirs && theirs.at) || 0) ? mine : theirs;
   const s = splitKey(k);
   if (s.kind === 'p') return mine.at > theirs.at ? mine : theirs;
   if (s.kind === 'r') {
@@ -190,6 +196,11 @@ export function merge(base, mine, theirs, lost) {
   Object.keys(Object.assign({}, theirs, mine)).forEach(k => {
     const l = mine[k];
     const r = theirs[k];
+    if (isDiagKey(k)) {
+      const dv = (l !== undefined && r !== undefined) ? settle(k, l, r) : (l !== undefined ? l : r);
+      if (dv !== undefined) out[k] = dv;
+      return;
+    }
     const lh = hash(l);
     const rh = hash(r);
     const b = base[k] || '';
@@ -207,8 +218,8 @@ export function merge(base, mine, theirs, lost) {
 // De cómo está la TV a cómo debe quedar: [{ k, v }] (v sin valor = quitarlo).
 export function changes(from, to) {
   const out = [];
-  Object.keys(to).forEach(k => { if (hash(from[k]) !== hash(to[k])) out.push({ k, v: to[k] }); });
-  Object.keys(from).forEach(k => { if (to[k] === undefined) out.push({ k }); });
+  Object.keys(to).forEach(k => { if (!isDiagKey(k) && hash(from[k]) !== hash(to[k])) out.push({ k, v: to[k] }); });
+  Object.keys(from).forEach(k => { if (!isDiagKey(k) && to[k] === undefined) out.push({ k }); });
   return out.map(c => Object.assign(splitKey(c.k), { v: c.v }));
 }
 

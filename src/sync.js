@@ -4,7 +4,8 @@ import { load, save, remove, state, saveSettings, profiles, readUser, writeUser,
 import { postJson } from './net.js';
 import { reloadTaste } from './smart.js';
 import { pack, hashes, diff, merge, changes, patchUser, twinProfiles } from './sync-data.js';
-import { recordTrace } from './diag.js';
+import { recordTrace, deviceId, buildDiagSnapshot } from './diag.js';
+import { platform } from './platform.js';
 
 // Dirección del servidor (carpeta cuentas/, publicado en Netlify). Vacía: la app no muestra nada de usuarios.
 export const SYNC_URL = 'https://telelibre-cuentas.netlify.app/api';
@@ -40,6 +41,8 @@ let applying = false;
 let lastBeaconAt = 0;
 let lastBeaconPayload = '';
 let pendingBeacon = null;
+let diagPayload = null;
+let lastAutoDiagAt = 0;
 
 export function ackBeacon(newRev) {
   if (!pendingBeacon || !link || link !== pendingBeacon.me) return false;
@@ -170,7 +173,21 @@ function ask(op, extra) {
 }
 
 function here() {
-  return pack(profiles.list, readUser, state.settings.kids && state.settings.kids.pin);
+  const diagEntry = diagPayload ? { key: 'D|' + deviceId(platform), val: diagPayload } : null;
+  return pack(profiles.list, readUser, state.settings.kids && state.settings.kids.pin, diagEntry);
+}
+
+export function diagDeviceId() {
+  return deviceId(platform);
+}
+
+export function pushDiagNow(reason) {
+  if (!link) return Promise.resolve(false);
+  if (reason === 'auto' && Date.now() - lastAutoDiagAt < 3 * 60 * 1000) return Promise.resolve(false);
+  if (reason === 'auto') lastAutoDiagAt = Date.now();
+  const ver = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '';
+  diagPayload = buildDiagSnapshot({ version: ver, platform });
+  return syncNow().then(() => true, () => false);
 }
 
 function remember(me) {
