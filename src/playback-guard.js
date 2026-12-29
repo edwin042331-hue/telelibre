@@ -181,6 +181,7 @@ export function createVideoFreezeWatch() {
   let anchorFrames = -1;
   let fixes = 0;
   let lastFixAt = 0;
+  let framesAtFix = -1;
   return {
     reset() {
       seenFrames = false;
@@ -188,6 +189,7 @@ export function createVideoFreezeWatch() {
       anchorFrames = -1;
       fixes = 0;
       lastFixAt = 0;
+      framesAtFix = -1;
     },
     pause() {
       anchorT = -1;
@@ -197,6 +199,10 @@ export function createVideoFreezeWatch() {
       if (!isFinite(t) || !(totalFrames >= 0)) return false;
       if (totalFrames > 0) seenFrames = true;
       if (!seenFrames) return false;
+      if (fixes > 0 && framesAtFix >= 0 && totalFrames - framesAtFix >= 600) {
+        fixes = 0;
+        framesAtFix = -1;
+      }
       if (anchorT < 0 || totalFrames !== anchorFrames || t < anchorT || t - anchorT > 10) {
         anchorT = t;
         anchorFrames = totalFrames;
@@ -208,9 +214,181 @@ export function createVideoFreezeWatch() {
         if (fixes >= 3 || (lastFixAt && now - lastFixAt < 12000)) return false;
         fixes++;
         lastFixAt = now;
+        framesAtFix = totalFrames;
         return true;
       }
       return false;
     }
   };
+}
+
+/**
+ * Corrige al vuelo un fallo del empaquetador fMP4 de EarnSharing/StreamWish/VidHide/Vidara:
+ * escribe PTS[0] (trueDts + firstCto) tanto en sidx.earliest_presentation_time como en
+ * moof/traf/tfdt.baseMediaDecodeTime. Con trun v0 (CTO sin signo) y firstCto > 0 eso es
+ * matemáticamente imposible en un stream conforme a ISO/IEC 14496-12 (min(PTS) > baseDts).
+ * Resta firstCto a tfdt in-place sin BigInt ni getBigUint64 para compatibilidad ES5/Chromium 38.
+ */
+export function normalizeFmp4Tfdt(data) {
+  if (!data) return false;
+  var buf, baseOff, len;
+  if (data instanceof ArrayBuffer || Object.prototype.toString.call(data) === '[object ArrayBuffer]') {
+    buf = data;
+    baseOff = 0;
+    len = data.byteLength;
+  } else if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView && ArrayBuffer.isView(data)) {
+    buf = data.buffer;
+    baseOff = data.byteOffset;
+    len = data.byteLength;
+  } else {
+    return false;
+  }
+  if (len < 64) return false;
+  var dv = new DataView(buf, baseOff, len);
+  if (dv.getUint8(0) === 0x47) return false;
+
+  function readU64(o) {
+    return dv.getUint32(o) * 4294967296 + dv.getUint32(o + 4);
+  }
+  function findBox(start, end, a, b, c, d) {
+    var o = start;
+    while (o + 8 <= end) {
+      var sz = dv.getUint32(o);
+      var hdr = 8;
+      if (sz === 1) {
+        if (o + 16 > end) break;
+        sz = readU64(o + 8);
+        hdr = 16;
+      } else if (sz === 0) {
+        sz = end - o;
+      }
+      if (sz < hdr || o + sz > end) break;
+      if (dv.getUint8(o + 4) === a && dv.getUint8(o + 5) === b && dv.getUint8(o + 6) === c && dv.getUint8(o + 7) === d) {
+        return { data: o + hdr, end: o + sz };
+      }
+      o += sz;
+    }
+    return null;
+  }
+
+  var sidx = findBox(0, len, 115, 105, 100, 120);
+  var moof = findBox(0, len, 109, 111, 111, 102);
+  if (!sidx || !moof) return false;
+  if (findBox(moof.end, len, 109, 111, 111, 102)) return false;
+
+  var traf = findBox(moof.data, moof.end, 116, 114, 97, 102);
+  if (!traf) return false;
+  if (findBox(traf.end, moof.end, 116, 114, 97, 102)) return false;
+
+  var tfdt = findBox(traf.data, traf.end, 116, 102, 100, 116);
+  var trun = findBox(traf.data, traf.end, 116, 114, 117, 110);
+  if (!tfdt || !trun) return false;
+
+  if (sidx.data + 16 > sidx.end) return false;
+  var sidxVer = dv.getUint8(sidx.data);
+  if (sidxVer !== 0 && sidxVer !== 1) return false;
+  var sidxTs = dv.getUint32(sidx.data + 8);
+  if (!(sidxTs > 0)) return false;
+  var sidxEpt;
+  if (sidxVer === 1) {
+    if (sidx.data + 20 > sidx.end) return false;
+    sidxEpt = readU64(sidx.data + 12);
+  } else {
+    sidxEpt = dv.getUint32(sidx.data + 12);
+  }
+
+  if (tfdt.data + 8 > tfdt.end) return false;
+  var tfdtVer = dv.getUint8(tfdt.data);
+  if (tfdtVer !== 0 && tfdtVer !== 1) return false;
+  var baseDts;
+  if (tfdtVer === 1) {
+    if (tfdt.data + 12 > tfdt.end) return false;
+    baseDts = readU64(tfdt.data + 4);
+  } else {
+    baseDts = dv.getUint32(tfdt.data + 4);
+  }
+
+  if (sidxEpt !== baseDts) return false;
+
+  if (trun.data + 8 > trun.end) return false;
+  var trunVer = dv.getUint8(trun.data);
+  if (trunVer !== 0) return false;
+  var trunFlags = (dv.getUint8(trun.data + 1) << 16) | (dv.getUint8(trun.data + 2) << 8) | dv.getUint8(trun.data + 3);
+  if ((trunFlags & 0x000800) === 0) return false;
+  var sampleCount = dv.getUint32(trun.data + 4);
+  if (sampleCount < 1) return false;
+
+  var p = trun.data + 8;
+  if (trunFlags & 0x000001) p += 4;
+  if (trunFlags & 0x000004) p += 4;
+  if (trunFlags & 0x000100) p += 4;
+  if (trunFlags & 0x000200) p += 4;
+  if (trunFlags & 0x000400) p += 4;
+  if (p + 4 > trun.end) return false;
+  var firstCto = dv.getUint32(p);
+  if (!(firstCto > 0) || firstCto > sidxTs || baseDts < firstCto) return false;
+
+  var fixedDts = baseDts - firstCto;
+  if (tfdtVer === 1) {
+    dv.setUint32(tfdt.data + 4, Math.floor(fixedDts / 4294967296));
+    dv.setUint32(tfdt.data + 8, fixedDts >>> 0);
+  } else {
+    dv.setUint32(tfdt.data + 4, fixedDts >>> 0);
+  }
+  return true;
+}
+
+/**
+ * Envuelve el loader de fragmentos de hls.js mediante composición pura ES5 (sin class extends)
+ * para ejecutar normalizeFmp4Tfdt antes de entregar los bytes al demuxer/MSE.
+ */
+export function createFmp4FixLoader(BaseLoader, onFix) {
+  function Fmp4FixLoader(config) {
+    this._inner = new BaseLoader(config);
+  }
+  Object.defineProperty(Fmp4FixLoader.prototype, 'context', {
+    get: function () { return this._inner ? this._inner.context : null; },
+    set: function (v) { if (this._inner) this._inner.context = v; }
+  });
+  Object.defineProperty(Fmp4FixLoader.prototype, 'stats', {
+    get: function () { return this._inner ? this._inner.stats : null; },
+    set: function (v) { if (this._inner) this._inner.stats = v; }
+  });
+  Fmp4FixLoader.prototype.load = function (context, config, callbacks) {
+    var origSuccess = callbacks && callbacks.onSuccess;
+    var wrapped = {};
+    if (callbacks) {
+      for (var k in callbacks) {
+        if (Object.prototype.hasOwnProperty.call(callbacks, k)) wrapped[k] = callbacks[k];
+      }
+    }
+    wrapped.onSuccess = function (response, stats, ctx, networkDetails) {
+      if (response && response.data) {
+        var fixed = false;
+        try { fixed = normalizeFmp4Tfdt(response.data); } catch (e) { fixed = false; }
+        if (fixed && typeof onFix === 'function') {
+          try { onFix(); } catch (e) {}
+        }
+      }
+      if (origSuccess) return origSuccess(response, stats, ctx, networkDetails);
+    };
+    return this._inner.load(context, config, wrapped);
+  };
+  Fmp4FixLoader.prototype.abort = function () {
+    if (this._inner && this._inner.abort) return this._inner.abort();
+  };
+  Fmp4FixLoader.prototype.destroy = function () {
+    if (this._inner && this._inner.destroy) this._inner.destroy();
+    this._inner = null;
+  };
+  Fmp4FixLoader.prototype.getCacheAge = function () {
+    return this._inner && this._inner.getCacheAge ? this._inner.getCacheAge() : null;
+  };
+  Fmp4FixLoader.prototype.getResponseHeader = function (name) {
+    return this._inner && this._inner.getResponseHeader ? this._inner.getResponseHeader(name) : null;
+  };
+  Fmp4FixLoader.prototype.getAllResponseHeaders = function () {
+    return this._inner && this._inner.getAllResponseHeaders ? this._inner.getAllResponseHeaders() : null;
+  };
+  return Fmp4FixLoader;
 }

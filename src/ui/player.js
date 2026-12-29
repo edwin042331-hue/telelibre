@@ -8,7 +8,7 @@ import { recordPlayback, isDead, learnFrom } from '../smart.js';
 import { nowNext } from '../epg.js';
 import { refreshPoseidonUrls, isResolvableServer, reportStreamStall, deriveQualityForLang, isCamQualityTag, canUseRepelisPlus } from '../resolvers.js';
 import { attemptsFor, buildHlsConfig, createQualityGovernor, computeSkipPrompt } from '../player-attempts.js';
-import { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch, skipTargetForFrag, findBufferGapTarget, createVideoFreezeWatch } from '../playback-guard.js';
+import { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch, skipTargetForFrag, findBufferGapTarget, createVideoFreezeWatch, createFmp4FixLoader } from '../playback-guard.js';
 import { inspectMediaStatus } from '../engine.js';
 import { recordError, recordTrace } from '../diag.js';
 import { isOnline } from '../net.js';
@@ -810,6 +810,15 @@ export function createPlayer(app) {
         startAt: mode === 'movie' ? startAt : 0,
         bandwidth: knownBandwidth()
       });
+      if (mode === 'movie' && Hls.DefaultConfig && Hls.DefaultConfig.loader) {
+        let fmp4FixLogged = false;
+        hlsConfig.fLoader = createFmp4FixLoader(Hls.DefaultConfig.loader, () => {
+          if (!fmp4FixLogged) {
+            fmp4FixLogged = true;
+            recordTrace('✓ Timestamps fMP4 corregidos al vuelo (sin huecos)', playItemLabel());
+          }
+        });
+      }
       hls = new Hls(hlsConfig);
       hls.on(Hls.Events.ERROR, (evt, data) => {
         if (my !== token) return;

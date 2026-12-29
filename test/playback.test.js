@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const { createQualityGovernor, capLevelForScreen, buildHlsConfig } = await import('../src/player-attempts.js');
-const { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch, skipTargetForFrag, findBufferGapTarget, createVideoFreezeWatch } = await import('../src/playback-guard.js');
+const { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch, skipTargetForFrag, findBufferGapTarget, createVideoFreezeWatch, normalizeFmp4Tfdt, createFmp4FixLoader } = await import('../src/playback-guard.js');
 
 const LEVELS = [
   { width: 640, height: 360, bitrate: 450000 },
@@ -219,4 +219,208 @@ test('imagen congelada con audio andando: detecta cuadros quietos y respeta TVs 
   fw.pause();
   fw.push(140, 160, 60000);
   assert.equal(fw.push(142.5, 160, 62500), false);
+  // Tras >= 600 cuadros sanos decodificados (~25 s), se reinicia el presupuesto de recuperaciones.
+  assert.equal(fw.push(170, 760, 90000), false);
+  assert.equal(fw.push(172.5, 760, 92500), true);
+});
+
+function buildBox(type, payload) {
+  const out = new Uint8Array(8 + payload.length);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, out.length);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  out.set(payload, 8);
+  return out;
+}
+
+function concatBytes(parts) {
+  const total = parts.reduce((s, p) => s + p.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) { out.set(p, off); off += p.length; }
+  return out;
+}
+
+function buildSynthFmp4(opts) {
+  const sidxVer = opts.sidxVer || 0;
+  const tfdtVer = opts.tfdtVer || 0;
+  const trunVer = opts.trunVer || 0;
+  const trunFlags = opts.trunFlags !== undefined ? opts.trunFlags : 0x000900;
+  const timescale = opts.timescale || 90000;
+  const sidxEpt = opts.sidxEpt !== undefined ? opts.sidxEpt : 0;
+  const tfdtVal = opts.tfdtVal !== undefined ? opts.tfdtVal : 0;
+  const firstCto = opts.firstCto !== undefined ? opts.firstCto : 0;
+  const sampleDur = opts.sampleDur || 3754;
+  const sampleCount = opts.sampleCount !== undefined ? opts.sampleCount : 1;
+
+  const styp = buildBox('styp', new Uint8Array(16));
+  const sidxPayload = new Uint8Array(sidxVer === 1 ? 28 : 20);
+  const sdv = new DataView(sidxPayload.buffer);
+  sdv.setUint8(0, sidxVer);
+  sdv.setUint32(8, timescale);
+  if (sidxVer === 1) {
+    sdv.setUint32(12, Math.floor(sidxEpt / 4294967296));
+    sdv.setUint32(16, sidxEpt >>> 0);
+  } else {
+    sdv.setUint32(12, sidxEpt >>> 0);
+  }
+  const sidx = buildBox('sidx', sidxPayload);
+
+  const tfdtPayload = new Uint8Array(tfdtVer === 1 ? 12 : 8);
+  const tdv = new DataView(tfdtPayload.buffer);
+  tdv.setUint8(0, tfdtVer);
+  if (tfdtVer === 1) {
+    tdv.setUint32(4, Math.floor(tfdtVal / 4294967296));
+    tdv.setUint32(8, tfdtVal >>> 0);
+  } else {
+    tdv.setUint32(4, tfdtVal >>> 0);
+  }
+  const tfdt = buildBox('tfdt', tfdtPayload);
+
+  const optFields =
+    ((trunFlags & 0x000001) ? 4 : 0) +
+    ((trunFlags & 0x000004) ? 4 : 0);
+  const perSample =
+    ((trunFlags & 0x000100) ? 4 : 0) +
+    ((trunFlags & 0x000200) ? 4 : 0) +
+    ((trunFlags & 0x000400) ? 4 : 0) +
+    ((trunFlags & 0x000800) ? 4 : 0);
+  const trunPayload = new Uint8Array(8 + optFields + sampleCount * perSample);
+  const trdv = new DataView(trunPayload.buffer);
+  trdv.setUint8(0, trunVer);
+  trdv.setUint8(1, (trunFlags >> 16) & 0xff);
+  trdv.setUint8(2, (trunFlags >> 8) & 0xff);
+  trdv.setUint8(3, trunFlags & 0xff);
+  trdv.setUint32(4, sampleCount);
+  let p = 8 + optFields;
+  if (sampleCount > 0) {
+    if (trunFlags & 0x000100) { trdv.setUint32(p, sampleDur); p += 4; }
+    if (trunFlags & 0x000200) p += 4;
+    if (trunFlags & 0x000400) p += 4;
+    if (trunFlags & 0x000800) {
+      if (trunVer === 0) trdv.setUint32(p, firstCto >>> 0);
+      else trdv.setInt32(p, firstCto | 0);
+    }
+  }
+  const trun = buildBox('trun', trunPayload);
+
+  const traf = buildBox('traf', concatBytes([tfdt, trun]));
+  const extraTraf = opts.doubleTraf ? traf : new Uint8Array(0);
+  const moof = buildBox('moof', concatBytes([traf, extraTraf]));
+  const extraMoof = opts.doubleMoof ? moof : new Uint8Array(0);
+  const mdat = buildBox('mdat', new Uint8Array(16));
+  const seg = concatBytes([styp, sidx, moof, extraMoof, mdat]);
+  return { seg, tfdtOffset: styp.length + sidx.length + 8 + 8 + 8 };
+}
+
+function readTfdtValue(seg, tfdtOffset, ver) {
+  const dv = new DataView(seg.buffer, seg.byteOffset + tfdtOffset, 12);
+  return ver === 1
+    ? dv.getUint32(4) * 4294967296 + dv.getUint32(8)
+    : dv.getUint32(4);
+}
+
+test('fMP4 tfdt: corrige v0 32-bit y v1 64-bit, es idempotente y deja segmentos continuos al tick', () => {
+  const s1 = buildSynthFmp4({ sidxEpt: 1445194, tfdtVal: 1445194, firstCto: 3754 });
+  assert.equal(normalizeFmp4Tfdt(s1.seg.buffer), true);
+  assert.equal(readTfdtValue(s1.seg, s1.tfdtOffset, 0), 1441440);
+  // Segunda pasada sobre el mismo segmento: ya sano, no vuelve a tocar.
+  assert.equal(normalizeFmp4Tfdt(s1.seg.buffer), false);
+
+  // Segmento con tfdt v1 (64-bit) y sidx v1 (> 2^32 ticks).
+  const base64 = 5000000000;
+  const s64 = buildSynthFmp4({ sidxVer: 1, tfdtVer: 1, sidxEpt: base64, tfdtVal: base64, firstCto: 7507 });
+  assert.equal(normalizeFmp4Tfdt(s64.seg.buffer), true);
+  assert.equal(readTfdtValue(s64.seg, s64.tfdtOffset, 1), base64 - 7507);
+  assert.equal(normalizeFmp4Tfdt(s64.seg.buffer), false);
+
+  // Segmentos consecutivos con CTO distinto quedan continuos al tick exacto.
+  const segA = buildSynthFmp4({ sidxEpt: 720720 + 7507, tfdtVal: 720720 + 7507, firstCto: 7507 });
+  const segB = buildSynthFmp4({ sidxEpt: 1441440 + 3754, tfdtVal: 1441440 + 3754, firstCto: 3754 });
+  assert.equal(normalizeFmp4Tfdt(segA.seg), true);
+  assert.equal(normalizeFmp4Tfdt(segB.seg), true);
+  assert.equal(readTfdtValue(segA.seg, segA.tfdtOffset, 0) + 720720, readTfdtValue(segB.seg, segB.tfdtOffset, 0));
+
+  // Uint8Array con byteOffset > 0.
+  const padded = new Uint8Array(s1.seg.length + 13);
+  const broken = buildSynthFmp4({ sidxEpt: 728227, tfdtVal: 728227, firstCto: 7507 });
+  padded.set(broken.seg, 13);
+  const view = padded.subarray(13, 13 + broken.seg.length);
+  assert.equal(normalizeFmp4Tfdt(view), true);
+  assert.equal(readTfdtValue(view, broken.tfdtOffset, 0), 720720);
+});
+
+test('fMP4 tfdt: cero falsos positivos en streams sanos, audio, TS o buffers inválidos', () => {
+  const cases = [
+    // Stream sano ISO/IEC 14496-12: sidxEpt === tfdt + firstCto.
+    buildSynthFmp4({ sidxEpt: 1003754, tfdtVal: 1000000, firstCto: 3754 }),
+    // trun v1 (CTO con signo).
+    buildSynthFmp4({ trunVer: 1, sidxEpt: 1003754, tfdtVal: 1003754, firstCto: 3754 }),
+    // Audio sin flag CTO (0x000800).
+    buildSynthFmp4({ trunFlags: 0x000100, sidxEpt: 1000000, tfdtVal: 1000000, firstCto: 0 }),
+    // firstCto === 0.
+    buildSynthFmp4({ sidxEpt: 1000000, tfdtVal: 1000000, firstCto: 0 }),
+    // firstCto > timescale.
+    buildSynthFmp4({ timescale: 90000, sidxEpt: 200000, tfdtVal: 200000, firstCto: 90001 }),
+    // baseDts < firstCto.
+    buildSynthFmp4({ sidxEpt: 1000, tfdtVal: 1000, firstCto: 3754 }),
+    // Doble moof y doble traf.
+    buildSynthFmp4({ doubleMoof: true, sidxEpt: 1003754, tfdtVal: 1003754, firstCto: 3754 }),
+    buildSynthFmp4({ doubleTraf: true, sidxEpt: 1003754, tfdtVal: 1003754, firstCto: 3754 })
+  ];
+  for (const c of cases) {
+    const before = c.seg.slice();
+    assert.equal(normalizeFmp4Tfdt(c.seg), false);
+    assert.deepEqual(c.seg, before);
+  }
+  // MPEG-TS (sync byte 0x47), vacío, truncado y tipos no válidos.
+  const ts = new Uint8Array(188);
+  ts[0] = 0x47;
+  assert.equal(normalizeFmp4Tfdt(ts.buffer), false);
+  assert.equal(normalizeFmp4Tfdt(new ArrayBuffer(0)), false);
+  assert.equal(normalizeFmp4Tfdt(new ArrayBuffer(32)), false);
+  assert.equal(normalizeFmp4Tfdt(null), false);
+  assert.equal(normalizeFmp4Tfdt('string'), false);
+});
+
+test('createFmp4FixLoader: delega interfaz ES5 de hls.js y normaliza segmentos al vuelo', () => {
+  const calls = [];
+  function FakeLoader(cfg) {
+    this.cfg = cfg;
+    this.context = { url: 'seg.woff2' };
+    this.stats = { loaded: 0 };
+  }
+  FakeLoader.prototype.load = function (ctx, cfg, cb) {
+    calls.push('load');
+    const broken = buildSynthFmp4({ sidxEpt: 728227, tfdtVal: 728227, firstCto: 7507 });
+    cb.onSuccess({ data: broken.seg.buffer }, this.stats, ctx, null);
+    this._last = { data: broken.seg, offset: broken.tfdtOffset };
+  };
+  FakeLoader.prototype.abort = function () { calls.push('abort'); return 'aborted'; };
+  FakeLoader.prototype.destroy = function () { calls.push('destroy'); };
+  FakeLoader.prototype.getCacheAge = function () { return 42; };
+  FakeLoader.prototype.getResponseHeader = function (n) { return 'h:' + n; };
+  FakeLoader.prototype.getAllResponseHeaders = function () { return 'x-a: 1'; };
+
+  let fixes = 0;
+  let received = null;
+  const Wrapped = createFmp4FixLoader(FakeLoader, () => { fixes++; });
+  const loader = new Wrapped({ test: 1 });
+  assert.equal(loader.context.url, 'seg.woff2');
+  loader.context = { url: 'seg2.woff2' };
+  assert.equal(loader.context.url, 'seg2.woff2');
+  assert.deepEqual(loader.stats, { loaded: 0 });
+  loader.stats = { loaded: 100 };
+  assert.deepEqual(loader.stats, { loaded: 100 });
+  assert.equal(loader.getCacheAge(), 42);
+  assert.equal(loader.getResponseHeader('etag'), 'h:etag');
+  assert.equal(loader.getAllResponseHeaders(), 'x-a: 1');
+  loader.load({ url: 'seg2.woff2' }, {}, { onSuccess: (resp) => { received = resp; } });
+  assert.equal(fixes, 1);
+  assert.ok(received && received.data instanceof ArrayBuffer);
+  assert.equal(loader.abort(), 'aborted');
+  loader.destroy();
+  assert.equal(loader.context, null);
+  assert.equal(loader.stats, null);
+  assert.deepEqual(calls, ['load', 'abort', 'destroy']);
 });
