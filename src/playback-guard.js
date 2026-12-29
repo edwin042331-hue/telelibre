@@ -51,6 +51,13 @@ export function createStallWatch() {
         if (!info.starting && kicks < 1) { kicks++; lastMoveAt = now; return 'kick'; }
         return 'dead';
       }
+      // Tope total al arrancar: evita esperas de 90-180 s cuando el servidor gotea bytes o hls.js reintenta seg[0].
+      if (info.starting) {
+        const startCap = info.canFailover
+          ? (info.resuming ? 28000 : 20000)
+          : (info.live ? 22000 : (info.resuming ? 45000 : 35000));
+        if (now - since >= startCap) return 'dead';
+      }
       // Llegan datos, pero a cuentagotas: si hay otra fuente vale la pena probarla.
       if (info.canFailover && now - since >= (info.live ? 25000 : 60000)) return 'dead';
       return 'wait';

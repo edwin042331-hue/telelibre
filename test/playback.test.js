@@ -139,6 +139,19 @@ test('parado: mientras lleguen datos se espera; si no llega nada, se reintenta y
   assert.equal(sk.check(12000, { bytes: 0, seeking: true }), 'wait');
   assert.equal(sk.check(19500, { bytes: 0, seeking: true }), 'kick');
   assert.equal(sk.check(38000, { bytes: 0, seeking: true }), 'dead');
+  // Tope total al arrancar con bytes goteando (evita esperas eternas en seg[0]).
+  const checkStartCap = (opts, waitAtSec, deadAtSec) => {
+    const sw = createStallWatch();
+    sw.begin(1, 0);
+    for (let s = 1; s <= waitAtSec; s++) {
+      assert.equal(sw.check(1 + s * 1000, Object.assign({ bytes: s * 100, starting: true }, opts)), 'wait');
+    }
+    assert.equal(sw.check(1 + deadAtSec * 1000, Object.assign({ bytes: deadAtSec * 100, starting: true }, opts)), 'dead');
+  };
+  checkStartCap({ canFailover: true }, 19, 20);
+  checkStartCap({ resuming: true, canFailover: true }, 27, 28);
+  checkStartCap({ canFailover: false }, 34, 35);
+  checkStartCap({ resuming: true, canFailover: false }, 44, 45);
 });
 
 test('saltos: la película no se adelanta sola, pero los adelantos del usuario se respetan', () => {

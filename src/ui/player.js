@@ -1312,16 +1312,20 @@ export function createPlayer(app) {
       stallWatch.begin(now, dataSignal());
       const curAttemptUrl = attempts[attempt] && attempts[attempt].url;
       const hasOtherServer = attempts.some((x, i) => i > attempt && x.url !== curAttemptUrl);
+      const hasBackupProvider = mode === 'movie' && !!item && item.src === 'poseidon' && !item.repelisOnly &&
+        recoveryCount < 2 &&
+        item._sourceProvider !== 'repelisplus' && item._sourceProvider !== 'cuevanas3' &&
+        (canUseRepelisPlus() || canUseCuevanaS3());
       const verdict = stallWatch.check(now, {
         bytes: dataSignal(),
         live: mode === 'live',
         starting: !attemptPlayed,
         resuming: !attemptPlayed && startAt > 30,
         seeking: !!(video.seeking || (now - lastSeekAt < 15000)),
-        canFailover: hasOtherServer
+        canFailover: hasOtherServer || hasBackupProvider
       });
       if (verdict === 'dead') {
-        if (hold && ahead > 1) releaseHold(); else sourceDead(stallWatch.elapsed(now) >= 58000);
+        if (hold && ahead > 1) releaseHold(); else sourceDead(!attemptPlayed || stallWatch.elapsed(now) >= 58000);
         return;
       }
       if (verdict === 'kick') kick();
