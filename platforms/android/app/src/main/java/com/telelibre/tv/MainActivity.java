@@ -90,6 +90,10 @@ public class MainActivity extends Activity {
     private final Set<String> repelisGatewayHosts = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private volatile String activeRepelisGatewayReferer = "https://watchhh.top/";
     private final Set<String> earnSharingHosts = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private final Set<String> vimeosCdnHosts = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private final Map<String, String> vimeosCodeCreds = new ConcurrentHashMap<>();
+    private final Map<String, String> vimeosHostCreds = new ConcurrentHashMap<>();
+    private volatile String lastVimeosCred = "";
     private final AtomicBoolean apkUpdating = new AtomicBoolean(false);
     private final Object tvProviderLock = new Object();
     private Runnable pendingPauseTask = null;
@@ -820,6 +824,105 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean hasCuevanaProxy() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public void registerVimeosStream(final String fileCode, final String host, final String credential) {
+            if (credential == null) return;
+            String cleanCred = credential.trim();
+            if (!cleanCred.matches("^[0-9a-fA-F]{32,128}$")) return;
+            if (vimeosCodeCreds.size() > 64) vimeosCodeCreds.clear();
+            if (vimeosHostCreds.size() > 64) vimeosHostCreds.clear();
+            if (vimeosCdnHosts.size() > 64) vimeosCdnHosts.clear();
+            if (fileCode != null) {
+                String cleanCode = fileCode.trim();
+                if (cleanCode.matches("^[a-zA-Z0-9_-]{4,64}$")) {
+                    vimeosCodeCreds.put(cleanCode, cleanCred);
+                }
+            }
+            if (host != null) {
+                String cleanHost = host.trim().toLowerCase(Locale.US);
+                if (!cleanHost.isEmpty() && cleanHost.length() <= 128 && cleanHost.matches("^[a-z0-9.-]+$") && !isBlockedPrivateHost(cleanHost)) {
+                    vimeosCdnHosts.add(cleanHost);
+                    vimeosHostCreds.put(cleanHost, cleanCred);
+                }
+            }
+            lastVimeosCred = cleanCred;
+        }
+
+        @JavascriptInterface
+        public boolean postVimeosForm(final String reqId, final String embedUrl, final String formBody) {
+            if (reqId == null || reqId.isEmpty() || reqId.length() > 64) return false;
+            if (formBody == null || formBody.length() > 16384) return false;
+            if (embedUrl == null || embedUrl.isEmpty()) return false;
+            final Uri parsed = Uri.parse(embedUrl);
+            final String scheme = parsed.getScheme();
+            final String rawHost = parsed.getHost();
+            final String path = parsed.getPath();
+            if (scheme == null || !"https".equalsIgnoreCase(scheme) || rawHost == null || path == null) return false;
+            final String host = rawHost.toLowerCase(Locale.US);
+            if ((!"vimeos.net".equals(host) && !host.endsWith(".vimeos.net")) || isBlockedPrivateHost(host)) return false;
+            if (!path.startsWith("/embed-")) return false;
+            new Thread(() -> {
+                HttpURLConnection conn = null;
+                int code = 0;
+                String respText = "";
+                try {
+                    byte[] payload = formBody.getBytes(StandardCharsets.UTF_8);
+                    conn = (HttpURLConnection) new URL(embedUrl).openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(8000);
+                    conn.setReadTimeout(10000);
+                    conn.setRequestMethod("POST");
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+                    conn.setRequestProperty("Origin", "https://" + host);
+                    conn.setRequestProperty("Referer", embedUrl);
+                    conn.setRequestProperty("User-Agent", REPELIS_UA);
+                    conn.setRequestProperty("Accept", "text/html,*/*");
+                    conn.setRequestProperty("Accept-Encoding", "gzip, deflate");
+                    conn.setFixedLengthStreamingMode(payload.length);
+                    try (OutputStream out = conn.getOutputStream()) {
+                        out.write(payload);
+                    }
+                    code = conn.getResponseCode();
+                    InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                    if (in != null) {
+                        String ce = conn.getContentEncoding();
+                        if (ce != null) {
+                            String ceLower = ce.toLowerCase(Locale.US);
+                            if (ceLower.contains("gzip")) in = new GZIPInputStream(in);
+                            else if (ceLower.contains("deflate")) in = new InflaterInputStream(in);
+                        }
+                        try (InputStream body = in; ByteArrayOutputStream buf = new ByteArrayOutputStream()) {
+                            byte[] chunk = new byte[4096];
+                            int total = 0;
+                            int maxBytes = 262144;
+                            int n;
+                            while (total < maxBytes && (n = body.read(chunk, 0, Math.min(chunk.length, maxBytes - total))) > 0) {
+                                buf.write(chunk, 0, n);
+                                total += n;
+                            }
+                            respText = new String(buf.toByteArray(), StandardCharsets.UTF_8);
+                        }
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "postVimeosForm falló: " + e);
+                    code = 0;
+                    respText = "";
+                } finally {
+                    if (conn != null) {
+                        try { conn.disconnect(); } catch (Exception ignored) {}
+                    }
+                }
+                js("window.__telelibreVimeosPost && window.__telelibreVimeosPost(" + JSONObject.quote(reqId) + "," + code + "," + JSONObject.quote(respText) + ")");
+            }).start();
+            return true;
+        }
+
+        @JavascriptInterface
         public boolean syncBeacon(final String url, final String jsonBody) {
             if (url == null || !url.startsWith("https://telelibre-cuentas.netlify.app/")) return false;
             if (jsonBody == null || jsonBody.isEmpty() || jsonBody.length() > 200000) return false;
@@ -1079,6 +1182,39 @@ public class MainActivity extends Activity {
                 || earnSharingHosts.contains(host);
     }
 
+    private boolean isVimeosStreamUrl(String host, Uri uri) {
+        if ("vimeos.zip".equals(host) || host.endsWith(".vimeos.zip") || vimeosCdnHosts.contains(host)) {
+            return true;
+        }
+        if (("vimeos.net".equals(host) || host.endsWith(".vimeos.net")) && uri != null) {
+            String path = uri.getPath() != null ? uri.getPath().toLowerCase(Locale.US) : "";
+            String query = uri.getQuery() != null ? uri.getQuery().toLowerCase(Locale.US) : "";
+            return path.contains("/hls") || query.contains("pg=");
+        }
+        return false;
+    }
+
+    private String lookupVimeosCred(String host, Uri uri) {
+        if (uri != null) {
+            String fr = uri.getQueryParameter("fr");
+            if (fr != null && !fr.isEmpty()) {
+                String c = vimeosCodeCreds.get(fr);
+                if (c != null && !c.isEmpty()) return c;
+            }
+            String path = uri.getPath();
+            if (path != null && !path.isEmpty()) {
+                for (Map.Entry<String, String> entry : vimeosCodeCreds.entrySet()) {
+                    if (path.contains("/" + entry.getKey() + "_") || path.contains("/" + entry.getKey() + "/")) {
+                        return entry.getValue();
+                    }
+                }
+            }
+        }
+        String hc = vimeosHostCreds.get(host);
+        if (hc != null && !hc.isEmpty()) return hc;
+        return lastVimeosCred;
+    }
+
     private WebResourceResponse interceptRepelisRequest(WebResourceRequest request) {
         if (request == null || request.getUrl() == null) return null;
         Uri uri = request.getUrl();
@@ -1090,6 +1226,7 @@ public class MainActivity extends Activity {
 
         String referer = null;
         String origin = null;
+        String xvsPlayback = null;
         if ("repelisplus.my".equals(host) || host.endsWith(".repelisplus.my")) {
             referer = "https://repelisplus.my/";
         } else if (isRepelisGatewayHost(host)) {
@@ -1101,6 +1238,13 @@ public class MainActivity extends Activity {
         } else if ("ibra.lat".equals(host) || host.endsWith(".ibra.lat") || repelisCdnHosts.contains(host)) {
             referer = "https://nupload.my/";
             origin = "https://nupload.my";
+        } else if ("cuevanas3.pro".equals(host) || host.endsWith(".cuevanas3.pro")) {
+            referer = "https://cuevanas3.pro/";
+        } else if (isVimeosStreamUrl(host, uri)) {
+            referer = "https://vimeos.net/";
+            xvsPlayback = lookupVimeosCred(host, uri);
+        } else if ("vimeos.net".equals(host) || host.endsWith(".vimeos.net")) {
+            referer = "https://cuevanas3.pro/";
         } else {
             return null;
         }
@@ -1110,7 +1254,7 @@ public class MainActivity extends Activity {
             Map<String, String> optHeaders = new HashMap<>();
             optHeaders.put("Access-Control-Allow-Origin", "*");
             optHeaders.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
-            optHeaders.put("Access-Control-Allow-Headers", "Range, *");
+            optHeaders.put("Access-Control-Allow-Headers", "Range, X-XVS-Playback, *");
             return new WebResourceResponse("text/plain", "UTF-8", 204, "No Content", optHeaders, new ByteArrayInputStream(new byte[0]));
         }
         if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) return null;
@@ -1131,9 +1275,11 @@ public class MainActivity extends Activity {
             String currentUrl = uri.toString();
             String hopReferer = referer;
             String hopOrigin = origin;
+            String hopXvsPlayback = xvsPlayback;
             int code = 0;
             for (int hop = 0; hop < 5; hop++) {
                 URL targetUrl = new URL(currentUrl);
+                Uri hopUri = Uri.parse(currentUrl);
                 String hopHost = targetUrl.getHost() != null ? targetUrl.getHost().toLowerCase(Locale.US) : "";
                 if (isBlockedPrivateHost(hopHost)) {
                     throw new IOException("Host bloqueado en redirección: " + hopHost);
@@ -1141,21 +1287,39 @@ public class MainActivity extends Activity {
                 if ("repelisplus.my".equals(hopHost) || hopHost.endsWith(".repelisplus.my")) {
                     hopReferer = "https://repelisplus.my/";
                     hopOrigin = null;
+                    hopXvsPlayback = null;
                 } else if (isRepelisGatewayHost(hopHost)) {
                     hopReferer = "https://repelisplus.my/";
                     hopOrigin = null;
+                    hopXvsPlayback = null;
                 } else if ("nupload.my".equals(hopHost) || hopHost.endsWith(".nupload.my")) {
                     hopReferer = activeRepelisGatewayReferer;
                     hopOrigin = null;
+                    hopXvsPlayback = null;
                 } else if (isEarnSharingHost(hopHost)) {
                     hopReferer = "https://" + hopHost + "/";
                     hopOrigin = null;
+                    hopXvsPlayback = null;
                 } else if ("ibra.lat".equals(hopHost) || hopHost.endsWith(".ibra.lat") || repelisCdnHosts.contains(hopHost)) {
                     hopReferer = "https://nupload.my/";
                     hopOrigin = "https://nupload.my";
+                    hopXvsPlayback = null;
+                } else if ("cuevanas3.pro".equals(hopHost) || hopHost.endsWith(".cuevanas3.pro")) {
+                    hopReferer = "https://cuevanas3.pro/";
+                    hopOrigin = null;
+                    hopXvsPlayback = null;
+                } else if (isVimeosStreamUrl(hopHost, hopUri)) {
+                    hopReferer = "https://vimeos.net/";
+                    hopOrigin = null;
+                    hopXvsPlayback = lookupVimeosCred(hopHost, hopUri);
+                } else if ("vimeos.net".equals(hopHost) || hopHost.endsWith(".vimeos.net")) {
+                    hopReferer = "https://cuevanas3.pro/";
+                    hopOrigin = null;
+                    hopXvsPlayback = null;
                 } else {
                     hopReferer = null;
                     hopOrigin = null;
+                    hopXvsPlayback = null;
                 }
 
                 conn = (HttpURLConnection) targetUrl.openConnection();
@@ -1170,6 +1334,9 @@ public class MainActivity extends Activity {
                 conn.setRequestProperty("Connection", "keep-alive");
                 if (hopReferer != null) conn.setRequestProperty("Referer", hopReferer);
                 if (hopOrigin != null) conn.setRequestProperty("Origin", hopOrigin);
+                if (hopXvsPlayback != null && !hopXvsPlayback.isEmpty()) {
+                    conn.setRequestProperty("X-XVS-Playback", hopXvsPlayback);
+                }
                 if (rangeHeader != null) conn.setRequestProperty("Range", rangeHeader);
 
                 code = conn.getResponseCode();

@@ -9,7 +9,7 @@ import { VOD_SOURCES, isVodSourceOn } from '../vod.js';
 import { platform, platformLabel } from '../platform.js';
 import { load, storageUsage, profiles, activeProfile, removeProfile, PROFILES_FROZEN } from '../store.js';
 import { recentErrors, clearErrors, recentTrace, clearTrace } from '../diag.js';
-import { canUseRepelisPlus } from '../resolvers.js';
+import { canUseRepelisPlus, canUseCuevanaS3 } from '../resolvers.js';
 import { getPoseidonCatalogStatus } from '../poseidon.js';
 import { available as hasAccounts, username, statusText, diagDeviceId } from '../sync.js';
 import { formatClock } from './format.js';
@@ -219,6 +219,7 @@ export function createSettingsScreen(app) {
     const net = load('net', null);
     list.appendChild(item('Velocidad medida en esta TV', net && net.bw > 0 ? ((net.bw / 1000000).toFixed(1) + ' Mbps · ' + formatClock(new Date(net.at))) : 'Sin medición aún (reproduce un video)', () => {}));
     list.appendChild(item('Respaldo RepelisPlus', canUseRepelisPlus() ? 'Activo (proxy nativo)' : 'Inactivo (requiere app TV)', () => {}));
+    list.appendChild(item('Respaldo CuevanaS3', canUseCuevanaS3() ? 'Activo (proxy nativo)' : 'Inactivo (requiere APK v1.19+)', () => {}));
     if (hasAccounts() && username()) {
       list.appendChild(item('Enviar log de diagnóstico a la nube', 'Equipo: ' + diagDeviceId() + ' · OK para enviar', () => {
         app.toast('Enviando diagnóstico…');

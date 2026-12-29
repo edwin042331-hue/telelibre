@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { INITIAL_POSEIDON_MOVIES, buildPoseidonRows, formatPoseidonMovie, hasPoseidonSource, hasDirectPoseidonServer, loadPoseidonBrowsePage, loadPoseidonLatestEpisodes, refreshPoseidonSeriesSeasons, parsePoseidonHomeMovies, syncPoseidonCatalogItem, autoUpgradeCamFromLiveFeed, matchesSearchQuery, getPoseidonCatalogStatus } from '../src/poseidon.js';
-import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, resolveRepelisPlus, resolveSingleDescriptor, searchRepelisLive, inspectRepelisTitle, loadRepelisLiveFeed, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers, deriveQualityForLang, hasPendingCamUpgrade, isCamQualityTag, isHdQualityTag, resetResolverHealth, reportStreamStall, isHostCooled, extractBalancedJsonObject, decodeNuploadPage, normalizeRepelisSlug, extractRepelisGatewayUrl, encryptEarnSharing, decryptEarnSharing } from '../src/resolvers.js';
+import { resolveDood, resolvePoseidon, resolvePoseidonUrls, resolveVidara, resolveVidHide, resolveStreamWish, resolveRepelisPlus, resolveCuevanaS3, canUseCuevanaS3, extractVimeosForm, parseVimeosPlaybackResponse, parseCuevanaEmbedLangs, pickBestCuevanaPost, resolveSingleDescriptor, searchRepelisLive, inspectRepelisTitle, loadRepelisLiveFeed, refreshPoseidonUrls, unpackDeanEdwards, fetchLiveServers, probePoseidonLanguages, probePoseidonHealth, isVidHideHost, extractVidHideCode, findSlugLive, isResolvableServer, deriveQualityFromServers, deriveQualityForLang, hasPendingCamUpgrade, isCamQualityTag, isHdQualityTag, resetResolverHealth, reportStreamStall, isHostCooled, extractBalancedJsonObject, decodeNuploadPage, normalizeRepelisSlug, extractRepelisGatewayUrl, encryptEarnSharing, decryptEarnSharing } from '../src/resolvers.js';
 import { inspectMediaStatus, healPoseidonItem } from '../src/engine.js';
 import { itemTags } from '../src/ui/format.js';
 import { attemptsFor, PROVIDER_ATTEMPT_ORDER } from '../src/player-attempts.js';
@@ -1711,7 +1711,7 @@ test('Fallback Poseidon -> RepelisPlus: 9-1-1 T2:E5 caído, Poseidon sano no con
     assert.ok(ep4Refreshed[0].startsWith('https://sb2.ibra.lat/?s=SESZ_k_911_2x4_'));
 
     // 5. player-attempts fuerza hls.js para URLs de RepelisPlus en TV y expone orden poseidon -> repelisplus
-    assert.deepEqual(PROVIDER_ATTEMPT_ORDER, ['poseidon', 'repelisplus']);
+    assert.deepEqual(PROVIDER_ATTEMPT_ORDER, ['poseidon', 'cuevanas3', 'repelisplus']);
     const tvAttempts = attemptsFor(['https://sb2.ibra.lat/?s=abc123def456'], { isTV: true });
     assert.equal(tvAttempts[0].engine, 'hls');
     assert.equal(tvAttempts[1].engine, 'native');
@@ -3218,5 +3218,197 @@ test('v1.18.4: StreamWish detecta todayfiles-play.com (HTML > 3500 bytes) y Repe
     globalThis.window = oldWindow;
     resetResolverHealth();
     globalThis.fetch = oldFetch;
+  }
+});
+
+test('v1.19.0: CuevanaS3 (vimeos) helpers, puente nativo, prioridad HD>CAM, caché y rescate de 9-1-1 T3:E4', async () => {
+  // 1) extractVimeosForm: atributos desordenados, comillas simples, entidades HTML y rechazo sin pg_challenge
+  const formHtml = `
+    <form method="post" id='playback' action="/embed-abc123.html">
+      <input value="embed" name="op" type="hidden">
+      <input type='hidden' name='file_code' value='abc123'>
+      <input name="pg_challenge" value="pg1.test&amp;ok">
+      <input name="pg_credential" value="deadbeef">
+    </form>`;
+  const form = extractVimeosForm(formHtml);
+  assert.ok(form);
+  assert.equal(form.fields.op, 'embed');
+  assert.equal(form.fields.file_code, 'abc123');
+  assert.equal(form.fields.pg_challenge, 'pg1.test&ok');
+  assert.ok(form.formBody.includes('pg_challenge=pg1.test%26ok'));
+  assert.equal(extractVimeosForm('<form id="playback"><input name="file_code" value="abc"></form>'), null);
+
+  // 2) parseVimeosPlaybackResponse: \/ escapados, fileCode desde fr= / path y rechazo de host privado
+  const credHex = 'a'.repeat(64);
+  const pb1 = parseVimeosPlaybackResponse(
+    `var cfg = {"credential":"${credHex}","stream_urls":["https:\\/\\/p4.vimeos.zip\\/hls2\\/pg\\/03\\/00012\\/204612xkrs9f_,n,h,.urlset\\/master.m3u8?pg=123&fr=204612xkrs9f"]};`,
+    'fallback1'
+  );
+  assert.ok(pb1);
+  assert.equal(pb1.credential, credHex);
+  assert.equal(pb1.fileCode, '204612xkrs9f');
+  assert.equal(pb1.host, 'p4.vimeos.zip');
+  assert.ok(pb1.streamUrl.startsWith('https://p4.vimeos.zip/hls2/pg/'));
+  const pbPath = parseVimeosPlaybackResponse(
+    `credential: '${credHex}', url: 'https://s14.vimeos.net/hls2/pg/03/00016/9dqys4bxi21j_h/master.m3u8?pg=99'`,
+    'fallback2'
+  );
+  assert.equal(pbPath.fileCode, '9dqys4bxi21j');
+  assert.equal(parseVimeosPlaybackResponse(`"credential":"${credHex}","stream_urls":["https://127.0.0.1/master.m3u8"]`, 'x'), null);
+
+  // 3) parseCuevanaEmbedLangs
+  assert.deepEqual(parseCuevanaEmbedLangs('Latino'), ['latino']);
+  assert.deepEqual(parseCuevanaEmbedLangs('Español Latino'), ['latino']);
+  assert.deepEqual(parseCuevanaEmbedLangs('Castellano'), ['castellano']);
+  assert.deepEqual(parseCuevanaEmbedLangs('Español'), ['castellano']);
+  assert.deepEqual(parseCuevanaEmbedLangs('Subtitulado'), ['english']);
+  assert.deepEqual(parseCuevanaEmbedLangs('Latino - Inglés'), ['latino', 'english']);
+  assert.deepEqual(parseCuevanaEmbedLangs('Latino - Ingles - Portugues'), ['latino', 'english']);
+
+  // 4) pickBestCuevanaPost: póster TMDB exacto, título+año y rechazo de remake (>2 años)
+  const targetMovie = {
+    type: 'movie',
+    name: 'Buscando un amigo para el fin del mundo',
+    year: 2012,
+    poster: 'https://image.tmdb.org/t/p/w342/2a84AnE698LHT4fMvc89Enth9Mx.jpg'
+  };
+  const posts = [
+    { _id: 1, type: 'movies', title: 'Buscando un amigo para el fin del mundo (2025)', release_date: '2025-01-01', poster: '/differentHash1234567890.jpg' },
+    { _id: 26163, type: 'movies', title: 'Buscando un amigo para el fin del mundo (2012)', release_date: '2012-06-22', poster: '/2a84AnE698LHT4fMvc89Enth9Mx.jpg' }
+  ];
+  assert.equal(pickBestCuevanaPost(posts, targetMovie)._id, 26163);
+  assert.equal(pickBestCuevanaPost([posts[0]], targetMovie), null);
+
+  // 5) attemptsFor fuerza hls para URLs de vimeos
+  const vAttempts = attemptsFor(['https://p4.vimeos.zip/hls2/pg/03/abc/master.m3u8?pg=1'], { isTV: true });
+  assert.equal(vAttempts[0].engine, 'hls');
+  assert.equal(vAttempts[1].engine, 'native');
+
+  // 6) canUseCuevanaS3 devuelve false en Node sin forceCuevana y true con proxy nativo v1.19+
+  assert.equal(canUseCuevanaS3(), false);
+  assert.equal(canUseCuevanaS3({ forceCuevana: true }), true);
+
+  // 7) Flujo completo: Poseidon caído en 9-1-1 T3:E4 -> rescata CuevanaS3 Latino 720p (HD > CAM) usando puente nativo, caché y refresh
+  const oldFetch = globalThis.fetch;
+  const oldWindow = globalThis.window;
+  const registered = [];
+  let postCalls = 0;
+  let playerCalls = 0;
+  const credA = 'b'.repeat(64);
+  const credB = 'c'.repeat(64);
+
+  globalThis.window = {
+    TeleLibreNative: {
+      hasCuevanaProxy: () => true,
+      hasHeaderProxy: () => false,
+      registerVimeosStream: (fc, host, cred) => registered.push({ fc, host, cred }),
+      postVimeosForm: (reqId, embedUrl, formBody) => {
+        postCalls++;
+        assert.ok(embedUrl.startsWith('https://vimeos.net/embed-'));
+        assert.ok(formBody.includes('pg_challenge='));
+        const cred = postCalls === 1 ? credA : credB;
+        const m3u8 = `https://p4.vimeos.zip/hls2/pg/03/00012/ep304test_h/master.m3u8?pg=${postCalls}&fr=ep304test`;
+        setTimeout(() => {
+          globalThis.window.__telelibreVimeosPost(reqId, 200, JSON.stringify({ credential: cred, stream_urls: [m3u8] }));
+        }, 5);
+        return true;
+      }
+    }
+  };
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('cuevanas3.pro/wp-api/v1/search?q=9-1-1&postType=tvshows')) {
+      return { ok: true, status: 200, url: u, text: async () => JSON.stringify({ data: { posts: [{ _id: 58132, type: 'tvshows', title: '9-1-1 (2018)', release_date: '2018-01-03', poster: '/n3IbaTXhPsnP68I5wsoKe7vchgS.jpg' }] } }) };
+    }
+    if (u.includes('cuevanas3.pro/wp-api/v1/single/episodes/list?_id=58132&season=3')) {
+      return { ok: true, status: 200, url: u, text: async () => JSON.stringify({ data: { posts: [{ _id: 58167, season_number: 3, episode_number: 4 }], pagination: { last_page: 1 } } }) };
+    }
+    if (u.includes('cuevanas3.pro/wp-api/v1/player?postId=58167')) {
+      playerCalls++;
+      return {
+        ok: true,
+        status: 200,
+        url: u,
+        text: async () => JSON.stringify({
+          data: {
+            embeds: [
+              { server: 'Online', language: 'Latino', quality: 'CAM', url: 'https://cuevanas3.pro/player.php?t=camtok&server=vimeos' },
+              { server: 'LaMovie', language: 'Latino - Inglés', quality: 'HD 720p', url: 'https://cuevanas3.pro/player.php?t=hdtok&server=vimeos' },
+              { server: 'LaMovie', language: 'Latino - Inglés', quality: 'Dual 1080p', url: 'https://cuevanas3.pro/player.php?t=vidtok&server=videoapp' }
+            ]
+          }
+        })
+      };
+    }
+    if (u.includes('cuevanas3.pro/player.php?t=hdtok&server=vimeos')) {
+      return { ok: true, status: 200, url: u, text: async () => '<iframe src="https://vimeos.net/embed-ep304test.html"></iframe>' };
+    }
+    if (u.includes('vimeos.net/embed-ep304test.html')) {
+      return {
+        ok: true,
+        status: 200,
+        url: u,
+        text: async () => '<form id="playback"><input name="op" value="embed"><input name="file_code" value="ep304test"><input name="pg_challenge" value="pg1.xyz"></form>'
+      };
+    }
+    if (u.includes('poseidonhd2.co') || u.includes('vidhide')) {
+      return { ok: false, status: 404, url: u, text: async () => 'Not found' };
+    }
+    throw new Error('Unexpected fetch: ' + u);
+  };
+
+  try {
+    resetResolverHealth();
+    assert.equal(canUseCuevanaS3(), true);
+    const ep = {
+      type: 'episode',
+      src: 'poseidon',
+      seriesName: '9-1-1',
+      season: 3,
+      number: 4,
+      slug: 'series/75219/9-1-1/seasons/3/episodes/4',
+      servers: { latino: [{ type: 'vidhide', code: 'dead304', quality: 'HD' }] }
+    };
+    const urls = await resolvePoseidonUrls(ep, 'latino');
+    assert.equal(urls[0], 'https://p4.vimeos.zip/hls2/pg/03/00012/ep304test_h/master.m3u8?pg=1&fr=ep304test');
+    assert.equal(ep._sourceProvider, 'cuevanas3');
+    assert.equal(ep._winnerProvider, 'cuevanas3');
+    assert.equal(ep._actualLang, 'latino');
+    assert.equal(ep._actualQuality, '720p', 'Debe priorizar HD 720p sobre CAM');
+    assert.deepEqual(ep._cuevanaLanguages, ['latino', 'english']);
+    assert.equal(registered[0].fc, 'ep304test');
+    assert.equal(registered[0].host, 'p4.vimeos.zip');
+    assert.equal(registered[0].cred, credA);
+    assert.equal(postCalls, 1);
+
+    // Segunda llamada reutiliza caché (no vuelve a hacer POST) y re-registra la credencial
+    const cachedUrl = await resolveCuevanaS3(ep, { lang: 'latino' });
+    assert.equal(cachedUrl, urls[0]);
+    assert.equal(postCalls, 1);
+
+    // refreshPoseidonUrls invalida caché y regenera token+credencial
+    const refreshed = await refreshPoseidonUrls(ep, 'latino');
+    assert.equal(refreshed[0], 'https://p4.vimeos.zip/hls2/pg/03/00012/ep304test_h/master.m3u8?pg=2&fr=ep304test');
+    assert.equal(postCalls, 2);
+    assert.equal(registered[registered.length - 1].cred, credB);
+    assert.ok(playerCalls >= 2);
+
+    // Etiqueta honesta CAM cuando solo hay CAM
+    const camOnly = { type: 'movie', name: 'Estreno CAM', year: 2026 };
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('/search?')) return { ok: true, status: 200, url: u, text: async () => JSON.stringify({ data: { posts: [{ _id: 901, type: 'movies', title: 'Estreno CAM (2026)', release_date: '2026-12-01' }] } }) };
+      if (u.includes('/player?postId=901')) return { ok: true, status: 200, url: u, text: async () => JSON.stringify({ data: { embeds: [{ server: 'LaMovie', language: 'Latino', quality: 'CAM', url: 'https://cuevanas3.pro/player.php?t=cam&server=vimeos' }] } }) };
+      if (u.includes('player.php?t=cam')) return { ok: true, status: 200, url: u, text: async () => '<iframe src="https://vimeos.net/embed-ep304test.html"></iframe>' };
+      if (u.includes('vimeos.net/embed-ep304test.html')) return { ok: true, status: 200, url: u, text: async () => '<form id="playback"><input name="op" value="embed"><input name="file_code" value="ep304test"><input name="pg_challenge" value="pg1.xyz"></form>' };
+      throw new Error('Unexpected CAM fetch: ' + u);
+    };
+    await resolveCuevanaS3(camOnly, { lang: 'latino', bypassCache: true });
+    assert.equal(camOnly._actualQuality, 'CAM');
+  } finally {
+    globalThis.window = oldWindow;
+    globalThis.fetch = oldFetch;
+    resetResolverHealth();
   }
 });

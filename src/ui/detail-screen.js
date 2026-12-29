@@ -7,7 +7,7 @@ import { itemTags, formatTime, formatAudioLabel } from './format.js';
 import { getProgress, isFavorite, toggleFavorite } from '../store.js';
 import { resolveMovie } from '../vod.js';
 import { hasPoseidonSource, getPoseidonMoviesSync, searchPoseidonLive } from '../poseidon.js';
-import { resolvePoseidonUrls, isResolvableServer, canUseRepelisPlus, inspectRepelisTitle, deriveQualityForLang, hasPendingCamUpgrade, normalizePoseidonLang } from '../resolvers.js';
+import { resolvePoseidonUrls, isResolvableServer, canUseRepelisPlus, canUseCuevanaS3, inspectRepelisTitle, deriveQualityForLang, hasPendingCamUpgrade, normalizePoseidonLang } from '../resolvers.js';
 import { inspectMediaStatus, healPoseidonItem } from '../engine.js';
 
 export function createDetailScreen(app) {
@@ -83,7 +83,7 @@ export function createDetailScreen(app) {
         if (my !== token || movie !== selected || selectedLang !== targetLang || !Array.isArray(urls) || !urls.length) return;
         const actualNorm = normalizePoseidonLang(selected._actualLang || '');
         const wantNorm = normalizePoseidonLang(targetLang || 'latino');
-        if (actualNorm && actualNorm !== wantNorm && canUseRepelisPlus()) return;
+        if (actualNorm && actualNorm !== wantNorm && (canUseRepelisPlus() || canUseCuevanaS3())) return;
         resolved = { urls, subtitles: [], duration: selected.runtime || selected.duration || 7200 };
         resolvedLang = targetLang;
         renderEngineNote();
@@ -200,7 +200,7 @@ export function createDetailScreen(app) {
       actions.appendChild(button('clock', 'Próximamente en la Cartelera', () => {
         app.toast('Este título aún no tiene enlaces de video disponibles.');
       }, true));
-    } else if (movie.src === 'poseidon' && inspectMediaStatus(movie).totalCount > 0 && inspectMediaStatus(movie).directCount === 0 && !canUseRepelisPlus()) {
+    } else if (movie.src === 'poseidon' && inspectMediaStatus(movie).totalCount > 0 && inspectMediaStatus(movie).directCount === 0 && !(canUseRepelisPlus() || canUseCuevanaS3())) {
       const selectedRef = movie;
       const myRef = token;
       actions.appendChild(button('restart', 'Re-verificar servidores en vivo', () => {

@@ -512,6 +512,10 @@ app.switchPlayerAudio = function (curItem, nextLangName, curTime, opts) {
     if (Array.isArray(probe._repelisLanguages) && probe._repelisLanguages.length) {
       curItem._repelisLanguages = probe._repelisLanguages.slice();
     }
+    if (probe._cuevanaPostId) curItem._cuevanaPostId = probe._cuevanaPostId;
+    if (Array.isArray(probe._cuevanaLanguages) && probe._cuevanaLanguages.length) {
+      curItem._cuevanaLanguages = probe._cuevanaLanguages.slice();
+    }
     if (probe.servers) curItem.servers = probe.servers;
     if (probe.quality) curItem.quality = probe.quality;
     if (probe.languages) curItem.languages = probe.languages;
@@ -539,6 +543,10 @@ app.switchPlayerAudio = function (curItem, nextLangName, curTime, opts) {
       if (Array.isArray(curItem._repelisLanguages) && curItem._repelisLanguages.length) {
         origEp._repelisLanguages = curItem._repelisLanguages.slice();
       }
+      if (Array.isArray(curItem._cuevanaLanguages) && curItem._cuevanaLanguages.length) {
+        origEp._cuevanaLanguages = curItem._cuevanaLanguages.slice();
+      }
+      if (curItem._cuevanaPostId) origEp._cuevanaPostId = curItem._cuevanaPostId;
       if (curItem.servers) origEp.servers = curItem.servers;
       if (curItem.quality) origEp.quality = curItem.quality;
     }
@@ -653,10 +661,12 @@ function preloadNextEpisode(curEp, nextEp, langPref) {
     return;
   }
   const allowRepelis = !!(nextEp.repelisOnly || (curEp && curEp._sourceProvider === 'repelisplus'));
+  const allowCuevana = !!(curEp && curEp._sourceProvider === 'cuevanas3');
   const prefProv = (curEp && (curEp._sourceProvider || curEp._winnerProvider)) || '';
   resolvePoseidonUrls(nextEp, wantLang, {
     quietWarm: true,
     skipRepelis: !allowRepelis,
+    skipCuevana: !allowCuevana,
     preferredProvider: prefProv
   }).then(urls => {
     if (!Array.isArray(urls) || !urls.length) return;
@@ -669,6 +679,8 @@ function preloadNextEpisode(curEp, nextEp, langPref) {
       winnerProvider: nextEp._winnerProvider || '',
       repelisSlug: nextEp._repelisSlug || '',
       repelisLanguages: Array.isArray(nextEp._repelisLanguages) ? nextEp._repelisLanguages.slice() : [],
+      cuevanaPostId: nextEp._cuevanaPostId || 0,
+      cuevanaLanguages: Array.isArray(nextEp._cuevanaLanguages) ? nextEp._cuevanaLanguages.slice() : [],
       at: Date.now()
     };
   }).catch(() => {});
@@ -688,6 +700,10 @@ function consumePreloadedEpisode(ep, preferredLang) {
   if (p.repelisSlug) ep._repelisSlug = p.repelisSlug;
   if (Array.isArray(p.repelisLanguages) && p.repelisLanguages.length) {
     ep._repelisLanguages = p.repelisLanguages.slice();
+  }
+  if (p.cuevanaPostId) ep._cuevanaPostId = p.cuevanaPostId;
+  if (Array.isArray(p.cuevanaLanguages) && p.cuevanaLanguages.length) {
+    ep._cuevanaLanguages = p.cuevanaLanguages.slice();
   }
   ep._lastError = '';
   return p.urls.slice();

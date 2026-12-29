@@ -9,7 +9,7 @@ import { getProgress, clearProgress, isWatched, lastEpisodeOf, isFavorite, toggl
 import { loadSeasons } from '../pluto.js';
 import { loadPoseidonSeasons, refreshPoseidonSeriesSeasons } from '../poseidon.js';
 import { inspectMediaStatus, inspectEpisodeLive, healPoseidonItem } from '../engine.js';
-import { resolvePoseidonUrls, canUseRepelisPlus } from '../resolvers.js';
+import { resolvePoseidonUrls, canUseRepelisPlus, canUseCuevanaS3 } from '../resolvers.js';
 import { isLiteTV } from '../platform.js';
 
 export function createShowScreen(app) {
@@ -160,12 +160,12 @@ export function createShowScreen(app) {
       if (ep) ep._explicitLang = userPickedLang;
       const failOpt = { onResolveFail: () => handleEpisodeResolveFail(ep, list) };
       const st = inspectMediaStatus(ep);
-      if (st.totalCount > 0 && st.directCount === 0 && !canUseRepelisPlus()) {
+      if (st.totalCount > 0 && st.directCount === 0 && !(canUseRepelisPlus() || canUseCuevanaS3())) {
         const myLoad = token;
         app.toast('Comprobando enlaces en vivo del episodio…');
         healPoseidonItem(ep, { force: true }).then(res => {
           if (myLoad !== token || !el.classList.contains('active')) return;
-          if (res.status.directCount > 0 || canUseRepelisPlus()) {
+          if (res.status.directCount > 0 || canUseRepelisPlus() || canUseCuevanaS3()) {
             app.playEpisode(ep, list, list.indexOf(ep), resumeAt, selectedLang, failOpt);
           } else {
             const curIdx = list.indexOf(ep);
@@ -263,7 +263,7 @@ export function createShowScreen(app) {
     }
     if (series && series.src === 'poseidon') {
       const rawAvail = getSeriesLanguages();
-      const availLangs = (rawAvail.length > 1 || !canUseRepelisPlus()) ? rawAvail : POSEIDON_LANGS;
+      const availLangs = (rawAvail.length > 1 || !(canUseRepelisPlus() || canUseCuevanaS3())) ? rawAvail : POSEIDON_LANGS;
       if (!userPickedLang && availLangs.length && availLangs.indexOf(selectedLang) < 0) {
         selectedLang = availLangs.indexOf('latino') >= 0 ? 'latino' : availLangs[0];
       }

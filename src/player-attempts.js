@@ -1,6 +1,6 @@
 // Orden de intentos del reproductor: distingue archivos directos, HLS ofuscados (.woff / Vidara) y TV vs web.
 
-export const PROVIDER_ATTEMPT_ORDER = ['poseidon', 'repelisplus'];
+export const PROVIDER_ATTEMPT_ORDER = ['poseidon', 'cuevanas3', 'repelisplus'];
 
 export function isHlsUrl(url) {
   return !/\.(mp4|m4v|webm|mkv|mov|mp3|aac|ogg)(\?|$)/i.test(url);
@@ -27,6 +27,8 @@ export function attemptsFor(urls, opts) {
       url.indexOf('vidara') >= 0 ||
       url.indexOf('ibra.lat') >= 0 ||
       url.indexOf('nupload') >= 0 ||
+      url.indexOf('vimeos') >= 0 ||
+      /\/hls2?\/pg\//i.test(url) ||
       /[?&]s=[A-Za-z0-9_-]{32,}/.test(url) ||
       /\/master\.txt(?:\?|$)/i.test(url) ||
       /\/hls2?\/[A-Za-z0-9_-]+\/master\.m3u8\?token=/i.test(url);

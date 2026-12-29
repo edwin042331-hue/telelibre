@@ -5,6 +5,9 @@ import { recordTrace } from './diag.js';
 const cache = {};
 const HOST_COOLDOWN_MS = 3 * 60 * 1000;
 const REPELIS_CACHE_TTL = 30 * 60 * 1000;
+const CUEVANA_API = 'https://cuevanas3.pro/wp-api/v1';
+const CUEVANA_CACHE_TTL = 2 * 60 * 60 * 1000;
+const CUEVANA_META_TTL = 30 * 60 * 1000;
 const REPELIS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 const DEFAULT_REPELIS_GATEWAY = 'https://watchhh.top/bu/?key=';
 const hostFailUntil = {};
@@ -13,6 +16,11 @@ const providerLatencyMs = {};
 const repelisPageCache = {};
 const repelisStreamCache = {};
 const repelisSlugCache = {};
+const cuevanaSearchCache = {};
+const cuevanaEpisodesCache = {};
+const cuevanaStreamCache = {};
+const vimeosPostCallbacks = {};
+let vimeosPostSeq = 0;
 let activeRepelisGateway = DEFAULT_REPELIS_GATEWAY;
 
 export function resetResolverHealth() {
@@ -22,6 +30,9 @@ export function resetResolverHealth() {
   Object.keys(repelisPageCache).forEach(k => { delete repelisPageCache[k]; });
   Object.keys(repelisStreamCache).forEach(k => { delete repelisStreamCache[k]; });
   Object.keys(repelisSlugCache).forEach(k => { delete repelisSlugCache[k]; });
+  Object.keys(cuevanaSearchCache).forEach(k => { delete cuevanaSearchCache[k]; });
+  Object.keys(cuevanaEpisodesCache).forEach(k => { delete cuevanaEpisodesCache[k]; });
+  Object.keys(cuevanaStreamCache).forEach(k => { delete cuevanaStreamCache[k]; });
   activeRepelisGateway = DEFAULT_REPELIS_GATEWAY;
 }
 
@@ -76,12 +87,13 @@ function providerOf(c) {
   if (isVidHideHost(t) || t.indexOf('vidhide:') === 0) return 'vidhide';
   if (t.indexOf('vidara') >= 0) return 'vidara';
   if (t.indexOf('streamwish') >= 0 || t.indexOf('cdnwish') >= 0 || t.indexOf('embedwish') >= 0 || t.indexOf('asnwish') >= 0 || t.indexOf('earnsharing') >= 0 || t.indexOf('hlswish') >= 0) return 'streamwish';
+  if (t.indexOf('cuevanas3') >= 0 || t.indexOf('cuevana') >= 0 || t.indexOf('vimeos') >= 0) return 'cuevanas3';
   if (t.indexOf('repelisplus') >= 0 || t.indexOf('ibra.lat') >= 0 || t.indexOf('nupload') >= 0) return 'repelisplus';
   return '';
 }
 
 function isProviderCooled(c) {
-  const p = (c === 'vidhide' || c === 'vidara' || c === 'streamwish' || c === 'repelisplus') ? c : providerOf(c);
+  const p = (c === 'vidhide' || c === 'vidara' || c === 'streamwish' || c === 'cuevanas3' || c === 'repelisplus') ? c : providerOf(c);
   if (!p) return false;
   const until = providerFailUntil[p] || 0;
   if (until && until <= Date.now()) {
@@ -383,6 +395,494 @@ export function canUseRepelisPlus(opts) {
   } catch (e) {
     return false;
   }
+}
+
+export function canUseCuevanaS3(opts) {
+  if (opts && opts.forceCuevana === false) return false;
+  if (opts && opts.forceCuevana === true) return true;
+  try {
+    return typeof window !== 'undefined' &&
+      !!window.TeleLibreNative &&
+      typeof window.TeleLibreNative.hasCuevanaProxy === 'function' &&
+      !!window.TeleLibreNative.hasCuevanaProxy();
+  } catch (e) {
+    return false;
+  }
+}
+
+function registerVimeosStream(fileCode, host, credential) {
+  if (!credential) return;
+  try {
+    if (typeof window !== 'undefined' && window.TeleLibreNative && typeof window.TeleLibreNative.registerVimeosStream === 'function') {
+      window.TeleLibreNative.registerVimeosStream(String(fileCode || ''), String(host || ''), String(credential));
+    }
+  } catch (e) {}
+}
+
+function parseInputAttr(tag, name) {
+  const re = new RegExp('\\b' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s"\'=<>`]+))', 'i');
+  const m = tag.match(re);
+  if (!m) return '';
+  const raw = m[1] !== undefined ? m[1] : (m[2] !== undefined ? m[2] : (m[3] || ''));
+  return decodeHtmlEntities(raw);
+}
+
+/** Extrae y codifica los campos ocultos del formulario `#playback` de vimeos.net. */
+export function extractVimeosForm(html) {
+  if (!html || typeof html !== 'string') return null;
+  const fm = html.match(/<form[^>]*id=["']playback["'][^>]*>([\s\S]*?)<\/form>/i) ||
+    html.match(/<form[^>]*>([\s\S]*?pg_challenge[\s\S]*?)<\/form>/i);
+  if (!fm) return null;
+  const body = fm[1];
+  const fields = {};
+  const inputRe = /<input\b([^>]*?)>/gi;
+  let m;
+  while ((m = inputRe.exec(body)) !== null) {
+    const attrs = m[1] || '';
+    const name = parseInputAttr(attrs, 'name').trim();
+    if (!name) continue;
+    fields[name] = parseInputAttr(attrs, 'value');
+  }
+  if (!fields.file_code || !fields.pg_challenge) return null;
+  const pairs = [];
+  Object.keys(fields).forEach(k => {
+    pairs.push(encodeURIComponent(k) + '=' + encodeURIComponent(fields[k]));
+  });
+  return { fields, formBody: pairs.join('&') };
+}
+
+/** Extrae credencial X-XVS-Playback (64 hex) y URL master.m3u8 de la respuesta POST de vimeos.net. */
+export function parseVimeosPlaybackResponse(html, fallbackCode) {
+  if (!html || typeof html !== 'string') return null;
+  const clean = html.replace(/\\\//g, '/');
+  const credMatch = clean.match(/["']?credential["']?\s*[:=]\s*["']([0-9a-fA-F]{64})["']/i);
+  const arrMatch = clean.match(/stream_urls["']?\s*[:=]\s*\[\s*["'](https?:\/\/[^"'\s]+\.m3u8[^"'\s]*)["']/i);
+  const anyMatch = clean.match(/(https?:\/\/[a-z0-9.-]+\/[^"'\s<>]+\.m3u8[^"'\s<>]*)/i);
+  const streamUrl = (arrMatch && arrMatch[1]) || (anyMatch && anyMatch[1]) || '';
+  if (!streamUrl || streamUrl.indexOf('https://') !== 0) return null;
+  const host = hostOf(streamUrl);
+  if (!host || isPrivateOrBadHost(host)) return null;
+  const frMatch = streamUrl.match(/[?&]fr=([A-Za-z0-9_-]{4,64})(?:&|$)/i);
+  const pathPart = streamUrl.split('?')[0];
+  const pathCodeMatch = pathPart.match(/\/([A-Za-z0-9_-]{6,64})(?:_[lnhxo,]|,\.urlset)/i);
+  const fileCode = (frMatch && frMatch[1]) || (pathCodeMatch && pathCodeMatch[1]) || String(fallbackCode || '');
+  return {
+    credential: credMatch ? credMatch[1] : '',
+    streamUrl,
+    fileCode,
+    host
+  };
+}
+
+/** Normaliza etiquetas de idioma de CuevanaS3 ("Latino - Inglés", "Castellano", "Subtitulado", etc.). */
+export function parseCuevanaEmbedLangs(rawLang) {
+  const clean = String(rawLang || '').toLowerCase()
+    .replace(/[áàäâ]/g, 'a').replace(/[éèëê]/g, 'e')
+    .replace(/[íìïî]/g, 'i').replace(/[óòöô]/g, 'o')
+    .replace(/[úùüû]/g, 'u').replace(/ñ/g, 'n').trim();
+  if (!clean) return [];
+  const out = [];
+  const add = l => { if (out.indexOf(l) < 0) out.push(l); };
+  const hasLatino = clean.indexOf('latino') >= 0;
+  if (hasLatino) add('latino');
+  if (clean.indexOf('castellano') >= 0 || (clean.indexOf('espanol') >= 0 && !hasLatino)) add('castellano');
+  if (clean.indexOf('ingles') >= 0 || clean.indexOf('english') >= 0 || clean.indexOf('sub') >= 0) add('english');
+  return ['latino', 'castellano', 'english'].filter(l => out.indexOf(l) >= 0);
+}
+
+function stripYearSuffix(title) {
+  return String(title || '').replace(/\s*\(\s*(?:19|20)\d{2}\s*\)\s*$/, '').trim();
+}
+
+function extractYearFromPost(post) {
+  if (!post || typeof post !== 'object') return 0;
+  const rd = String(post.release_date || '');
+  const rm = rd.match(/^((?:19|20)\d{2})/);
+  if (rm) return parseInt(rm[1], 10);
+  const tm = String(post.title || '').match(/\(\s*((?:19|20)\d{2})\s*\)\s*$/);
+  return tm ? parseInt(tm[1], 10) : 0;
+}
+
+function tmdbPosterBase(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  const clean = raw.trim().split('?')[0].split('#')[0];
+  const m = clean.match(/\/([A-Za-z0-9]{16,48}\.(?:jpg|jpeg|png|webp))$/i);
+  return m ? m[1].toLowerCase() : '';
+}
+
+/** Selecciona el post de CuevanaS3 que mejor coincide con la ficha de TeleLibre (0 falsos positivos). */
+export function pickBestCuevanaPost(posts, targetItem) {
+  if (!Array.isArray(posts) || !posts.length || !targetItem) return null;
+  const isEp = targetItem.type === 'episode' || targetItem.season != null;
+  const wantType = isEp ? 'tvshows' : 'movies';
+  const rawName = String(isEp ? (targetItem.seriesName || targetItem.name || '') : (targetItem.name || '')).split('·')[0].trim();
+  const targetNorm = normTitle(stripYearSuffix(rawName));
+  const origNorm = normTitle(stripYearSuffix(targetItem.originalName || targetItem.original_title || ''));
+  const targetYear = Number(targetItem.year) || 0;
+  const targetPosters = [];
+  [targetItem.poster, targetItem.art].forEach(p => {
+    const b = tmdbPosterBase(p);
+    if (b && targetPosters.indexOf(b) < 0) targetPosters.push(b);
+  });
+
+  let best = null;
+  let bestScore = 999;
+  for (let i = 0; i < posts.length; i++) {
+    const p = posts[i];
+    if (!p || !p._id) continue;
+    if (p.type && String(p.type).toLowerCase() !== wantType) continue;
+    const pYear = extractYearFromPost(p);
+    if (targetYear > 1900 && pYear > 1900 && Math.abs(targetYear - pYear) > 2) continue;
+
+    const pPoster = tmdbPosterBase(p.poster);
+    const pTitleNorm = normTitle(stripYearSuffix(p.title || ''));
+    const pOrigNorm = normTitle(stripYearSuffix(p.original_title || ''));
+    let score = 999;
+
+    if (pPoster && targetPosters.indexOf(pPoster) >= 0) {
+      score = 0;
+    } else if ((targetNorm && (pTitleNorm === targetNorm || pOrigNorm === targetNorm)) ||
+      (origNorm && (pTitleNorm === origNorm || pOrigNorm === origNorm))) {
+      score = (targetYear > 1900 && pYear > 1900 && Math.abs(targetYear - pYear) <= 1) ? 1 : 3;
+    } else if (targetNorm && pTitleNorm && pTitleNorm.indexOf(targetNorm) === 0 && Math.abs(pTitleNorm.length - targetNorm.length) <= 10) {
+      score = 15 + Math.abs(pTitleNorm.length - targetNorm.length);
+    } else if (targetNorm && pTitleNorm && targetNorm.indexOf(pTitleNorm) === 0 && Math.abs(targetNorm.length - pTitleNorm.length) <= 10) {
+      score = 18 + Math.abs(targetNorm.length - pTitleNorm.length);
+    }
+
+    if (score < bestScore) {
+      bestScore = score;
+      best = p;
+    }
+  }
+  return bestScore < 50 ? best : null;
+}
+
+function normalizeCuevanaQuality(rawQ) {
+  const q = String(rawQ || '').trim();
+  if (!q) return '';
+  if (/\bcam\b|hdcam|\bts\b|telesync/i.test(q)) return 'CAM';
+  if (/2160|4k/i.test(q)) return '4K';
+  if (/1080/i.test(q)) return '1080p';
+  if (/720/i.test(q)) return '720p';
+  if (/\bhd\b/i.test(q)) return 'HD';
+  return '';
+}
+
+function cuevanaQualityRank(rawQ) {
+  const n = normalizeCuevanaQuality(rawQ);
+  if (n === '4K') return 4;
+  if (n === '1080p') return 3;
+  if (n === '720p') return 2;
+  if (n === 'HD') return 1;
+  if (n === 'CAM') return -10;
+  return 0;
+}
+
+function postVimeosEmbedForm(embedUrl, formBody, timeoutMs) {
+  const effTimeout = timeoutMs || 10000;
+  if (typeof window !== 'undefined' && window.TeleLibreNative && typeof window.TeleLibreNative.postVimeosForm === 'function') {
+    return new Promise((resolve, reject) => {
+      if (typeof window.__telelibreVimeosPost !== 'function') {
+        window.__telelibreVimeosPost = function (id, status, body) {
+          const cb = vimeosPostCallbacks[id];
+          if (!cb) return;
+          delete vimeosPostCallbacks[id];
+          cb(status, body);
+        };
+      }
+      const reqId = 'vp_' + (++vimeosPostSeq) + '_' + Date.now();
+      let done = false;
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        delete vimeosPostCallbacks[reqId];
+        reject(new Error('CuevanaS3: tiempo de espera agotado en vimeos'));
+      }, effTimeout + 2000);
+      vimeosPostCallbacks[reqId] = (status, body) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (status >= 200 && status < 300 && body) resolve(String(body));
+        else reject(new Error('CuevanaS3: HTTP ' + status + ' en vimeos'));
+      };
+      let started = false;
+      try {
+        started = !!window.TeleLibreNative.postVimeosForm(reqId, embedUrl, formBody);
+      } catch (e) {
+        started = false;
+      }
+      if (!started && !done) {
+        done = true;
+        clearTimeout(timer);
+        delete vimeosPostCallbacks[reqId];
+        reject(new Error('CuevanaS3: no se pudo iniciar POST nativo'));
+      }
+    });
+  }
+  if (typeof XMLHttpRequest === 'undefined' && typeof fetch !== 'undefined') {
+    const h = hostOf(embedUrl) || 'vimeos.net';
+    const reqOpts = {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Origin': 'https://' + h,
+        'Referer': embedUrl,
+        'User-Agent': REPELIS_UA,
+        'Accept': 'text/html,*/*'
+      },
+      body: formBody
+    };
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      reqOpts.signal = AbortSignal.timeout(effTimeout);
+    }
+    return fetch(embedUrl, reqOpts).then(r => {
+      if (!r || !r.ok) throw new Error('CuevanaS3: HTTP ' + (r ? r.status : 0) + ' en vimeos');
+      return r.text();
+    });
+  }
+  return Promise.reject(new Error('CuevanaS3: requiere APK v1.19+ para resolver vimeos'));
+}
+
+function requestCuevanaJson(url, timeoutMs) {
+  return requestGetText(url, timeoutMs || 7000, { 'User-Agent': REPELIS_UA, 'Accept': 'application/json' }).then(txt => {
+    try {
+      return JSON.parse(txt);
+    } catch (e) {
+      throw new Error('CuevanaS3: JSON inválido');
+    }
+  });
+}
+
+function clearCuevanaCacheFor(item) {
+  if (!item || typeof item !== 'object') return;
+  const postId = item._cuevanaPostId ? String(item._cuevanaPostId) : '';
+  Object.keys(cuevanaStreamCache).forEach(k => {
+    if (!postId || k.indexOf(postId + '|') === 0) delete cuevanaStreamCache[k];
+  });
+}
+
+function findCuevanaPost(targetItem, isEp, timeoutMs) {
+  const rawName = String(isEp ? (targetItem.seriesName || targetItem.name || '') : (targetItem.name || '')).split('·')[0].trim();
+  const cleanTitle = stripYearSuffix(rawName);
+  const year = Number(targetItem.year) || 0;
+  const postType = isEp ? 'tvshows' : 'movies';
+  const cacheKey = postType + '|' + normTitle(cleanTitle) + '|' + year;
+  const now = Date.now();
+  if (cuevanaSearchCache[cacheKey] && cuevanaSearchCache[cacheKey].expiresAt > now) {
+    return Promise.resolve(cuevanaSearchCache[cacheKey].post);
+  }
+
+  const trySlugFallback = () => {
+    const slugBase = normalizeRepelisSlug(targetItem);
+    if (!slugBase) return Promise.resolve(null);
+    const singleType = isEp ? 'tvshow' : 'movies';
+    const candidates = [slugBase];
+    if (year > 1900 && slugBase.indexOf(String(year)) < 0) candidates.unshift(slugBase + '-' + year);
+    let chain = Promise.resolve(null);
+    candidates.forEach(s => {
+      chain = chain.then(found => {
+        if (found) return found;
+        const u = CUEVANA_API + '/single/' + singleType + '?slug=' + encodeURIComponent(s) + '&postType=' + singleType;
+        return requestCuevanaJson(u, timeoutMs).then(j => {
+          if (j && !j.error && j.data && j.data._id) {
+            const matched = pickBestCuevanaPost([j.data], targetItem) || j.data;
+            const pYear = extractYearFromPost(matched);
+            if (year > 1900 && pYear > 1900 && Math.abs(year - pYear) > 2) return null;
+            return matched;
+          }
+          return null;
+        }).catch(() => null);
+      });
+    });
+    return chain;
+  };
+
+  const searchP = cleanTitle.length >= 2
+    ? requestCuevanaJson(CUEVANA_API + '/search?q=' + encodeURIComponent(cleanTitle) + '&postType=' + postType, timeoutMs)
+        .then(j => {
+          const posts = (j && j.data && Array.isArray(j.data.posts)) ? j.data.posts : [];
+          return pickBestCuevanaPost(posts, targetItem);
+        })
+        .catch(() => null)
+    : Promise.resolve(null);
+
+  return searchP.then(found => found || trySlugFallback()).then(post => {
+    if (post && post._id) {
+      cuevanaSearchCache[cacheKey] = { post, expiresAt: Date.now() + CUEVANA_META_TTL };
+    }
+    return post;
+  });
+}
+
+function fetchCuevanaEpisodeId(showId, season, epNum, timeoutMs) {
+  const s = Number(season) || 1;
+  const e = Number(epNum) || 1;
+  const cacheKey = showId + '|S' + s;
+  const now = Date.now();
+  const findInList = list => {
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      if (!p || !p._id) continue;
+      if (Number(p.episode_number || p.number || p.episode) === e) return p._id;
+    }
+    return null;
+  };
+  if (cuevanaEpisodesCache[cacheKey] && cuevanaEpisodesCache[cacheKey].expiresAt > now) {
+    return Promise.resolve(findInList(cuevanaEpisodesCache[cacheKey].posts));
+  }
+
+  const collected = [];
+  function loadPage(page) {
+    const u = CUEVANA_API + '/single/episodes/list?_id=' + encodeURIComponent(showId) + '&season=' + s + '&page=' + page + '&postsPerPage=50';
+    return requestCuevanaJson(u, timeoutMs).then(j => {
+      const posts = (j && j.data && Array.isArray(j.data.posts)) ? j.data.posts : [];
+      for (let i = 0; i < posts.length; i++) collected.push(posts[i]);
+      const lastPage = Number((j && j.data && j.data.pagination && j.data.pagination.last_page) || 1);
+      if (page < lastPage && page < 5 && !findInList(collected)) {
+        return loadPage(page + 1);
+      }
+      if (collected.length) {
+        cuevanaEpisodesCache[cacheKey] = { posts: collected, expiresAt: Date.now() + CUEVANA_META_TTL };
+      }
+      return findInList(collected);
+    });
+  }
+  return loadPage(1);
+}
+
+/** Resuelve un stream HLS limpio (.m3u8) desde CuevanaS3 (player.php -> vimeos.net -> *.vimeos.zip). */
+export function resolveCuevanaS3(targetItem, opts) {
+  const o = opts || {};
+  const isNodeEnv = typeof XMLHttpRequest === 'undefined' && typeof fetch !== 'undefined';
+  const allowed = o.skipCuevana ? false : (o.forceCuevana !== undefined ? !!o.forceCuevana : (isNodeEnv || canUseCuevanaS3(o)));
+  if (!allowed) {
+    return Promise.reject(new Error('CuevanaS3: requiere APK v1.19+ con soporte nativo'));
+  }
+  const obj = typeof targetItem === 'object' && targetItem ? targetItem : { name: String(targetItem || '') };
+  const traceLabel = traceItemLabel(obj);
+  const started = Date.now();
+  const isEp = !!(o.season != null || o.episode != null || o.number != null || obj.type === 'episode' || obj.season != null);
+  const season = isEp ? (o.season != null ? Number(o.season) : (obj.season != null ? Number(obj.season) : 1)) : null;
+  const episode = isEp ? (o.episode != null ? Number(o.episode) : (o.number != null ? Number(o.number) : Number(obj.number || obj.episode || 1))) : null;
+  const prefLang = normalizePoseidonLang(o.lang || o.preferredLang || obj._preferredLang || 'latino') || 'latino';
+  const exclLang = o.excludeLang ? normalizePoseidonLang(o.excludeLang) : '';
+  const order = o.strictLangOnly ? [prefLang] : strictLangOrder(prefLang);
+  const timeoutMs = o.timeoutMs || 8000;
+
+  return findCuevanaPost(obj, isEp, timeoutMs).then(post => {
+    if (!post || !post._id) throw new Error('CuevanaS3: título no encontrado');
+    if (isEp) return fetchCuevanaEpisodeId(post._id, season, episode, timeoutMs);
+    return post._id;
+  }).then(postId => {
+    if (!postId) throw new Error('CuevanaS3: episodio no encontrado');
+    return requestCuevanaJson(CUEVANA_API + '/player?postId=' + encodeURIComponent(postId) + '&demo=0', timeoutMs).then(j => {
+      const embeds = (j && j.data && Array.isArray(j.data.embeds)) ? j.data.embeds : [];
+      const vimeosEmbeds = [];
+      const allLangs = [];
+      embeds.forEach(emb => {
+        if (!emb || !emb.url || !/[?&]server=vimeos(?:&|$)/i.test(emb.url)) return;
+        const langs = parseCuevanaEmbedLangs(emb.language || emb.lang || emb.legacyLanguageLabel || '');
+        langs.forEach(l => { if (allLangs.indexOf(l) < 0) allLangs.push(l); });
+        vimeosEmbeds.push({
+          url: emb.url,
+          langs,
+          quality: normalizeCuevanaQuality(emb.quality || emb.qualityLabel || ''),
+          qRank: cuevanaQualityRank(emb.quality || emb.qualityLabel || '')
+        });
+      });
+      if (!vimeosEmbeds.length) throw new Error('CuevanaS3: sin enlaces vimeos');
+
+      const candidates = [];
+      order.forEach(lang => {
+        if (exclLang && lang === exclLang) return;
+        const matched = vimeosEmbeds.filter(e => e.langs.indexOf(lang) >= 0);
+        matched.sort((a, b) => b.qRank - a.qRank);
+        matched.forEach(e => candidates.push({ emb: e, lang }));
+      });
+      if (!o.strictLangOnly && !candidates.length) {
+        const rest = vimeosEmbeds.slice().sort((a, b) => b.qRank - a.qRank);
+        rest.forEach(e => {
+          const picked = e.langs.filter(l => !exclLang || l !== exclLang)[0];
+          if (picked) candidates.push({ emb: e, lang: picked });
+        });
+      }
+      if (!candidates.length) throw new Error('CuevanaS3: idioma ' + prefLang + ' no disponible');
+
+      const orderedLangs = ['latino', 'castellano', 'english'].filter(l => allLangs.indexOf(l) >= 0);
+      const now = Date.now();
+      let chain = Promise.reject(new Error('CuevanaS3: sin candidatos'));
+
+      candidates.forEach(cand => {
+        const cacheKey = postId + '|' + cand.lang;
+        if (!o.bypassCache && cuevanaStreamCache[cacheKey] && cuevanaStreamCache[cacheKey].expiresAt > now) {
+          const cached = cuevanaStreamCache[cacheKey];
+          chain = chain.catch(() => {
+            registerVimeosStream(cached.fileCode, cached.host, cached.credential);
+            return { url: cached.url, lang: cached.lang, quality: cached.quality, fileCode: cached.fileCode, host: cached.host, credential: cached.credential, cached: true };
+          });
+          return;
+        }
+        chain = chain.catch(() =>
+          requestGetText(cand.emb.url, timeoutMs, { 'User-Agent': REPELIS_UA, 'Referer': 'https://cuevanas3.pro/' })
+            .then(playerHtml => {
+              const ifr = playerHtml.match(/<iframe[^>]+src=["'](https?:\/\/[^"']*vimeos\.net\/embed-[^"']+)["']/i);
+              if (!ifr || !ifr[1]) throw new Error('CuevanaS3: iframe vimeos ausente');
+              const embedUrl = decodeHtmlEntities(ifr[1]);
+              const fcMatch = embedUrl.match(/embed-([A-Za-z0-9_-]+)/i);
+              const fallbackCode = fcMatch ? fcMatch[1] : '';
+              return requestGetText(embedUrl, timeoutMs, { 'User-Agent': REPELIS_UA, 'Referer': 'https://cuevanas3.pro/' })
+                .then(embedHtml => {
+                  const form = extractVimeosForm(embedHtml);
+                  if (!form) throw new Error('CuevanaS3: formulario playback ausente');
+                  return postVimeosEmbedForm(embedUrl, form.formBody, timeoutMs);
+                })
+                .then(postHtml => {
+                  const parsed = parseVimeosPlaybackResponse(postHtml, fallbackCode);
+                  if (!parsed || !parsed.streamUrl) throw new Error('CuevanaS3: stream_url ausente');
+                  registerVimeosStream(parsed.fileCode, parsed.host, parsed.credential);
+                  cuevanaStreamCache[cacheKey] = {
+                    url: parsed.streamUrl,
+                    lang: cand.lang,
+                    quality: cand.emb.quality,
+                    fileCode: parsed.fileCode,
+                    host: parsed.host,
+                    credential: parsed.credential,
+                    expiresAt: Date.now() + CUEVANA_CACHE_TTL
+                  };
+                  return {
+                    url: parsed.streamUrl,
+                    lang: cand.lang,
+                    quality: cand.emb.quality,
+                    fileCode: parsed.fileCode,
+                    host: parsed.host,
+                    credential: parsed.credential,
+                    cached: false
+                  };
+                });
+            })
+        );
+      });
+
+      return chain.then(res => {
+        markProviderOk('cuevanas3');
+        obj._lastError = '';
+        obj._actualLang = res.lang;
+        obj._actualQuality = res.quality || '';
+        obj._sourceProvider = 'cuevanas3';
+        obj._winnerProvider = 'cuevanas3';
+        obj._cuevanaPostId = postId;
+        obj._cuevanaLanguages = orderedLangs;
+        const sec = ((Date.now() - started) / 1000).toFixed(1) + 's';
+        recordTrace((res.cached ? '✓ CuevanaS3 caché ' : '✓ CuevanaS3 OK ') + res.lang + (res.quality ? ' ' + res.quality : '') + ' (' + res.host + ', ' + sec + ')', traceLabel);
+        return res.url;
+      });
+    });
+  }).catch(err => {
+    if (isNetworkTimeoutError(err)) markProviderFailed('cuevanas3');
+    recordTrace('✗ CuevanaS3 falló: ' + (err && err.message ? err.message : 'sin enlace'), traceLabel);
+    throw err;
+  });
 }
 
 function registerRepelisCdnHost(url) {
@@ -2961,6 +3461,58 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
       typeof movieOrServers === 'object' &&
       !!(movieOrServers.slug || movieOrServers.repelisSlug || movieOrServers.name || movieOrServers.seriesName);
 
+    const canTryCuevana = !(opts && opts.skipCuevana) &&
+      canUseCuevanaS3(opts) &&
+      typeof movieOrServers === 'object' &&
+      !movieOrServers.repelisOnly &&
+      !!(movieOrServers.name || movieOrServers.seriesName || movieOrServers.slug);
+
+    const tryBackupProviders = (targetLang, isStrict) => {
+      const invokeRepelis = () => resolveRepelisPlus(movieOrServers, {
+        lang: targetLang,
+        strictLangOnly: isStrict,
+        timeoutMs: 7500,
+        forceRepelis: opts && opts.forceRepelis
+      }).then(url => {
+        if (typeof movieOrServers === 'object') movieOrServers._winnerProvider = 'repelisplus';
+        return [url];
+      }).catch(err => {
+        if (err && err.message && (!isStrict || !repelisErrNote)) repelisErrNote = err.message;
+        throw err;
+      });
+      const invokeCuevana = () => resolveCuevanaS3(movieOrServers, {
+        lang: targetLang,
+        strictLangOnly: isStrict,
+        timeoutMs: 8000,
+        forceCuevana: opts && opts.forceCuevana
+      }).then(url => [url]).catch(err => {
+        if (err && err.message && (!isStrict || !repelisErrNote)) repelisErrNote = err.message;
+        throw err;
+      });
+
+      const list = [];
+      if (preferredProvider === 'repelisplus') {
+        if (canTryRepelis) list.push({ name: 'RepelisPlus', fn: invokeRepelis });
+        if (canTryCuevana) list.push({ name: 'CuevanaS3', fn: invokeCuevana });
+      } else {
+        if (canTryCuevana) list.push({ name: 'CuevanaS3', fn: invokeCuevana });
+        if (canTryRepelis) list.push({ name: 'RepelisPlus', fn: invokeRepelis });
+      }
+      if (!list.length) return Promise.reject(new Error('Sin respaldo en idioma ' + targetLang));
+      let chain = Promise.reject(new Error('Probando respaldos'));
+      list.forEach(entry => {
+        chain = chain.catch(() => {
+          if (!quietWarm) {
+            recordTrace(isStrict
+              ? ('Poseidon falló en ' + targetLang + ' → probando ' + entry.name)
+              : ('Poseidon falló en todos los idiomas → ' + entry.name + ' multi-idioma'), traceLabel);
+          }
+          return entry.fn();
+        });
+      });
+      return chain;
+    };
+
     const shouldPrecheckCam = typeof movieOrServers === 'object' &&
       movieOrServers.type === 'movie' &&
       !movieOrServers.repelisOnly &&
@@ -3016,23 +3568,11 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
       }
       throw new Error('Sin refresco en vivo disponible');
     }).catch(() => {
-      // Etapa 2.5: respaldo RepelisPlus en el mismo idioma antes de degradar a inglés u otro audio.
-      if (canTryRepelis) {
-        if (!quietWarm) recordTrace('Poseidon falló en ' + order[0] + ' → probando RepelisPlus', traceLabel);
-        return resolveRepelisPlus(movieOrServers, {
-          lang: order[0],
-          strictLangOnly: true,
-          timeoutMs: 7500,
-          forceRepelis: opts && opts.forceRepelis
-        }).then(url => {
-          if (typeof movieOrServers === 'object') movieOrServers._winnerProvider = 'repelisplus';
-          return [url];
-        }).catch(err => {
-          if (err && err.message && !repelisErrNote) repelisErrNote = err.message;
-          throw err;
-        });
+      // Etapa 2.5: respaldos nativos (CuevanaS3 / RepelisPlus) en el mismo idioma antes de degradar de audio.
+      if (canTryCuevana || canTryRepelis) {
+        return tryBackupProviders(order[0], true);
       }
-      throw new Error('Sin respaldo RepelisPlus en idioma principal');
+      throw new Error('Sin respaldo en idioma principal');
     }).catch(() => {
       if (strictLangOnly) throw new Error('Audio ' + order[0] + ' no disponible en modo estricto');
       // Etapa 3: cascada estricta de respaldo (p. ej. latino -> castellano -> english), nunca al azar.
@@ -3068,23 +3608,11 @@ export function resolvePoseidonUrls(movieOrServers, preferredLang, opts) {
       throw new Error('Sin enlace directo');
     }).catch(() => {
       if (strictLangOnly) throw new Error('Audio ' + order[0] + ' no disponible en modo estricto');
-      // Etapa 3.5: último respaldo multi-idioma en RepelisPlus si Poseidon falló en todos los idiomas.
-      if (canTryRepelis) {
-        if (!quietWarm) recordTrace('Poseidon falló en todos los idiomas → RepelisPlus multi-idioma', traceLabel);
-        return resolveRepelisPlus(movieOrServers, {
-          lang: order[0],
-          strictLangOnly: false,
-          timeoutMs: 7500,
-          forceRepelis: opts && opts.forceRepelis
-        }).then(url => {
-          if (typeof movieOrServers === 'object') movieOrServers._winnerProvider = 'repelisplus';
-          return [url];
-        }).catch(err => {
-          if (err && err.message) repelisErrNote = err.message;
-          throw err;
-        });
+      // Etapa 3.5: último respaldo multi-idioma en CuevanaS3 / RepelisPlus si Poseidon falló en todos los idiomas.
+      if (canTryCuevana || canTryRepelis) {
+        return tryBackupProviders(order[0], false);
       }
-      throw new Error('Sin respaldo RepelisPlus');
+      throw new Error('Sin respaldo multi-idioma');
     }).catch(() => {
       if (typeof movieOrServers === 'object') {
         const map = movieOrServers.servers && typeof movieOrServers.servers === 'object' ? movieOrServers.servers : {};
@@ -3120,10 +3648,41 @@ export function refreshPoseidonUrls(item, preferredLang, opts) {
     return Promise.reject(new Error('Sin ruta para recuperar el video'));
   }
   clearRepelisCacheFor(item);
+  clearCuevanaCacheFor(item);
   const canTryRepelis = canUseRepelisPlus(opts);
+  const canTryCuevana = !item.repelisOnly && canUseCuevanaS3(opts);
   const traceLabel = traceItemLabel(item);
 
   const strictOnly = !!(opts && opts.strictLangOnly);
+  const tryCuevanaStrictFirst = targetLang => {
+    const reqLang = targetLang || 'latino';
+    return resolveCuevanaS3(item, {
+      lang: reqLang,
+      strictLangOnly: true,
+      bypassCache: true,
+      timeoutMs: 8000,
+      forceCuevana: opts && opts.forceCuevana
+    }).then(url => [url]).catch(err => {
+      if (strictOnly) throw err;
+      return resolveCuevanaS3(item, {
+        lang: reqLang,
+        strictLangOnly: false,
+        excludeLang: reqLang,
+        bypassCache: true,
+        timeoutMs: 8000,
+        forceCuevana: opts && opts.forceCuevana
+      }).then(url => [url]);
+    });
+  };
+
+  if (item._sourceProvider === 'cuevanas3' && canTryCuevana) {
+    const reqLang = preferredLang || item._preferredLang || item._actualLang || 'latino';
+    return tryCuevanaStrictFirst(reqLang).catch(err => {
+      if (!item.slug && !item.name && !item.seriesName) throw err;
+      item._sourceProvider = '';
+      return refreshPoseidonUrls(item, preferredLang, Object.assign({}, opts, { skipCuevana: true }));
+    });
+  }
   if ((item.repelisOnly || item._sourceProvider === 'repelisplus') && canTryRepelis) {
     const reqLang = preferredLang || item._preferredLang || item._actualLang || 'latino';
     return resolveRepelisPlus(item, {
@@ -3211,12 +3770,19 @@ export function refreshPoseidonUrls(item, preferredLang, opts) {
         item._actualQuality = box._actualQuality || '';
         item._sourceProvider = box._sourceProvider || '';
         if (box._repelisSlug) item._repelisSlug = box._repelisSlug;
+        if (box._cuevanaPostId) item._cuevanaPostId = box._cuevanaPostId;
+        if (Array.isArray(box._cuevanaLanguages) && box._cuevanaLanguages.length) {
+          item._cuevanaLanguages = box._cuevanaLanguages.slice();
+        }
         syncItemMetaFromServers(item, mergedMap);
       };
       return resolvePoseidonUrls(box, preferredLang, opts).then(urls => {
         const sameBrokenProxy = !!(prevHostWasCooled && isProxyStreamUrl(prevFailedUrl) && isProxyStreamUrl(urls[0]) && providerOf(urls[0]) && providerOf(urls[0]) === providerOf(prevFailedUrl));
-        if (canTryRepelis && urls[0] && (isHostCooled(urls[0]) || (prevHostWasCooled && hostOf(urls[0]) === hostOf(prevFailedUrl)) || sameBrokenProxy)) {
-          return tryRepelisStrictFirst(preferredLang || 'latino').then(repUrls => {
+        if ((canTryCuevana || canTryRepelis) && urls[0] && (isHostCooled(urls[0]) || (prevHostWasCooled && hostOf(urls[0]) === hostOf(prevFailedUrl)) || sameBrokenProxy)) {
+          const fallbackP = canTryCuevana
+            ? tryCuevanaStrictFirst(preferredLang || 'latino').catch(() => (canTryRepelis ? tryRepelisStrictFirst(preferredLang || 'latino') : Promise.reject(new Error('Sin respaldo'))))
+            : tryRepelisStrictFirst(preferredLang || 'latino');
+          return fallbackP.then(repUrls => {
             item.servers = mergedMap;
             syncItemMetaFromServers(item, mergedMap);
             return repUrls;
@@ -3252,16 +3818,22 @@ export function refreshPoseidonUrls(item, preferredLang, opts) {
     });
   };
 
-  // Si Poseidon ya se agotó/enfrió en todos sus nodos conocidos, ir directo a RepelisPlus sin perder tiempo re-raspando.
-  if (canTryRepelis && (prevHostWasCooled || item._poseidonRefreshTried) && !hasUncooledPoseidon()) {
-    recordTrace('↻ Poseidon enfriado → directo a RepelisPlus', traceLabel);
-    return tryRepelisStrictFirst(preferredLang || 'latino').catch(err => {
+  // Si Poseidon ya se agotó/enfrió en todos sus nodos conocidos, ir directo a CuevanaS3 / RepelisPlus sin perder tiempo re-raspando.
+  if ((canTryCuevana || canTryRepelis) && (prevHostWasCooled || item._poseidonRefreshTried) && !hasUncooledPoseidon()) {
+    recordTrace('↻ Poseidon enfriado → directo a respaldo nativo', traceLabel);
+    const cooledP = canTryCuevana
+      ? tryCuevanaStrictFirst(preferredLang || 'latino').catch(() => (canTryRepelis ? tryRepelisStrictFirst(preferredLang || 'latino') : Promise.reject(new Error('Sin respaldo'))))
+      : tryRepelisStrictFirst(preferredLang || 'latino');
+    return cooledP.catch(err => {
       if (item._poseidonRefreshTried) throw err;
       return tryPoseidonLiveRefresh();
     });
   }
 
   return tryPoseidonLiveRefresh().catch(err => {
+    if (canTryCuevana) {
+      return tryCuevanaStrictFirst(preferredLang || 'latino').catch(() => (canTryRepelis ? tryRepelisStrictFirst(preferredLang || 'latino') : Promise.reject(err)));
+    }
     if (!canTryRepelis) throw err;
     return tryRepelisStrictFirst(preferredLang || 'latino');
   });

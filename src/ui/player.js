@@ -6,7 +6,7 @@ import { pushRecent, saveProgress, saveHeartbeat, toggleFavorite, isFavorite, is
 import { formatTime, formatClock, formatDuration, formatAudioLabel, itemTags } from './format.js';
 import { recordPlayback, isDead, learnFrom } from '../smart.js';
 import { nowNext } from '../epg.js';
-import { refreshPoseidonUrls, isResolvableServer, reportStreamStall, deriveQualityForLang, isCamQualityTag, canUseRepelisPlus } from '../resolvers.js';
+import { refreshPoseidonUrls, isResolvableServer, reportStreamStall, deriveQualityForLang, isCamQualityTag, canUseRepelisPlus, canUseCuevanaS3 } from '../resolvers.js';
 import { attemptsFor, buildHlsConfig, createQualityGovernor, computeSkipPrompt } from '../player-attempts.js';
 import { rebufferGoal, createStallWatch, createCutCounter, createJumpGuard, createSyncWatch, skipTargetForFrag, findBufferGapTarget, createVideoFreezeWatch, createFmp4FixLoader } from '../playback-guard.js';
 import { inspectMediaStatus } from '../engine.js';
@@ -613,10 +613,42 @@ export function createPlayer(app) {
     if (!u || typeof u !== 'string') return 'desconocido';
     const m = u.match(/^https?:\/\/([^/:?#]+)/i);
     const h = m ? m[1].toLowerCase() : 'stream';
+    if (h.indexOf('vimeos') >= 0 || (item && item._sourceProvider === 'cuevanas3')) {
+      return 'CuevanaS3 (' + h + ')';
+    }
     if (h.indexOf('ibra.lat') >= 0 || h.indexOf('nupload') >= 0 || (item && item._sourceProvider === 'repelisplus')) {
       return 'RepelisPlus (' + h + ')';
     }
     return h;
+  }
+
+  function isTokenProxyUrl(u) {
+    if (!u) return false;
+    return u.indexOf('ibra.lat') >= 0 || u.indexOf('nupload') >= 0 || u.indexOf('vimeos') >= 0 ||
+      (!!item && (item._sourceProvider === 'repelisplus' || item._sourceProvider === 'cuevanas3'));
+  }
+
+  function syncHlsAudioTrack(hlsInst) {
+    if (!hlsInst || !item || mode !== 'movie' || !Array.isArray(hlsInst.audioTracks) || hlsInst.audioTracks.length < 2) return;
+    const rawLang = String(item._actualLang || item._preferredLang || 'latino').toLowerCase();
+    const wantEn = rawLang === 'english' || rawLang === 'subtitulado';
+    let targetIdx = -1;
+    for (let i = 0; i < hlsInst.audioTracks.length; i++) {
+      const tr = hlsInst.audioTracks[i] || {};
+      const code = String(tr.lang || '').toLowerCase();
+      const name = String(tr.name || '').toLowerCase();
+      if (wantEn && (code.indexOf('en') === 0 || name.indexOf('english') >= 0 || name.indexOf('ingl') >= 0)) {
+        targetIdx = i;
+        break;
+      }
+      if (!wantEn && (code.indexOf('es') === 0 || name.indexOf('espa') >= 0 || name.indexOf('latino') >= 0 || name.indexOf('castell') >= 0)) {
+        targetIdx = i;
+        break;
+      }
+    }
+    if (targetIdx >= 0 && hlsInst.audioTrack !== targetIdx) {
+      hlsInst.audioTrack = targetIdx;
+    }
   }
 
   function playItemLabel() {
@@ -629,8 +661,7 @@ export function createPlayer(app) {
     if (mode !== 'movie' || !item || recovering) return;
     markResume();
     const curUrl = attempts[attempt] && attempts[attempt].url;
-    const isRepelisUrl = !!(curUrl && (curUrl.indexOf('ibra.lat') >= 0 || curUrl.indexOf('nupload') >= 0 || item._sourceProvider === 'repelisplus'));
-    if (curUrl && !isRepelisUrl) reportStreamStall(curUrl);
+    if (curUrl && !isTokenProxyUrl(curUrl)) reportStreamStall(curUrl);
     let nextOther = -1;
     for (let i = attempt + 1; i < attempts.length; i++) {
       if (attempts[i].url !== curUrl) { nextOther = i; break; }
@@ -906,9 +937,9 @@ export function createPlayer(app) {
           } else sourceDead(true);
           return;
         }
-        const isRepelisToken403 = code === 403 && a && a.url && (a.url.indexOf('ibra.lat') >= 0 || (item && item._sourceProvider === 'repelisplus'));
-        recordTrace('Error HLS ' + (code || data.details || data.type || 'red') + ' en ' + streamLabel(a.url) + (isRepelisToken403 ? ' (renovando token)' : ''), playItemLabel());
-        if (!isRepelisToken403) reportStreamStall(a.url);
+        const isToken403 = code === 403 && a && a.url && isTokenProxyUrl(a.url);
+        recordTrace('Error HLS ' + (code || data.details || data.type || 'red') + ' en ' + streamLabel(a.url) + (isToken403 ? ' (renovando token)' : ''), playItemLabel());
+        if (!isToken403) reportStreamStall(a.url);
         stripUrlFromAttempts(a.url);
         fail();
       });
@@ -919,7 +950,12 @@ export function createPlayer(app) {
         if (my !== token) return;
         flowCount++;
         applyQualityModeToHls(hls);
+        syncHlsAudioTrack(hls);
         safePlay();
+      });
+      hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
+        if (my !== token) return;
+        syncHlsAudioTrack(hls);
       });
       hls.on(Hls.Events.LEVEL_LOADED, (evt, data) => {
         if (my !== token || attemptPlayed) return;
@@ -1117,12 +1153,11 @@ export function createPlayer(app) {
           return;
         }
       }
-      const isRepelisUrl = !!(url && (url.indexOf('ibra.lat') >= 0 || url.indexOf('nupload') >= 0 || (item && item._sourceProvider === 'repelisplus')));
       if (mode === 'movie') {
         recordTrace('✗ Servidor sin datos (internet OK) → cambiando desde ' + streamLabel(url), playItemLabel());
       }
       if (url) {
-        if (!isRepelisUrl) reportStreamStall(url);
+        if (!isTokenProxyUrl(url)) reportStreamStall(url);
         stripUrlFromAttempts(url);
       }
       fail();
@@ -1998,12 +2033,13 @@ export function createPlayer(app) {
         ? Object.keys(item.servers).filter(k => Array.isArray(item.servers[k]) && item.servers[k].some(isResolvableServer)).map(normPlayerLang)
         : [];
       const repLangs = (item && Array.isArray(item._repelisLanguages)) ? item._repelisLanguages.map(normPlayerLang) : [];
+      const cuevLangs = (item && Array.isArray(item._cuevanaLanguages)) ? item._cuevanaLanguages.map(normPlayerLang) : [];
       const itemLangs = (item && Array.isArray(item.languages)) ? item.languages.map(normPlayerLang) : [];
       const actualPool = (item && item._actualLang) ? [normPlayerLang(item._actualLang)] : [];
-      const epFallbackPool = (mode === 'movie' && item && item.type === 'episode' && item.src === 'poseidon' && canUseRepelisPlus())
+      const epFallbackPool = (mode === 'movie' && item && item.type === 'episode' && item.src === 'poseidon' && (canUseRepelisPlus() || canUseCuevanaS3()))
         ? ['latino', 'castellano', 'english']
         : [];
-      const rawLangPool = serverLangs.concat(repLangs, itemLangs, actualPool, epFallbackPool);
+      const rawLangPool = serverLangs.concat(repLangs, cuevLangs, itemLangs, actualPool, epFallbackPool);
       const availableLangs = [];
       orderLangs.forEach(k => { if (rawLangPool.indexOf(k) >= 0 && availableLangs.indexOf(k) < 0) availableLangs.push(k); });
       rawLangPool.forEach(k => { if (k && availableLangs.indexOf(k) < 0) availableLangs.push(k); });
